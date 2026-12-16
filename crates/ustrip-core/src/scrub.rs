@@ -43,7 +43,16 @@ fn range_end(ranges: &[Range<usize>], at: usize) -> usize {
 
 /// `GCC: (GNU) 13.2.0` strings (`.ident`) that MinGW links into `.rdata`; nothing references them.
 fn compiler_ident(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> {
-    let hits = find_in(p, ranges, b"GCC: (");
+    // Whole NUL-delimited strings only.
+    let hits: Vec<(usize, usize)> = find_in(p, ranges, b"GCC: (")
+        .into_iter()
+        .filter(|&at| at == 0 || p.data[at - 1] == 0)
+        .filter_map(|at| {
+            let end = range_end(ranges, at);
+            let len = p.data[at..end].iter().take(160).position(|&b| b == 0)?;
+            is_gcc_ident(&p.data[at..at + len]).then_some((at, len))
+        })
+        .collect();
     if hits.is_empty() {
         return Ok(());
     }
@@ -54,26 +63,27 @@ fn compiler_ident(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Re
         );
         return Ok(());
     }
-    let (mut n, mut count) = (0, 0);
-    for at in hits {
-        // Only whole strings: preceded by NUL (or the start of the data).
-        if at > 0 && p.data[at - 1] != 0 {
-            continue;
-        }
-        let end = range_end(ranges, at);
-        let len = p.data[at..end]
-            .iter()
-            .position(|&b| b == 0)
-            .unwrap_or(end - at);
+    let mut n = 0;
+    for &(at, len) in &hits {
         n += p.zero(at..at + len)?;
-        count += 1;
     }
     ctx.change(
         "scrub.compiler-ident",
-        format!("zeroed {count} compiler version strings"),
+        format!("zeroed {} compiler version strings", hits.len()),
         n,
     );
     Ok(())
+}
+
+/// `GCC: (<vendor>) <digit>...`, printable, as the `.ident` directive writes it. The check keeps
+/// a program's own "GCC: (" string constants (in a tool that parses idents) out.
+fn is_gcc_ident(s: &[u8]) -> bool {
+    let Some(close) = s.iter().position(|&b| b == b')') else {
+        return false;
+    };
+    s.iter().all(|&b| (0x20..0x7f).contains(&b))
+        && s.get(close + 1) == Some(&b' ')
+        && s.get(close + 2).is_some_and(u8::is_ascii_digit)
 }
 
 /// `/rustc/<40 hex>/` prefixes of standard library paths in panic locations.

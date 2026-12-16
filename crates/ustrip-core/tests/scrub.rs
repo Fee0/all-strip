@@ -128,3 +128,27 @@ fn max_preset_leaves_no_build_user_anywhere() {
         assert!(!contains(&out, b"alice"), "{f}: user name left");
     }
 }
+
+/// The test binary links ustrip-core, so it holds every magic byte string ustrip searches for
+/// (Go headers and sentinels, the PyInstaller cookie, `GCC: (`) as constants. None of the
+/// content-matching passes may fire on them.
+#[test]
+fn own_constants_are_not_mistaken_for_payloads() {
+    let me = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+    assert!(contains(&me, b"\xff Go buildinf:") && contains(&me, b"MEI\x0c\x0b\x0a\x0b\x0e"));
+    let (_, report) = strip_with(&me, &preset(Preset::Max));
+    for t in ["go", "pyinstaller"] {
+        assert!(
+            !report.toolchains.iter().any(|x| x == t),
+            "false toolchain {t}"
+        );
+    }
+    for c in &report.changes {
+        assert!(
+            !c.pass.starts_with("go.") && c.pass != "scrub.compiler-ident",
+            "false match: {} {}",
+            c.pass,
+            c.what
+        );
+    }
+}
