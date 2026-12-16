@@ -1,0 +1,80 @@
+//! Input format detection.
+
+use crate::error::{Error, Result};
+
+/// The container format of an input file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Elf,
+    Pe,
+    MachO,
+    /// A universal (fat) Mach-O holding several thin slices.
+    MachOFat,
+}
+
+impl Format {
+    pub fn name(self) -> &'static str {
+        match self {
+            Format::Elf => "elf",
+            Format::Pe => "pe",
+            Format::MachO => "macho",
+            Format::MachOFat => "macho-fat",
+        }
+    }
+}
+
+pub(crate) const MH_MAGIC: u32 = 0xfeed_face;
+pub(crate) const MH_MAGIC_64: u32 = 0xfeed_facf;
+pub(crate) const MH_CIGAM: u32 = 0xcefa_edfe;
+pub(crate) const MH_CIGAM_64: u32 = 0xcffa_edfe;
+pub(crate) const FAT_MAGIC: u32 = 0xcafe_babe;
+pub(crate) const FAT_MAGIC_64: u32 = 0xcafe_babf;
+
+/// Detects the container format from the first bytes of a file.
+pub fn detect(data: &[u8]) -> Result<Format> {
+    if data.len() >= 4 && &data[..4] == b"\x7fELF" {
+        return Ok(Format::Elf);
+    }
+    if data.len() >= 0x40 && &data[..2] == b"MZ" {
+        let lfanew = u32::from_le_bytes(data[0x3c..0x40].try_into().unwrap()) as usize;
+        if data.get(lfanew..lfanew + 4) == Some(b"PE\0\0") {
+            return Ok(Format::Pe);
+        }
+        return Err(Error::Unsupported("MZ executable without a PE header (DOS or NE/LE)".into()));
+    }
+    if data.len() >= 8 {
+        let le = u32::from_le_bytes(data[..4].try_into().unwrap());
+        if matches!(le, MH_MAGIC | MH_MAGIC_64 | MH_CIGAM | MH_CIGAM_64) {
+            return Ok(Format::MachO);
+        }
+        let be = u32::from_be_bytes(data[..4].try_into().unwrap());
+        if be == FAT_MAGIC || be == FAT_MAGIC_64 {
+            // Java class files share 0xcafebabe; their version field reads as a large count.
+            let n = u32::from_be_bytes(data[4..8].try_into().unwrap());
+            if n > 0 && n < 40 {
+                return Ok(Format::MachOFat);
+            }
+            return Err(Error::Unsupported("0xcafebabe file that is not a fat Mach-O (Java class?)".into()));
+        }
+    }
+    Err(Error::Unsupported("not an ELF, PE or Mach-O file".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_magic() {
+        assert_eq!(detect(b"\x7fELF\x02\x01\x01").unwrap(), Format::Elf);
+        let mut pe = vec![0u8; 0x100];
+        pe[..2].copy_from_slice(b"MZ");
+        pe[0x3c] = 0x80;
+        pe[0x80..0x84].copy_from_slice(b"PE\0\0");
+        assert_eq!(detect(&pe).unwrap(), Format::Pe);
+        assert_eq!(detect(&[0xcf, 0xfa, 0xed, 0xfe, 7, 0, 0, 1]).unwrap(), Format::MachO);
+        assert_eq!(detect(&[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 2]).unwrap(), Format::MachOFat);
+        assert!(detect(&[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 52]).is_err());
+        assert!(detect(b"hello world").is_err());
+    }
+}

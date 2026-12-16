@@ -1,0 +1,25 @@
+# Toolchains for building the ustrip test fixtures (ELF, PE and Mach-O) on Linux.
+# Build:  docker build -t ustrip-fixtures -f tests/docker/fixtures.Dockerfile tests/docker
+FROM golang:1.23-bookworm
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        g++ \
+        gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 gcc-mingw-w64-i686 binutils-mingw-w64-x86-64 \
+        gcc-i686-linux-gnu gcc-powerpc64-linux-gnu gcc-aarch64-linux-gnu \
+        libc6-dev-i386-cross libc6-dev-ppc64-cross libc6-dev-arm64-cross \
+        llvm osslsigncode openssl xz-utils ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+
+ARG ZIG_VERSION=0.13.0
+RUN curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-linux-x86_64-${ZIG_VERSION}.tar.xz" \
+        | tar -xJ -C /opt \
+    && ln -s "/opt/zig-linux-x86_64-${ZIG_VERSION}/zig" /usr/local/bin/zig
+
+ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
+RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.83.0 \
+        --target x86_64-pc-windows-gnu \
+    && chmod -R a+rX /opt/rustup /opt/cargo
+
+# The fixtures are built by a user called alice so that they contain realistic home-directory
+# paths (/home/alice/..., /Users/alice/...) for the scrubbing passes to find.
+RUN useradd -m alice && mkdir -p /Users && ln -s /home/alice /Users/alice

@@ -1,0 +1,37 @@
+# Test fixtures. Built by tests/fixtures/build.sh (Docker) and tests/fixtures/build-msvc.ps1.
+# Columns: path  host  [dependency...]
+#   host: the platform that can run the fixture (linux-x86_64, windows-x86_64, macos-x86_64,
+#         macos-aarch64), or `lib` for libraries that are only loaded by other fixtures, or
+#         `none` for fixtures that are only checked structurally.
+#   dependencies are copied next to the (stripped) fixture before it runs.
+elf/hello                  linux-x86_64   elf/libfix.so
+elf/libfix.so              lib
+elf/exc                    linux-x86_64
+elf/standalone-static      linux-x86_64
+elf/standalone-i686        none
+elf/standalone-ppc64be     none
+elf/standalone-aarch64     none
+elf/rhello                 linux-x86_64
+elf/gohello                linux-x86_64
+pe/hello.exe               windows-x86_64 pe/fix.dll
+pe/fix.dll                 lib
+pe/exc.exe                 windows-x86_64
+pe/standalone-stripped.exe windows-x86_64
+pe/standalone-i686.exe     windows-x86_64
+pe/hello-ver.exe           windows-x86_64
+pe/rhello.exe              windows-x86_64
+pe/gohello.exe             windows-x86_64
+pe/standalone-signed.exe   windows-x86_64
+pe/standalone-overlay.exe  windows-x86_64
+pe/msvc-hello.exe          windows-x86_64 pe/msvc-fix.dll
+pe/msvc-fix.dll            lib
+pe/msvc-exc.exe            windows-x86_64
+macho/hello-x86_64         macos-x86_64   macho/libfix-x86_64.dylib=libfix.dylib
+macho/libfix-x86_64.dylib  lib
+macho/hello-aarch64        macos-aarch64  macho/libfix-aarch64.dylib=libfix.dylib
+macho/libfix-aarch64.dylib lib
+macho/exc-x86_64           macos-x86_64
+macho/exc-aarch64          macos-aarch64
+macho/standalone-fat       macos-any
+macho/gohello-x86_64       macos-x86_64
+macho/gohello-arm64        macos-aarch64
