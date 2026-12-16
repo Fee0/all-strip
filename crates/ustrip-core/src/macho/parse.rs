@@ -1,0 +1,328 @@
+﻿//! Minimal Mach-O model: the header and an editable list of load commands.
+
+use crate::bytes::{Endian, slice};
+use crate::detect::{MH_CIGAM, MH_CIGAM_64, MH_MAGIC, MH_MAGIC_64};
+use crate::error::{Result, malformed};
+
+const F: &str = "Mach-O";
+
+pub const MH_EXECUTE: u32 = 2;
+pub const MH_DYLIB: u32 = 6;
+pub const MH_BUNDLE: u32 = 8;
+
+pub const LC_REQ_DYLD: u32 = 0x8000_0000;
+pub const LC_SEGMENT: u32 = 0x1;
+pub const LC_SYMTAB: u32 = 0x2;
+pub const LC_DYSYMTAB: u32 = 0xb;
+pub const LC_LOAD_DYLIB: u32 = 0xc;
+pub const LC_ID_DYLIB: u32 = 0xd;
+pub const LC_LOAD_WEAK_DYLIB: u32 = 0x18 | LC_REQ_DYLD;
+pub const LC_SEGMENT_64: u32 = 0x19;
+pub const LC_UUID: u32 = 0x1b;
+pub const LC_RPATH: u32 = 0x1c | LC_REQ_DYLD;
+pub const LC_CODE_SIGNATURE: u32 = 0x1d;
+pub const LC_REEXPORT_DYLIB: u32 = 0x1f | LC_REQ_DYLD;
+pub const LC_LAZY_LOAD_DYLIB: u32 = 0x20;
+pub const LC_DYLD_INFO: u32 = 0x22;
+pub const LC_DYLD_INFO_ONLY: u32 = 0x22 | LC_REQ_DYLD;
+pub const LC_LOAD_UPWARD_DYLIB: u32 = 0x23 | LC_REQ_DYLD;
+pub const LC_FUNCTION_STARTS: u32 = 0x26;
+pub const LC_DATA_IN_CODE: u32 = 0x29;
+pub const LC_SOURCE_VERSION: u32 = 0x2a;
+pub const LC_DYLIB_CODE_SIGN_DRS: u32 = 0x2b;
+pub const LC_LINKER_OPTIMIZATION_HINT: u32 = 0x2e;
+pub const LC_BUILD_VERSION: u32 = 0x32;
+pub const LC_DYLD_EXPORTS_TRIE: u32 = 0x33 | LC_REQ_DYLD;
+pub const LC_DYLD_CHAINED_FIXUPS: u32 = 0x34 | LC_REQ_DYLD;
+
+/// Load commands of the `linkedit_data_command` shape (cmd, cmdsize, dataoff, datasize).
+pub const LINKEDIT_DATA_CMDS: [u32; 7] = [
+    LC_CODE_SIGNATURE,
+    LC_FUNCTION_STARTS,
+    LC_DATA_IN_CODE,
+    LC_DYLIB_CODE_SIGN_DRS,
+    LC_LINKER_OPTIMIZATION_HINT,
+    LC_DYLD_EXPORTS_TRIE,
+    LC_DYLD_CHAINED_FIXUPS,
+];
+
+#[derive(Clone, Debug)]
+pub struct Cmd {
+    pub cmd: u32,
+    pub data: Vec<u8>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Section {
+    pub sectname: Vec<u8>,
+    pub size: u64,
+    pub offset: u32,
+    pub nreloc: u32,
+    pub flags: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Segment {
+    /// Index into `MachO::cmds`.
+    pub cmd: usize,
+    pub name: Vec<u8>,
+    pub fileoff: u64,
+    pub sections: Vec<Section>,
+}
+
+pub struct MachO {
+    pub endian: Endian,
+    pub wide: bool,
+    pub cputype: u32,
+    pub filetype: u32,
+    pub hdr_size: usize,
+    pub sizeofcmds: usize,
+    pub cmds: Vec<Cmd>,
+}
+
+fn name16(b: &[u8]) -> Vec<u8> {
+    b.iter().copied().take_while(|&c| c != 0).collect()
+}
+
+impl MachO {
+    pub fn parse(d: &[u8]) -> Result<MachO> {
+        let magic = Endian::Little.u32(d, 0)?;
+        let (endian, wide) = match magic {
+            MH_MAGIC => (Endian::Little, false),
+            MH_MAGIC_64 => (Endian::Little, true),
+            MH_CIGAM => (Endian::Big, false),
+            MH_CIGAM_64 => (Endian::Big, true),
+            _ => return Err(malformed(F, "bad magic")),
+        };
+        let e = endian;
+        let cputype = e.u32(d, 4)?;
+        let filetype = e.u32(d, 12)?;
+        let ncmds = e.u32(d, 16)? as usize;
+        let sizeofcmds = e.u32(d, 20)? as usize;
+        let hdr_size = if wide { 32 } else { 28 };
+        let area = slice(d, hdr_size, sizeofcmds)
+            .map_err(|_| malformed(F, "load commands past end of file"))?;
+        let mut cmds = Vec::with_capacity(ncmds);
+        let mut pos = 0;
+        for _ in 0..ncmds {
+            let cmd = e.u32(area, pos)?;
+            let size = e.u32(area, pos + 4)? as usize;
+            if size < 8 || pos + size > area.len() {
+                return Err(malformed(
+                    F,
+                    format!("load command {cmd:#x} has bad size {size}"),
+                ));
+            }
+            cmds.push(Cmd {
+                cmd,
+                data: area[pos..pos + size].to_vec(),
+            });
+            pos += size;
+        }
+        Ok(MachO {
+            endian,
+            wide,
+            cputype,
+            filetype,
+            hdr_size,
+            sizeofcmds,
+            cmds,
+        })
+    }
+
+    pub fn w(&self) -> usize {
+        if self.wide { 8 } else { 4 }
+    }
+
+    pub fn get32(&self, i: usize, off: usize) -> u32 {
+        self.endian.u32(&self.cmds[i].data, off).unwrap_or(0)
+    }
+
+    pub fn set32(&mut self, i: usize, off: usize, v: u32) {
+        let b = self.endian.bytes_u32(v);
+        self.cmds[i].data[off..off + 4].copy_from_slice(&b);
+    }
+
+    pub fn set_word(&mut self, i: usize, off: usize, v: u64) {
+        if self.wide {
+            let b = self.endian.bytes_u64(v);
+            self.cmds[i].data[off..off + 8].copy_from_slice(&b);
+        } else {
+            self.set32(i, off, v as u32);
+        }
+    }
+
+    pub fn find(&self, cmd: u32) -> Option<usize> {
+        self.cmds.iter().position(|c| c.cmd == cmd)
+    }
+
+    pub fn segments(&self) -> Vec<Segment> {
+        let seg_cmd = if self.wide { LC_SEGMENT_64 } else { LC_SEGMENT };
+        let w = self.w();
+        let e = self.endian;
+        let mut out = Vec::new();
+        for (i, c) in self.cmds.iter().enumerate() {
+            if c.cmd != seg_cmd {
+                continue;
+            }
+            let d = &c.data;
+            let word = |off: usize| e.word(d, off, self.wide).unwrap_or(0);
+            let nsects = e.u32(d, 24 + 4 * w + 8).unwrap_or(0) as usize;
+            let first = 24 + 4 * w + 16;
+            let sect_size = if self.wide { 80 } else { 68 };
+            let mut sections = Vec::new();
+            for s in 0..nsects {
+                let at = first + s * sect_size;
+                if at + sect_size > d.len() {
+                    break;
+                }
+                sections.push(Section {
+                    sectname: name16(&d[at..at + 16]),
+                    size: word(at + 32 + w),
+                    offset: e.u32(d, at + 32 + 2 * w).unwrap_or(0),
+                    nreloc: e.u32(d, at + 32 + 2 * w + 12).unwrap_or(0),
+                    flags: e.u32(d, at + 32 + 2 * w + 16).unwrap_or(0),
+                });
+            }
+            out.push(Segment {
+                cmd: i,
+                name: name16(&d[8..24]),
+                fileoff: word(24 + 2 * w),
+                sections,
+            });
+        }
+        out
+    }
+
+    /// Offsets (within the segment command) of `filesize` and `vmsize`.
+    pub fn seg_size_fields(&self) -> (usize, usize) {
+        let w = self.w();
+        (24 + 3 * w, 24 + w)
+    }
+
+    /// Serialises the load commands. Fails if they grew.
+    pub fn commands_bytes(&self) -> Option<Vec<u8>> {
+        let out: Vec<u8> = self
+            .cmds
+            .iter()
+            .flat_map(|c| c.data.iter().copied())
+            .collect();
+        (out.len() <= self.sizeofcmds).then_some(out)
+    }
+
+    /// (dataoff, datasize) of a linkedit_data_command.
+    pub fn linkedit_data(&self, i: usize) -> (usize, usize) {
+        (self.get32(i, 8) as usize, self.get32(i, 12) as usize)
+    }
+
+    /// File ranges of all __LINKEDIT data, by owner.
+    pub fn linkedit_ranges(&self) -> Vec<(&'static str, std::ops::Range<usize>)> {
+        let mut v = Vec::new();
+        let mut add = |what: &'static str, off: u32, size: u32| {
+            if size > 0 {
+                v.push((what, off as usize..off as usize + size as usize));
+            }
+        };
+        for (i, c) in self.cmds.iter().enumerate() {
+            match c.cmd {
+                LC_DYLD_INFO | LC_DYLD_INFO_ONLY => {
+                    for k in 0..5 {
+                        add(
+                            "dyld info",
+                            self.get32(i, 8 + 8 * k),
+                            self.get32(i, 12 + 8 * k),
+                        );
+                    }
+                }
+                LC_SYMTAB => {
+                    let esz = if self.wide { 16 } else { 12 };
+                    add("symbols", self.get32(i, 8), self.get32(i, 12) * esz);
+                    add("strings", self.get32(i, 16), self.get32(i, 20));
+                }
+                LC_DYSYMTAB => {
+                    add(
+                        "toc",
+                        self.get32(i, 8 + 4 * 6),
+                        self.get32(i, 8 + 4 * 7) * 8,
+                    );
+                    add(
+                        "modtab",
+                        self.get32(i, 8 + 4 * 8),
+                        self.get32(i, 8 + 4 * 9) * if self.wide { 56 } else { 52 },
+                    );
+                    add(
+                        "extref",
+                        self.get32(i, 8 + 4 * 10),
+                        self.get32(i, 8 + 4 * 11) * 4,
+                    );
+                    add(
+                        "indirect symbols",
+                        self.get32(i, 8 + 4 * 12),
+                        self.get32(i, 8 + 4 * 13) * 4,
+                    );
+                    add(
+                        "external relocations",
+                        self.get32(i, 8 + 4 * 14),
+                        self.get32(i, 8 + 4 * 15) * 8,
+                    );
+                    add(
+                        "local relocations",
+                        self.get32(i, 8 + 4 * 16),
+                        self.get32(i, 8 + 4 * 17) * 8,
+                    );
+                }
+                c if LINKEDIT_DATA_CMDS.contains(&c) => {
+                    add("linkedit data", self.get32(i, 8), self.get32(i, 12))
+                }
+                _ => {}
+            }
+        }
+        v
+    }
+
+    pub fn is_dylib_cmd(cmd: u32) -> bool {
+        matches!(
+            cmd,
+            LC_LOAD_DYLIB
+                | LC_LOAD_WEAK_DYLIB
+                | LC_REEXPORT_DYLIB
+                | LC_LAZY_LOAD_DYLIB
+                | LC_LOAD_UPWARD_DYLIB
+                | LC_ID_DYLIB
+        )
+    }
+
+    /// The string a load command refers to through an `lc_str` offset at `off`.
+    pub fn lc_str(&self, i: usize, off: usize) -> Vec<u8> {
+        let d = &self.cmds[i].data;
+        let start = self.get32(i, off) as usize;
+        d.get(start..).map(name16).unwrap_or_default()
+    }
+
+    pub fn arch_name(&self) -> String {
+        arch_name(self.cputype)
+    }
+
+    pub fn describe(&self) -> String {
+        let kind = match self.filetype {
+            MH_EXECUTE => "executable",
+            MH_DYLIB => "dylib",
+            MH_BUNDLE => "bundle",
+            _ => "file",
+        };
+        format!("Mach-O {} {kind}", self.arch_name())
+    }
+}
+
+pub fn arch_name(cputype: u32) -> String {
+    match cputype {
+        7 => "i386".into(),
+        0x0100_0007 => "x86_64".into(),
+        12 => "arm".into(),
+        0x0100_000c => "arm64".into(),
+        0x0200_000c => "arm64_32".into(),
+        18 => "ppc".into(),
+        0x0100_0012 => "ppc64".into(),
+        c => format!("cpu {c:#x}"),
+    }
+}

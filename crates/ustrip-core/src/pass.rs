@@ -1,4 +1,4 @@
-//! The pass registry: the single source for CLI switches, `--list-passes` and documentation.
+﻿//! The pass registry: the single source for CLI switches, `--list-passes` and documentation.
 
 use serde::Serialize;
 
@@ -369,6 +369,13 @@ pub static PASSES: &[PassInfo] = &[
         Risky,
         "signing identifier, Team ID, certificate chain, entitlements",
         "remove LC_CODE_SIGNATURE and the signature (arm64 binaries will not run until re-signed)"
+    ),
+    pass!(
+        "macho.adhoc-signature",
+        MachO,
+        Safe,
+        "nothing; keeps edited arm64 binaries launchable",
+        "recompute the page hashes of an ad-hoc (linker) signature after other edits; other signatures are left invalid with a warning"
     ),
     pass!(
         "macho.rpath",

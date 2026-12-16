@@ -46,8 +46,8 @@ Sources read before implementing (December 2026):
 **How others do it**
 
 - **ducible, msvcpp-normalize-pe:** replace the CodeView GUID/age and REPRO hash but keep the PDB path, which is the most identifying part.
-- **llvm-objcopy:** patches the debug directory entries and never removes them.
-- **LIEF:** `remove_debug` drops everything, including the CET entry.
+- **llvm-objcopy (`COFFWriter::patchDebugDirectory`):** never removes entries. After relayout it only rewrites each entry's `PointerToRawData`; the CodeView payload, PDB path included, survives `--strip-all`.
+- **LIEF:** has a `remove_debug` builder option; whether it keeps the CET entry was not checked in its source (unverified).
 
 **What ustrip does (improvement)**
 
@@ -61,7 +61,10 @@ Sources read before implementing (December 2026):
 
 ## COFF symbols and MinGW debug sections (`pe.coff-symbols`)
 
-**How others do it:** GNU strip on PE removes the COFF symbol table. llvm-objcopy removes discardable `.debug*` sections, symbols and relocations, and lays the file out again.
+**How others do it**
+
+- **GNU strip on PE:** removes the COFF symbol table.
+- **llvm-objcopy (`COFFObjcopy.cpp`):** `--strip-debug` and `--strip-all` remove sections that are both `isDebugSection` (`.debug*`) and `IMAGE_SCN_MEM_DISCARDABLE`. `COFFWriter` then lays out every section again, recomputes `SizeOfImage` from the last section, clears `PointerToSymbolTable` when nothing is left, and sets `CheckSum` to 0 instead of recomputing it.
 
 **What ustrip does**
 
@@ -72,7 +75,7 @@ Sources read before implementing (December 2026):
 
 ## Checksum (`pe.checksum`)
 
-**How others do it:** lld and osslsigncode use the RFC 1071 fold: 16-bit little-endian words, folded, plus the file length, computed with the checksum field zeroed.
+**How others do it:** lld and osslsigncode use the RFC 1071 fold: 16-bit little-endian words, folded, plus the file length, computed with the checksum field zeroed. llvm-objcopy does not recompute it: it writes 0. Kernel-mode drivers need a valid checksum to load.
 
 **What ustrip does**
 

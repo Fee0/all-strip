@@ -1,4 +1,4 @@
-//! Endian-aware byte access and the recording patcher.
+﻿//! Endian-aware byte access and the recording patcher.
 //!
 //! Every byte a pass changes inside the part of the file that keeps its position goes through
 //! [`Patcher`], which records the touched range. The validator later checks that the output
@@ -123,9 +123,6 @@ impl Patcher {
     pub fn u32(&self, off: usize) -> Result<u32> {
         self.endian.u32(&self.data, off)
     }
-    pub fn u64(&self, off: usize) -> Result<u64> {
-        self.endian.u64(&self.data, off)
-    }
     pub fn word(&self, off: usize, wide: bool) -> Result<u64> {
         self.endian.word(&self.data, off, wide)
     }
@@ -165,9 +162,6 @@ impl Patcher {
         Ok(changed)
     }
 
-    pub fn set_u8(&mut self, off: usize, v: u8) -> Result<bool> {
-        self.write(off, &[v])
-    }
     pub fn set_u16(&mut self, off: usize, v: u16) -> Result<bool> {
         let b = self.endian.bytes_u16(v);
         self.write(off, &b)

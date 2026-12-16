@@ -92,6 +92,11 @@ fn variants(target: Target) -> Vec<(String, Config, bool)> {
     {
         let mut c = Config::empty();
         c.enable(p.id).unwrap();
+        // Any edit invalidates an ad-hoc signature, which Apple silicon enforces; keep the
+        // refresh on so a single pass is judged on its own effect.
+        if target == Target::MachO && p.id != "macho.code-signature" {
+            c.enable("macho.adhoc-signature").unwrap();
+        }
         v.push((p.id.to_string(), c, p.risk <= Risk::Tooling));
     }
     v

@@ -1,0 +1,270 @@
+//! Symbol table rebuild: STABs, local symbols and (in executables) exported symbols.
+//!
+//! The nlist array, indirect symbol table and string table are rewritten inside the space they
+//! already occupy, so nothing else in __LINKEDIT moves. Symbol indices are remapped in
+//! LC_DYSYMTAB, the indirect symbol table and external relocations.
+
+use std::collections::{HashMap, HashSet};
+
+use super::parse::{LC_DYSYMTAB, LC_SYMTAB, MH_EXECUTE, MachO};
+use crate::bytes::{Endian, Patcher, align_up, cstr};
+use crate::ctx::Ctx;
+use crate::error::Result;
+
+const N_STAB: u8 = 0xe0;
+const REFERENCED_DYNAMICALLY: u16 = 0x10;
+const N_WEAK_DEF: u16 = 0x80;
+const INDIRECT_SYMBOL_LOCAL: u32 = 0x8000_0000;
+const INDIRECT_SYMBOL_ABS: u32 = 0x4000_0000;
+
+/// Result of the rebuild: names of external symbols still defined (for trimming the export trie).
+pub(super) struct Outcome {
+    pub kept_exports: Option<HashSet<Vec<u8>>>,
+}
+
+fn dy(m: &MachO, di: usize, k: usize) -> u32 {
+    m.get32(di, 8 + 4 * k)
+}
+
+pub(super) fn run(m: &mut MachO, p: &mut Patcher, ctx: &mut Ctx) -> Result<Outcome> {
+    let none = Outcome { kept_exports: None };
+    let stabs = ctx.on("macho.stabs");
+    let locals = ctx.on("macho.local-symbols");
+    let exports = ctx.on("macho.exported-symbols") && m.filetype == MH_EXECUTE;
+    if ctx.on("macho.exported-symbols") && m.filetype != MH_EXECUTE {
+        ctx.skip(
+            "macho.exported-symbols",
+            "only executables; a library's exports are its interface",
+        );
+    }
+    if !(stabs || locals || exports) {
+        return Ok(none);
+    }
+    let (Some(si), Some(di)) = (m.find(LC_SYMTAB), m.find(LC_DYSYMTAB)) else {
+        return Ok(none);
+    };
+    let symoff = m.get32(si, 8) as usize;
+    let nsyms = m.get32(si, 12) as usize;
+    let stroff = m.get32(si, 16) as usize;
+    let strsize = m.get32(si, 20) as usize;
+    if nsyms == 0 {
+        return Ok(none);
+    }
+    let decline = |ctx: &mut Ctx, why: &str| {
+        for (on, id) in [
+            (stabs, "macho.stabs"),
+            (locals, "macho.local-symbols"),
+            (exports, "macho.exported-symbols"),
+        ] {
+            if on {
+                ctx.skip(id, why.to_string());
+            }
+        }
+    };
+    if dy(m, di, 7) != 0 || dy(m, di, 9) != 0 || dy(m, di, 11) != 0 {
+        decline(
+            ctx,
+            "old-style dylib tables (TOC, module table) reference symbol indices",
+        );
+        return Ok(none);
+    }
+    if m.segments()
+        .iter()
+        .flat_map(|s| s.sections.iter())
+        .any(|s| s.nreloc > 0)
+    {
+        decline(ctx, "section relocations reference symbol indices");
+        return Ok(none);
+    }
+    let nextrel = dy(m, di, 15) as usize;
+    if nextrel > 0 && p.endian == Endian::Big {
+        decline(ctx, "big-endian external relocations are not supported");
+        return Ok(none);
+    }
+    let esz = if m.wide { 16 } else { 12 };
+    let e = p.endian;
+    let syms = p.get(symoff, nsyms * esz)?.to_vec();
+    let strtab = p.get(stroff, strsize)?.to_vec();
+    let strx = |i: usize| e.u32(&syms, i * esz).unwrap_or(0) as usize;
+    let ntype = |i: usize| syms[i * esz + 4];
+    let ndesc = |i: usize| e.u16(&syms, i * esz + 6).unwrap_or(0);
+    let name = |i: usize| -> &[u8] {
+        if strx(i) == 0 {
+            b""
+        } else {
+            cstr(&strtab, strx(i), strtab.len()).unwrap_or(b"")
+        }
+    };
+
+    // Symbols the loader or other tables point at by index.
+    let mut referenced = vec![false; nsyms];
+    let (indoff, nind) = (dy(m, di, 12) as usize, dy(m, di, 13) as usize);
+    let indirect: Vec<u32> = (0..nind)
+        .map(|k| e.u32(&p.data, indoff + 4 * k))
+        .collect::<Result<_>>()?;
+    for &v in &indirect {
+        if v & (INDIRECT_SYMBOL_LOCAL | INDIRECT_SYMBOL_ABS) == 0 && (v as usize) < nsyms {
+            referenced[v as usize] = true;
+        }
+    }
+    let extreloff = dy(m, di, 14) as usize;
+    for k in 0..nextrel {
+        let w = p.u32(extreloff + 8 * k + 4)?;
+        if (w >> 27) & 1 == 1 && ((w & 0xff_ffff) as usize) < nsyms {
+            referenced[(w & 0xff_ffff) as usize] = true;
+        }
+    }
+
+    let range = |a: u32, n: u32| a as usize..(a as usize + n as usize).min(nsyms);
+    let (lr, er) = (
+        range(dy(m, di, 0), dy(m, di, 1)),
+        range(dy(m, di, 2), dy(m, di, 3)),
+    );
+    let mut keep = vec![true; nsyms];
+    let (mut n_stabs, mut n_locals, mut n_exports) = (0usize, 0usize, 0usize);
+    for i in 0..nsyms {
+        if referenced[i] || ndesc(i) & REFERENCED_DYNAMICALLY != 0 {
+            continue;
+        }
+        if lr.contains(&i) {
+            if ntype(i) & N_STAB != 0 {
+                if stabs {
+                    keep[i] = false;
+                    n_stabs += 1;
+                }
+            } else if locals {
+                keep[i] = false;
+                n_locals += 1;
+            }
+        } else if er.contains(&i)
+            && exports
+            && ndesc(i) & N_WEAK_DEF == 0
+            && name(i) != b"__mh_execute_header"
+        {
+            // Weak definitions are coalesced across images through the export trie.
+            keep[i] = false;
+            n_exports += 1;
+        }
+    }
+    let kept_exports = exports.then(|| {
+        er.clone()
+            .filter(|&i| keep[i])
+            .map(|i| name(i).to_vec())
+            .collect()
+    });
+    if n_stabs + n_locals + n_exports == 0 {
+        return Ok(Outcome { kept_exports });
+    }
+
+    // New symbol and string tables.
+    let mut map = vec![u32::MAX; nsyms];
+    let mut new_syms = Vec::new();
+    let mut new_str: Vec<u8> = if strtab.first() == Some(&b' ') {
+        vec![b' ', 0]
+    } else {
+        vec![0]
+    };
+    let mut offsets: HashMap<&[u8], u32> = HashMap::new();
+    for i in (0..nsyms).filter(|&i| keep[i]) {
+        map[i] = (new_syms.len() / esz) as u32;
+        let mut entry = syms[i * esz..(i + 1) * esz].to_vec();
+        let n = name(i);
+        let off = if strx(i) == 0 {
+            0
+        } else {
+            *offsets.entry(n).or_insert_with(|| {
+                let o = new_str.len() as u32;
+                new_str.extend_from_slice(n);
+                new_str.push(0);
+                o
+            })
+        };
+        entry[..4].copy_from_slice(&e.bytes_u32(off));
+        new_syms.extend_from_slice(&entry);
+    }
+    let new_n = new_syms.len() / esz;
+    if new_str.len() > strsize {
+        decline(ctx, "the rebuilt string table would not fit");
+        return Ok(Outcome { kept_exports: None });
+    }
+    let new_ind: Vec<u8> = indirect
+        .iter()
+        .flat_map(|&v| {
+            let nv =
+                if v & (INDIRECT_SYMBOL_LOCAL | INDIRECT_SYMBOL_ABS) != 0 || v as usize >= nsyms {
+                    v
+                } else {
+                    map[v as usize]
+                };
+            e.bytes_u32(nv)
+        })
+        .collect();
+
+    // Compact symtab, indirect table and strings inside their old span when nothing else lives there.
+    let region = symoff..stroff + strsize;
+    let others_inside = m
+        .linkedit_ranges()
+        .into_iter()
+        .filter(|(w, _)| !matches!(*w, "symbols" | "strings" | "indirect symbols"))
+        .any(|(_, r)| r.start < region.end && region.start < r.end);
+    let ind_between = nind == 0 || (indoff >= symoff + nsyms * esz && indoff + 4 * nind <= stroff);
+    if !others_inside && ind_between && stroff >= symoff + nsyms * esz {
+        let ind_at = symoff + new_syms.len();
+        let str_at = align_up((ind_at + new_ind.len()) as u64, m.w() as u64) as usize;
+        let mut out = new_syms.clone();
+        out.extend_from_slice(&new_ind);
+        out.resize(str_at - symoff, 0);
+        out.extend_from_slice(&new_str);
+        out.resize(region.len(), 0);
+        p.overwrite(symoff, &out)?;
+        m.set32(si, 16, str_at as u32);
+        m.set32(si, 20, (region.end - str_at) as u32);
+        if nind > 0 {
+            m.set32(di, 8 + 4 * 12, ind_at as u32);
+        }
+    } else {
+        let mut syms_out = new_syms.clone();
+        syms_out.resize(nsyms * esz, 0);
+        p.overwrite(symoff, &syms_out)?;
+        let mut str_out = new_str.clone();
+        str_out.resize(strsize, 0);
+        p.overwrite(stroff, &str_out)?;
+        if nind > 0 {
+            p.overwrite(indoff, &new_ind)?;
+        }
+    }
+    m.set32(si, 12, new_n as u32);
+    for k in 0..nextrel {
+        let at = extreloff + 8 * k + 4;
+        let w = p.u32(at)?;
+        if (w >> 27) & 1 == 1 && ((w & 0xff_ffff) as usize) < nsyms {
+            p.set_u32(at, (w & !0xff_ffff) | map[(w & 0xff_ffff) as usize])?;
+        }
+    }
+    // Group boundaries: the number of kept symbols before each old boundary.
+    let rank = |k: usize| keep[..k.min(nsyms)].iter().filter(|&&b| b).count() as u32;
+    for (start, count) in [(0usize, 1usize), (2, 3), (4, 5)] {
+        let a = dy(m, di, start) as usize;
+        let b = a + dy(m, di, count) as usize;
+        let (na, nb) = (rank(a), rank(b));
+        m.set32(di, 8 + 4 * start, na);
+        m.set32(di, 8 + 4 * count, nb - na);
+    }
+
+    ctx.change(
+        "macho.stabs",
+        format!("removed {n_stabs} STAB entries (debug map)"),
+        n_stabs * esz,
+    );
+    ctx.change(
+        "macho.local-symbols",
+        format!("removed {n_locals} local symbols"),
+        n_locals * esz,
+    );
+    ctx.change(
+        "macho.exported-symbols",
+        format!("removed {n_exports} exported symbols"),
+        n_exports * esz,
+    );
+    Ok(Outcome { kept_exports })
+}
