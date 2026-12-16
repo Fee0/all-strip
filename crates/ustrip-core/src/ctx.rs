@@ -12,11 +12,18 @@ pub(crate) struct Ctx<'a> {
 
 impl<'a> Ctx<'a> {
     pub fn new(cfg: &'a Config) -> Self {
-        Ctx { cfg, report: Report::default(), label: String::new() }
+        Ctx {
+            cfg,
+            report: Report::default(),
+            label: String::new(),
+        }
     }
 
     pub fn on(&self, id: &str) -> bool {
-        debug_assert!(crate::pass::find_pass(id).is_some(), "unregistered pass {id}");
+        debug_assert!(
+            crate::pass::find_pass(id).is_some(),
+            "unregistered pass {id}"
+        );
         self.cfg.is_enabled(id)
     }
 
@@ -47,7 +54,10 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn residue(&mut self, what: impl Into<String>, why: impl Into<String>) {
-        let r = Residue { what: format!("{}{}", self.label, what.into()), why: why.into() };
+        let r = Residue {
+            what: format!("{}{}", self.label, what.into()),
+            why: why.into(),
+        };
         if !self.report.residue.contains(&r) {
             self.report.residue.push(r);
         }

@@ -60,7 +60,11 @@ pub fn strip(input: &[u8], config: &Config) -> Result<(Vec<u8>, Report)> {
         validate::check_parses(&p.data, format)?;
     }
     let mut report = ctx.report;
-    let out = if report.changed() { p.data } else { input.to_vec() };
+    let out = if report.changed() {
+        p.data
+    } else {
+        input.to_vec()
+    };
     report.output_size = out.len();
     Ok((out, report))
 }

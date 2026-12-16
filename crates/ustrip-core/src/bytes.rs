@@ -1,4 +1,4 @@
-﻿//! Endian-aware byte access and the recording patcher.
+//! Endian-aware byte access and the recording patcher.
 //!
 //! Every byte a pass changes inside the part of the file that keeps its position goes through
 //! [`Patcher`], which records the touched range. The validator later checks that the output
@@ -22,7 +22,9 @@ fn oob(off: usize, len: usize, total: usize) -> Error {
 }
 
 pub(crate) fn slice(data: &[u8], off: usize, len: usize) -> Result<&[u8]> {
-    let end = off.checked_add(len).ok_or_else(|| oob(off, len, data.len()))?;
+    let end = off
+        .checked_add(len)
+        .ok_or_else(|| oob(off, len, data.len()))?;
     data.get(off..end).ok_or_else(|| oob(off, len, data.len()))
 }
 
@@ -50,7 +52,11 @@ impl Endian {
     }
     /// Reads a 4- or 8-byte word depending on `wide`.
     pub fn word(self, d: &[u8], off: usize, wide: bool) -> Result<u64> {
-        if wide { self.u64(d, off) } else { self.u32(d, off).map(u64::from) }
+        if wide {
+            self.u64(d, off)
+        } else {
+            self.u32(d, off).map(u64::from)
+        }
     }
     pub fn bytes_u16(self, v: u16) -> [u8; 2] {
         match self {
@@ -89,7 +95,11 @@ pub(crate) struct Patcher {
 
 impl Patcher {
     pub fn new(data: Vec<u8>, endian: Endian) -> Self {
-        Patcher { data, endian, allowed: Vec::new() }
+        Patcher {
+            data,
+            endian,
+            allowed: Vec::new(),
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -126,8 +136,13 @@ impl Patcher {
     /// Overwrites bytes in place. Returns whether anything actually changed.
     pub fn write(&mut self, off: usize, bytes: &[u8]) -> Result<bool> {
         let total = self.data.len();
-        let end = off.checked_add(bytes.len()).ok_or_else(|| oob(off, bytes.len(), total))?;
-        let dst = self.data.get_mut(off..end).ok_or_else(|| oob(off, bytes.len(), total))?;
+        let end = off
+            .checked_add(bytes.len())
+            .ok_or_else(|| oob(off, bytes.len(), total))?;
+        let dst = self
+            .data
+            .get_mut(off..end)
+            .ok_or_else(|| oob(off, bytes.len(), total))?;
         if dst == bytes {
             return Ok(false);
         }
@@ -138,7 +153,12 @@ impl Patcher {
 
     /// Overwrites bytes in place. Returns how many bytes differ from before.
     pub fn overwrite(&mut self, off: usize, bytes: &[u8]) -> Result<usize> {
-        let changed = self.get(off, bytes.len())?.iter().zip(bytes).filter(|(a, b)| a != b).count();
+        let changed = self
+            .get(off, bytes.len())?
+            .iter()
+            .zip(bytes)
+            .filter(|(a, b)| a != b)
+            .count();
         if changed > 0 {
             self.write(off, bytes)?;
         }
@@ -161,14 +181,21 @@ impl Patcher {
         self.write(off, &b)
     }
     pub fn set_word(&mut self, off: usize, v: u64, wide: bool) -> Result<bool> {
-        if wide { self.set_u64(off, v) } else { self.set_u32(off, v as u32) }
+        if wide {
+            self.set_u64(off, v)
+        } else {
+            self.set_u32(off, v as u32)
+        }
     }
 
     /// Fills a range with a byte. Returns the number of bytes that changed.
     pub fn fill(&mut self, r: Range<usize>, byte: u8) -> Result<usize> {
         let total = self.data.len();
         let len = r.end.saturating_sub(r.start);
-        let dst = self.data.get_mut(r.clone()).ok_or_else(|| oob(r.start, len, total))?;
+        let dst = self
+            .data
+            .get_mut(r.clone())
+            .ok_or_else(|| oob(r.start, len, total))?;
         let changed = dst.iter().filter(|&&b| b != byte).count();
         if changed > 0 {
             dst.fill(byte);
@@ -208,7 +235,10 @@ pub(crate) fn find_all(hay: &[u8], needle: &[u8]) -> Vec<usize> {
     let first = needle[0];
     let mut i = 0;
     while i + needle.len() <= hay.len() {
-        match hay[i..=hay.len() - needle.len()].iter().position(|&b| b == first) {
+        match hay[i..=hay.len() - needle.len()]
+            .iter()
+            .position(|&b| b == first)
+        {
             None => break,
             Some(p) => {
                 let at = i + p;

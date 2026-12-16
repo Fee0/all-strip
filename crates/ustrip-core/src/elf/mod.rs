@@ -43,16 +43,30 @@ pub(crate) fn run(p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
         notes::finalize_build_id(p, ctx, desc)?;
     }
 
-    ctx.residue("PT_INTERP, DT_NEEDED and symbol version requirements", "required by the dynamic loader");
-    ctx.residue("dynamic symbol names (.dynsym)", "required for dynamic linking");
-    ctx.residue(".eh_frame and exception tables", "required for unwinding and exceptions");
+    ctx.residue(
+        "PT_INTERP, DT_NEEDED and symbol version requirements",
+        "required by the dynamic loader",
+    );
+    ctx.residue(
+        "dynamic symbol names (.dynsym)",
+        "required for dynamic linking",
+    );
+    ctx.residue(
+        ".eh_frame and exception tables",
+        "required for unwinding and exceptions",
+    );
     ctx.residue("string literals and code", "part of the program");
     Ok(preserved)
 }
 
 /// File ranges of loaded, read-only, non-executable data (where string literals live).
 fn readonly_ranges(elf: &Elf) -> Vec<Range<usize>> {
-    let skip: &[&[u8]] = &[b".eh_frame", b".eh_frame_hdr", b".gcc_except_table", b".interp"];
+    let skip: &[&[u8]] = &[
+        b".eh_frame",
+        b".eh_frame_hdr",
+        b".gcc_except_table",
+        b".interp",
+    ];
     if !elf.shdrs.is_empty() {
         return elf
             .shdrs

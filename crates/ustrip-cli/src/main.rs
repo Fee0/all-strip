@@ -118,7 +118,9 @@ fn build_config(cli: &Cli) -> Result<Config, String> {
         cfg.disable(p).map_err(|e| e.to_string())?;
     }
     for m in &cli.mode {
-        let (id, mode) = m.split_once('=').ok_or_else(|| format!("--mode `{m}` is not ID=MODE"))?;
+        let (id, mode) = m
+            .split_once('=')
+            .ok_or_else(|| format!("--mode `{m}` is not ID=MODE"))?;
         cfg.set_mode(id, mode).map_err(|e| e.to_string())?;
     }
     for s in &cli.scrub_path {
@@ -134,7 +136,10 @@ fn list_passes(json: bool) {
         println!("{}", serde_json::to_string_pretty(PASSES).unwrap());
         return;
     }
-    println!("{:<24} {:<6} {:<10} {:<7} DESCRIPTION", "PASS", "FORMAT", "TIER", "DEFAULT");
+    println!(
+        "{:<24} {:<6} {:<10} {:<7} DESCRIPTION",
+        "PASS", "FORMAT", "TIER", "DEFAULT"
+    );
     for p in PASSES {
         let modes = if p.modes.is_empty() {
             String::new()
@@ -163,7 +168,10 @@ fn print_text(path: &Path, r: &Report, dry_run: bool) {
     println!("{}: {}{}", path.display(), r.kind, toolchains);
     let verb = if dry_run { "would " } else { "" };
     for c in &r.changes {
-        println!("  {verb}strip  {:<24} {} ({} bytes)", c.pass, c.what, c.bytes);
+        println!(
+            "  {verb}strip  {:<24} {} ({} bytes)",
+            c.pass, c.what, c.bytes
+        );
     }
     for s in &r.skipped {
         println!("  skipped  {:<24} {}", s.pass, s.reason);
@@ -189,8 +197,14 @@ fn print_text(path: &Path, r: &Report, dry_run: bool) {
 /// Writes `data` to `dest` through a temporary file in the same directory, keeping the
 /// permissions of `perm_from`.
 fn write_atomic(dest: &Path, data: &[u8], perm_from: &Path) -> std::io::Result<()> {
-    let dir = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let dir = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let name = dest
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let tmp = dir.join(format!(".{name}.ustrip-{}.tmp", std::process::id()));
     let result = (|| {
         let mut f = fs::File::create(&tmp)?;
@@ -268,5 +282,9 @@ fn main() -> ExitCode {
     if cli.report == ReportFormat::Json {
         println!("{}", serde_json::to_string_pretty(&json_reports).unwrap());
     }
-    if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
 }

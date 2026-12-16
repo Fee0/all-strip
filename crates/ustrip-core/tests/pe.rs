@@ -1,0 +1,143 @@
+mod common;
+
+use common::*;
+use object::Object;
+use object::read::pe::{PeFile32, PeFile64};
+use ustrip_core::Preset;
+
+fn utf16(s: &str) -> Vec<u8> {
+    s.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+fn coff_timestamp(d: &[u8]) -> u32 {
+    let lfanew = u32::from_le_bytes(d[0x3c..0x40].try_into().unwrap()) as usize;
+    u32::from_le_bytes(d[lfanew + 8..lfanew + 12].try_into().unwrap())
+}
+
+#[test]
+fn msvc_rich_header_and_codeview_are_removed() {
+    let input = fixture("pe/msvc-hello.exe");
+    assert!(contains(&input, b"Rich"));
+    assert!(contains(&input, b"RSDS"));
+    assert!(contains(&input, b"C:\\Users\\alice\\work\\msvc-hello.pdb"));
+    let (out, report) = strip_with(&input, &preset(Preset::Default));
+    assert!(!contains(&out[..0x400], b"Rich"), "Rich header left");
+    assert!(!contains(&out, b"RSDS"), "CodeView record left");
+    assert!(!contains(&out, b"msvc-hello.pdb"), "PDB path left");
+    assert_ne!(coff_timestamp(&out), coff_timestamp(&input));
+    let f = PeFile64::parse(&*out).unwrap();
+    assert_eq!(f.pdb_info().unwrap(), None);
+    for p in ["pe.rich-header", "pe.debug-directory", "pe.timestamp"] {
+        assert!(
+            report.changes.iter().any(|c| c.pass == p),
+            "{p} did not run"
+        );
+    }
+}
+
+#[test]
+fn dll_exports_and_imports_survive() {
+    let input = fixture("pe/msvc-fix.dll");
+    let (out, report) = strip_with(&input, &preset(Preset::Max));
+    assert!(
+        report.changes.iter().any(|c| c.pass == "pe.dir-timestamps"),
+        "export timestamp not zeroed"
+    );
+    let a = PeFile64::parse(&*input).unwrap();
+    let b = PeFile64::parse(&*out).unwrap();
+    let names = |f: &PeFile64| {
+        f.exports()
+            .unwrap()
+            .map(|e| format!("{:?}", e.unwrap().name()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&a), names(&b));
+    assert_eq!(a.imports().unwrap().count(), b.imports().unwrap().count());
+    assert_eq!(a.entry(), b.entry());
+}
+
+#[test]
+fn mingw_debug_sections_and_symbols_are_removed() {
+    let input = fixture("pe/hello.exe");
+    let before = PeFile64::parse(&*input).unwrap();
+    assert!(before.section_by_name(".debug_info").is_some());
+    let (out, _) = strip_with(&input, &only(&["pe.coff-symbols"]));
+    let after = PeFile64::parse(&*out).unwrap();
+    assert!(after.section_by_name(".debug_info").is_none());
+    assert!(after.symbols().next().is_none(), "COFF symbols left");
+    assert!(out.len() < input.len() / 2);
+    assert_eq!(before.entry(), after.entry());
+}
+
+#[test]
+fn checksum_is_valid_after_stripping() {
+    for f in ["pe/hello.exe", "pe/fix.dll", "pe/standalone-i686.exe"] {
+        let input = fixture(f);
+        let (out, _) = strip_with(&input, &preset(Preset::Max));
+        let lfanew = u32::from_le_bytes(out[0x3c..0x40].try_into().unwrap()) as usize;
+        let field = lfanew + 24 + 64;
+        let stored = u32::from_le_bytes(out[field..field + 4].try_into().unwrap());
+        let orig = u32::from_le_bytes(input[field..field + 4].try_into().unwrap());
+        if orig != 0 {
+            let mut z = out.clone();
+            z[field..field + 4].fill(0);
+            // Recompute independently.
+            let mut sum: u64 = 0;
+            for c in z.chunks(2) {
+                sum += u64::from(c[0]) | (u64::from(*c.get(1).unwrap_or(&0)) << 8);
+                sum = (sum & 0xffff) + (sum >> 16);
+            }
+            let expect = (sum as u32).wrapping_add(out.len() as u32);
+            assert_eq!(stored, expect, "{f}: checksum wrong");
+        }
+    }
+}
+
+#[test]
+fn authenticode_and_overlay() {
+    let signed = fixture("pe/standalone-signed.exe");
+    let unsigned = fixture("pe/standalone-stripped.exe");
+    let (kept, report) = strip_with(&signed, &preset(Preset::Default));
+    assert!(
+        contains(&kept, b"Alice Example Signing"),
+        "default must keep the signature"
+    );
+    assert!(report.warnings.iter().any(|w| w.contains("signature")));
+    let (out, _) = strip_with(&signed, &only(&["pe.authenticode"]));
+    assert!(!contains(&out, b"Alice Example Signing"));
+    assert_eq!(out.len(), unsigned.len());
+
+    let overlay = fixture("pe/standalone-overlay.exe");
+    let (out, _) = strip_with(&overlay, &preset(Preset::Default));
+    assert!(
+        contains(&out, b"OVERLAY-PAYLOAD-alice"),
+        "default must keep the overlay"
+    );
+    let (out, _) = strip_with(&overlay, &only(&["pe.overlay"]));
+    assert!(!contains(&out, b"OVERLAY-PAYLOAD"));
+    assert_eq!(out.len(), unsigned.len());
+}
+
+#[test]
+fn version_resource_is_removed() {
+    let input = fixture("pe/hello-ver.exe");
+    assert!(contains(&input, &utf16("Alice Example Corp")));
+    let (out, _) = strip_with(&input, &only(&["pe.version-info"]));
+    assert!(!contains(&out, &utf16("Alice Example Corp")));
+    // The resource directory still parses.
+    let f = PeFile64::parse(&*out).unwrap();
+    assert!(
+        f.data_directories()
+            .resource_directory(f.data(), &f.section_table())
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn pe32_is_handled() {
+    let input = fixture("pe/standalone-i686.exe");
+    let (out, report) = strip_with(&input, &preset(Preset::Max));
+    assert!(report.changed());
+    PeFile32::parse(&*out).unwrap();
+}

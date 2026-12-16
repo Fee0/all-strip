@@ -14,7 +14,11 @@ use crate::error::Result;
 /// The pass that owns an unloaded section.
 fn classify(name: &[u8], sh_type: u32) -> &'static str {
     let starts = |p: &[u8]| name.starts_with(p);
-    if sh_type == SHT_SYMTAB || sh_type == SHT_SYMTAB_SHNDX || name == b".symtab" || name == b".strtab" {
+    if sh_type == SHT_SYMTAB
+        || sh_type == SHT_SYMTAB_SHNDX
+        || name == b".symtab"
+        || name == b".strtab"
+    {
         "elf.symtab"
     } else if starts(b".debug")
         || starts(b".zdebug")
@@ -29,7 +33,10 @@ fn classify(name: &[u8], sh_type: u32) -> &'static str {
         "elf.comment"
     } else if name == b".gnu_debuglink" || name == b".gnu_debugaltlink" {
         "elf.debuglink"
-    } else if name == b".GCC.command.line" || starts(b".gnu.build.attributes") || starts(b".annobin") {
+    } else if name == b".GCC.command.line"
+        || starts(b".gnu.build.attributes")
+        || starts(b".annobin")
+    {
         "elf.build-flags"
     } else if name == b".note.gnu.build-id" {
         "elf.build-id"
@@ -59,7 +66,8 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
             fixed_end = fixed_end.max(r.end as usize);
         }
     }
-    let in_fixed = |s: &Shdr| (s.offset as usize) < fixed_end && s.sh_type != SHT_NOBITS && s.size > 0;
+    let in_fixed =
+        |s: &Shdr| (s.offset as usize) < fixed_end && s.sh_type != SHT_NOBITS && s.size > 0;
 
     // Which unloaded sections the enabled passes remove.
     let mut remove = vec![false; n];
@@ -110,7 +118,10 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
         }
     }
     for s in stuck {
-        ctx.skip("elf.other-nonalloc", format!("{s} lies inside the loaded image; left in place"));
+        ctx.skip(
+            "elf.other-nonalloc",
+            format!("{s} lies inside the loaded image; left in place"),
+        );
     }
 
     // Section headers. Go places the table inside the first loaded segment; there it is
@@ -137,7 +148,10 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
         }
     }
     if table_in_image && elf.shoff as usize + table_len > fixed_end {
-        ctx.skip("elf.section-headers", "the section header table straddles the end of the loaded image");
+        ctx.skip(
+            "elf.section-headers",
+            "the section header table straddles the end of the loaded image",
+        );
         return Ok(fixed_end);
     }
 
@@ -169,16 +183,29 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
     }
     let identity = (0..n).all(|i| remove[i] || map[i] == Some(i as u32));
     if !drop_headers && !identity {
-        if let Some(s) = elf.shdrs.iter().enumerate().find(|(i, s)| !remove[*i] && s.sh_type == SHT_GROUP).map(|x| x.1) {
+        if let Some(s) = elf
+            .shdrs
+            .iter()
+            .enumerate()
+            .find(|(i, s)| !remove[*i] && s.sh_type == SHT_GROUP)
+            .map(|x| x.1)
+        {
             ctx.skip(
                 "elf.other-nonalloc",
-                format!("section group {} would need renumbering; sections not removed", String::from_utf8_lossy(&s.name)),
+                format!(
+                    "section group {} would need renumbering; sections not removed",
+                    String::from_utf8_lossy(&s.name)
+                ),
             );
             return Ok(fixed_end);
         }
     }
     let remap = |idx: u32| -> u32 {
-        if idx == 0 || idx >= SHN_LORESERVE || idx as usize >= n { idx } else { map[idx as usize].unwrap_or(0) }
+        if idx == 0 || idx >= SHN_LORESERVE || idx as usize >= n {
+            idx
+        } else {
+            map[idx as usize].unwrap_or(0)
+        }
     };
 
     // Report removals.
@@ -189,7 +216,11 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
             } else {
                 classify(&s.name, s.sh_type)
             };
-            ctx.change(pass, format!("removed {}", String::from_utf8_lossy(&s.name)), s.size.max(1) as usize);
+            ctx.change(
+                pass,
+                format!("removed {}", String::from_utf8_lossy(&s.name)),
+                s.size.max(1) as usize,
+            );
         }
     }
 
@@ -215,7 +246,9 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
     let mut new_shdrs: Vec<Shdr> = Vec::new();
     let pos = |tail: &Vec<u8>| (fixed_end + tail.len()) as u64;
     if !drop_headers {
-        let mut order: Vec<usize> = (1..n).filter(|&i| !remove[i] && i != elf.shstrndx).collect();
+        let mut order: Vec<usize> = (1..n)
+            .filter(|&i| !remove[i] && i != elf.shstrndx)
+            .collect();
         order.sort_by_key(|&i| elf.shdrs[i].offset);
         let mut placed: Vec<Option<u64>> = vec![None; n];
         for i in order {
@@ -254,15 +287,16 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
             if name.is_empty() {
                 continue;
             }
-            name_offs[i] = match crate::bytes::find_all(&strtab, &[name.as_slice(), b"\0"].concat()).first() {
-                Some(&o) if o == 0 || strtab[o - 1] == 0 => o as u32,
-                _ => {
-                    let o = strtab.len() as u32;
-                    strtab.extend_from_slice(name);
-                    strtab.push(0);
-                    o
-                }
-            };
+            name_offs[i] =
+                match crate::bytes::find_all(&strtab, &[name.as_slice(), b"\0"].concat()).first() {
+                    Some(&o) if o == 0 || strtab[o - 1] == 0 => o as u32,
+                    _ => {
+                        let o = strtab.len() as u32;
+                        strtab.extend_from_slice(name);
+                        strtab.push(0);
+                        o
+                    }
+                };
         }
         let strtab_at = pos(&tail);
         tail.extend_from_slice(&strtab);
@@ -284,7 +318,11 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
                 // Extended numbering lives in section 0.
                 let count = new_count(&remove);
                 let str_idx = map[elf.shstrndx].unwrap_or(0);
-                s.size = if count >= u64::from(SHN_LORESERVE) { count } else { 0 };
+                s.size = if count >= u64::from(SHN_LORESERVE) {
+                    count
+                } else {
+                    0
+                };
                 s.link = if str_idx >= SHN_LORESERVE { str_idx } else { 0 };
             } else if i == elf.shstrndx {
                 s.offset = strtab_at;
@@ -317,8 +355,22 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
         let count = new_shdrs.len() as u64;
         let str_idx = map[elf.shstrndx].unwrap_or(0);
         p.set_word(h.shoff, shoff, elf.wide)?;
-        p.set_u16(h.shnum, if count >= u64::from(SHN_LORESERVE) { 0 } else { count as u16 })?;
-        p.set_u16(h.shstrndx, if str_idx >= SHN_LORESERVE { 0xffff } else { str_idx as u16 })?;
+        p.set_u16(
+            h.shnum,
+            if count >= u64::from(SHN_LORESERVE) {
+                0
+            } else {
+                count as u16
+            },
+        )?;
+        p.set_u16(
+            h.shstrndx,
+            if str_idx >= SHN_LORESERVE {
+                0xffff
+            } else {
+                str_idx as u16
+            },
+        )?;
     } else {
         let h = elf.hdr();
         p.set_word(h.shoff, 0, elf.wide)?;
@@ -338,7 +390,11 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
 
     if !trailing.is_empty() {
         if drop_trailing {
-            ctx.change("elf.trailing-data", "removed data appended after the image", trailing.len());
+            ctx.change(
+                "elf.trailing-data",
+                "removed data appended after the image",
+                trailing.len(),
+            );
         } else {
             tail.extend_from_slice(&src[trailing.clone()]);
         }

@@ -1,4 +1,4 @@
-﻿//! Content hashes for neutral replacement values (build-id, timestamp, UUID).
+//! Content hashes for neutral replacement values (build-id, timestamp, UUID).
 
 use std::ops::Range;
 
@@ -54,6 +54,9 @@ mod tests {
         assert_eq!(digest_excluding(&a, &[2..4]), digest_excluding(&b, &[]));
         assert_eq!(digest_excluding(&a, &[2..4]), digest_excluding(&c, &[2..4]));
         assert_ne!(digest_excluding(&a, &[]), digest_excluding(&c, &[]));
-        assert_eq!(digest_excluding(&a, &[2..4, 3..5]), digest_excluding(&[1, 2, 0, 0, 0, 6], &[]));
+        assert_eq!(
+            digest_excluding(&a, &[2..4, 3..5]),
+            digest_excluding(&[1, 2, 0, 0, 0, 6], &[])
+        );
     }
 }

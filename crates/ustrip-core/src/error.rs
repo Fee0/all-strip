@@ -14,7 +14,11 @@ pub enum Error {
     UnknownPass(String),
     /// A pass mode was given that the pass does not offer.
     #[error("invalid mode `{mode}` for pass `{pass}` (expected one of: {expected})")]
-    InvalidMode { pass: String, mode: String, expected: String },
+    InvalidMode {
+        pass: String,
+        mode: String,
+        expected: String,
+    },
     /// A configuration value was invalid.
     #[error("invalid configuration: {0}")]
     Config(String),
@@ -26,5 +30,8 @@ pub enum Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 pub(crate) fn malformed(format: &'static str, msg: impl Into<String>) -> Error {
-    Error::Malformed { format, msg: msg.into() }
+    Error::Malformed {
+        format,
+        msg: msg.into(),
+    }
 }

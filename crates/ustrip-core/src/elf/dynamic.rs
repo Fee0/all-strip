@@ -1,4 +1,4 @@
-﻿//! `.dynamic` and `.dynstr`: RPATH/RUNPATH editing and zeroing of unreferenced strings.
+//! `.dynamic` and `.dynstr`: RPATH/RUNPATH editing and zeroing of unreferenced strings.
 
 use std::ops::Range;
 
@@ -71,7 +71,9 @@ struct Dynamic {
 }
 
 fn read_dynamic(elf: &Elf, p: &Patcher) -> Result<Option<Dynamic>> {
-    let Some(ph) = elf.phdrs.iter().find(|ph| ph.p_type == PT_DYNAMIC) else { return Ok(None) };
+    let Some(ph) = elf.phdrs.iter().find(|ph| ph.p_type == PT_DYNAMIC) else {
+        return Ok(None);
+    };
     let entsize = if elf.wide { 16 } else { 8 };
     let start = ph.offset as usize;
     let capacity = ph.filesz as usize / entsize;
@@ -85,12 +87,22 @@ fn read_dynamic(elf: &Elf, p: &Patcher) -> Result<Option<Dynamic>> {
         entries.push((tag, p.word(at + entsize / 2, elf.wide)?));
     }
     let get = |t: u64| entries.iter().find(|e| e.0 == t).map(|e| e.1);
-    let (Some(strtab_va), Some(strsz)) = (get(DT_STRTAB), get(DT_STRSZ)) else { return Ok(None) };
-    let Some(off) = elf.vaddr_to_offset(strtab_va) else { return Ok(None) };
+    let (Some(strtab_va), Some(strsz)) = (get(DT_STRTAB), get(DT_STRSZ)) else {
+        return Ok(None);
+    };
+    let Some(off) = elf.vaddr_to_offset(strtab_va) else {
+        return Ok(None);
+    };
     if off + strsz as usize > p.len() {
         return Ok(None);
     }
-    Ok(Some(Dynamic { start, entsize, entries, capacity, strtab: off..off + strsz as usize }))
+    Ok(Some(Dynamic {
+        start,
+        entsize,
+        entries,
+        capacity,
+        strtab: off..off + strsz as usize,
+    }))
 }
 
 impl Dynamic {
@@ -134,8 +146,16 @@ fn dynsym_count(elf: &Elf, p: &Patcher, dynm: &Dynamic) -> Option<usize> {
 
 /// Tags whose value is the address of a table that may follow `.dynsym` in memory.
 const TABLE_TAGS: &[u64] = &[
-    DT_HASH, DT_STRTAB, 7 /* RELA */, 17 /* REL */, 23 /* JMPREL */, 36 /* RELR */, DT_GNU_HASH,
-    0x6fff_fff0 /* VERSYM */, DT_VERDEF, DT_VERNEED,
+    DT_HASH,
+    DT_STRTAB,
+    7,  /* RELA */
+    17, /* REL */
+    23, /* JMPREL */
+    36, /* RELR */
+    DT_GNU_HASH,
+    0x6fff_fff0, /* VERSYM */
+    DT_VERDEF,
+    DT_VERNEED,
 ];
 
 fn gnu_hash_count(elf: &Elf, p: &Patcher, dynm: &Dynamic) -> Option<usize> {
@@ -260,7 +280,12 @@ fn used_bytes(p: &Patcher, strtab: &Range<usize>, refs: &[u64]) -> Vec<bool> {
 }
 
 /// Zeroes the bytes of `.dynstr` within `limit` (relative to the table) that nothing references.
-fn zero_unused(p: &mut Patcher, strtab: &Range<usize>, used: &[bool], limit: Range<usize>) -> Result<usize> {
+fn zero_unused(
+    p: &mut Patcher,
+    strtab: &Range<usize>,
+    used: &[bool],
+    limit: Range<usize>,
+) -> Result<usize> {
     let mut n = 0;
     let end = limit.end.min(used.len());
     for (i, &u) in used.iter().enumerate().take(end).skip(limit.start) {
@@ -308,7 +333,9 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
     if !rpath_on && !slack_on {
         return Ok(());
     }
-    let Some(dynm) = read_dynamic(elf, p)? else { return Ok(()) };
+    let Some(dynm) = read_dynamic(elf, p)? else {
+        return Ok(());
+    };
     let strtab = dynm.strtab.clone();
 
     if rpath_on {
@@ -321,20 +348,30 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
                 continue;
             }
             let start = strtab.start + val as usize;
-            let Some(s) = crate::bytes::cstr(&p.data, start, strtab.end).map(<[u8]>::to_vec) else { continue };
+            let Some(s) = crate::bytes::cstr(&p.data, start, strtab.end).map(<[u8]>::to_vec) else {
+                continue;
+            };
             let label = if tag == DT_RPATH { "RPATH" } else { "RUNPATH" };
             let kept: Vec<&[u8]> = if remove_all {
                 Vec::new()
             } else {
-                s.split(|&b| b == b':').filter(|c| !c.is_empty() && !is_absolute(c)).collect()
+                s.split(|&b| b == b':')
+                    .filter(|c| !c.is_empty() && !is_absolute(c))
+                    .collect()
             };
-            if kept.len() == s.split(|&b| b == b':').filter(|c| !c.is_empty()).count() && !s.is_empty() {
+            if kept.len() == s.split(|&b| b == b':').filter(|c| !c.is_empty()).count()
+                && !s.is_empty()
+            {
                 continue;
             }
             if kept.is_empty() {
                 drop.push(i);
                 cleared.push(val as usize..val as usize + s.len());
-                ctx.change("elf.rpath", format!("{label} `{}` removed", String::from_utf8_lossy(&s)), s.len());
+                ctx.change(
+                    "elf.rpath",
+                    format!("{label} `{}` removed", String::from_utf8_lossy(&s)),
+                    s.len(),
+                );
             } else if !done.contains(&val) {
                 // Shorter string written in place; the rest of the old one is zeroed below.
                 let new = kept.join(&b":"[..]);
@@ -343,7 +380,11 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
                 let z = p.zero(tail)?;
                 ctx.change(
                     "elf.rpath",
-                    format!("{label} `{}` -> `{}`", String::from_utf8_lossy(&s), String::from_utf8_lossy(&new)),
+                    format!(
+                        "{label} `{}` -> `{}`",
+                        String::from_utf8_lossy(&s),
+                        String::from_utf8_lossy(&new)
+                    ),
                     n + z,
                 );
                 done.push(val);
@@ -351,7 +392,11 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
         }
         if !drop.is_empty() {
             let n = rewrite_entries(elf, p, &dynm, &drop)?;
-            ctx.change("elf.rpath", "dynamic entries compacted", n.min(dynm.entsize * drop.len()));
+            ctx.change(
+                "elf.rpath",
+                "dynamic entries compacted",
+                n.min(dynm.entsize * drop.len()),
+            );
             match string_refs(elf, p, &dynm, &drop) {
                 Some(refs) => {
                     let used = used_bytes(p, &strtab, &refs);
@@ -369,7 +414,9 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
     }
 
     if slack_on {
-        let Some(dynm) = read_dynamic(elf, p)? else { return Ok(()) };
+        let Some(dynm) = read_dynamic(elf, p)? else {
+            return Ok(());
+        };
         match string_refs(elf, p, &dynm, &[]) {
             Some(refs) => {
                 let used = used_bytes(p, &strtab, &refs);

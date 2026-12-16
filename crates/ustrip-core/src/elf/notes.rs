@@ -27,7 +27,10 @@ fn parse_notes(p: &Patcher, range: Range<usize>, align: u64) -> Vec<Note> {
     let mut out = Vec::new();
     let mut pos = range.start;
     while pos + 12 <= range.end {
-        let (Ok(namesz), Ok(descsz), Ok(ntype)) = (p.u32(pos), p.u32(pos + 4), p.u32(pos + 8)) else { break };
+        let (Ok(namesz), Ok(descsz), Ok(ntype)) = (p.u32(pos), p.u32(pos + 4), p.u32(pos + 8))
+        else {
+            break;
+        };
         // Name and descriptor are padded relative to the note start (header is 12 bytes).
         let name_at = pos + 12;
         let desc_at = pos + align_up(12 + u64::from(namesz), align) as usize;
@@ -39,7 +42,12 @@ fn parse_notes(p: &Patcher, range: Range<usize>, align: u64) -> Vec<Note> {
         while name.last() == Some(&0) {
             name.pop();
         }
-        out.push(Note { at: pos, name, ntype, desc: desc_at..desc_end });
+        out.push(Note {
+            at: pos,
+            name,
+            ntype,
+            desc: desc_at..desc_end,
+        });
         let next = pos + align_up((desc_end - pos) as u64, align) as usize;
         if next <= pos {
             break;
@@ -58,9 +66,16 @@ pub fn loaded_notes(elf: &Elf, p: &Patcher) -> Vec<Note> {
         let start = ph.offset as usize;
         regions.push((start..start + ph.filesz as usize, note_align(elf, p, ph.at)));
     }
-    for sh in elf.shdrs.iter().filter(|s| s.sh_type == SHT_NOTE && s.flags & SHF_ALLOC != 0) {
+    for sh in elf
+        .shdrs
+        .iter()
+        .filter(|s| s.sh_type == SHT_NOTE && s.flags & SHF_ALLOC != 0)
+    {
         let start = sh.offset as usize;
-        regions.push((start..start + sh.size as usize, if sh.addralign == 8 { 8 } else { 4 }));
+        regions.push((
+            start..start + sh.size as usize,
+            if sh.addralign == 8 { 8 } else { 4 },
+        ));
     }
     let mut notes: Vec<Note> = Vec::new();
     for (r, align) in regions {
@@ -104,7 +119,10 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<Option<Range<usi
                 }
                 _ => deferred = Some(note.desc.clone()),
             }
-        } else if note.name == b"FDO" && note.ntype == NT_FDO_PACKAGING_METADATA && ctx.on("elf.package-note") {
+        } else if note.name == b"FDO"
+            && note.ntype == NT_FDO_PACKAGING_METADATA
+            && ctx.on("elf.package-note")
+        {
             let mut blank = vec![0u8; desc_len];
             if desc_len >= 3 {
                 blank[..2].copy_from_slice(b"{}");
@@ -119,13 +137,21 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<Option<Range<usi
             if p.set_u32(note.at + 8, NT_NEUTRALISED)? {
                 n += 4;
             }
-            ctx.change("elf.gnu-property", "GNU property note neutralised (CET/BTI marking removed)", n);
+            ctx.change(
+                "elf.gnu-property",
+                "GNU property note neutralised (CET/BTI marking removed)",
+                n,
+            );
         }
     }
     if ctx.on("elf.gnu-property") {
         for ph in &elf.phdrs {
             if ph.p_type == PT_GNU_PROPERTY && p.set_u32(ph.at, super::parse::PT_NULL)? {
-                ctx.change("elf.gnu-property", "PT_GNU_PROPERTY segment turned into PT_NULL", 4);
+                ctx.change(
+                    "elf.gnu-property",
+                    "PT_GNU_PROPERTY segment turned into PT_NULL",
+                    4,
+                );
             }
         }
     }
@@ -136,6 +162,10 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<Option<Range<usi
 pub fn finalize_build_id(p: &mut Patcher, ctx: &mut Ctx, desc: Range<usize>) -> Result<()> {
     let digest = hash::digest_excluding(&p.data, std::slice::from_ref(&desc));
     let n = p.overwrite(desc.start, &hash::stretch(&digest, desc.len()))?;
-    ctx.change("elf.build-id", "build-id replaced with a hash of the stripped output", n);
+    ctx.change(
+        "elf.build-id",
+        "build-id replaced with a hash of the stripped output",
+        n,
+    );
     Ok(())
 }

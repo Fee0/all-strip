@@ -1,4 +1,4 @@
-﻿//! Minimal ELF header, program header and section header model with exact byte offsets.
+//! Minimal ELF header, program header and section header model with exact byte offsets.
 
 use crate::bytes::{Endian, cstr, slice};
 use crate::error::{Result, malformed};
@@ -71,7 +71,11 @@ impl Shdr {
     }
     /// File range of the section's contents (empty for NOBITS).
     pub fn file_range(&self) -> std::ops::Range<u64> {
-        if self.sh_type == SHT_NOBITS { self.offset..self.offset } else { self.offset..self.offset + self.size }
+        if self.sh_type == SHT_NOBITS {
+            self.offset..self.offset
+        } else {
+            self.offset..self.offset + self.size
+        }
     }
 
     pub fn to_bytes(&self, e: Endian, wide: bool) -> Vec<u8> {
@@ -116,7 +120,8 @@ pub struct Elf {
 
 impl Elf {
     pub fn parse(d: &[u8]) -> Result<Elf> {
-        let ident = slice(d, 0, 16).map_err(|_| malformed(F, "file shorter than the ELF identification"))?;
+        let ident = slice(d, 0, 16)
+            .map_err(|_| malformed(F, "file shorter than the ELF identification"))?;
         let wide = match ident[4] {
             1 => false,
             2 => true,
@@ -147,7 +152,8 @@ impl Elf {
             }
             for i in 0..phnum {
                 let at = (phoff + i * phentsize) as usize;
-                slice(d, at, want_ph as usize).map_err(|_| malformed(F, "program headers past end of file"))?;
+                slice(d, at, want_ph as usize)
+                    .map_err(|_| malformed(F, "program headers past end of file"))?;
                 let ph = if wide {
                     Phdr {
                         at,
@@ -179,7 +185,8 @@ impl Elf {
             }
             let read = |i: u64| -> Result<Shdr> {
                 let at = (shoff + i * shentsize) as usize;
-                slice(d, at, want_sh as usize).map_err(|_| malformed(F, "section headers past end of file"))?;
+                slice(d, at, want_sh as usize)
+                    .map_err(|_| malformed(F, "section headers past end of file"))?;
                 Ok(if wide {
                     Shdr {
                         name_off: e.u32(d, at)?,
@@ -251,9 +258,19 @@ impl Elf {
 
     pub fn hdr(&self) -> HdrOffsets {
         if self.wide {
-            HdrOffsets { shoff: 40, shentsize: 58, shnum: 60, shstrndx: 62 }
+            HdrOffsets {
+                shoff: 40,
+                shentsize: 58,
+                shnum: 60,
+                shstrndx: 62,
+            }
         } else {
-            HdrOffsets { shoff: 32, shentsize: 46, shnum: 48, shstrndx: 50 }
+            HdrOffsets {
+                shoff: 32,
+                shentsize: 46,
+                shnum: 48,
+                shstrndx: 50,
+            }
         }
     }
 
@@ -302,7 +319,14 @@ impl Elf {
             4 => "core file",
             _ => "file",
         };
-        let endian = if self.endian == Endian::Little { "LE" } else { "BE" };
-        format!("ELF{} {endian} {machine} {kind}", if self.wide { 64 } else { 32 })
+        let endian = if self.endian == Endian::Little {
+            "LE"
+        } else {
+            "BE"
+        };
+        format!(
+            "ELF{} {endian} {machine} {kind}",
+            if self.wide { 64 } else { 32 }
+        )
     }
 }

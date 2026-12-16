@@ -1,0 +1,98 @@
+# PE passes: prior-art review
+
+Sources read before implementing (December 2026):
+
+- **lld:** `lld/COFF/Writer.cpp` (llvm-project main): `/Brepro`, DOS stub, checksum, linker version.
+- **llvm-objcopy:** `llvm/lib/ObjCopy/COFF/COFFObjcopy.cpp` and `COFFWriter.cpp`.
+- **ducible:** `src/ducible/patch_image.cpp` (jasonwhite/ducible, archived 2023).
+- **osslsigncode:** `pe.c` (mtrojnar/osslsigncode master), signature removal.
+- **Research notes:** for the Rich header (bytepointer, VB2019 paper), msvcpp-normalize-pe and the PE format specification.
+
+## Rich header (`pe.rich-header`)
+
+**How others do it**
+
+- Removal tools (richie_rich, RichKiller) and the bytepointer analysis zero the block from the `DanS` marker through `Rich` and its 4-byte XOR key.
+- The block is not referenced by anything, so zeroing is enough. The checksum must be updated when it is non-zero.
+- MSVC's undocumented `/emittoolversioninfo:no` avoids the header at build time.
+
+**What ustrip does**
+
+- **Adopted:** locate `Rich`, read the key, search backwards for `DanS ^ key`, and zero the block together with the padding up to the PE header.
+- **Improvement:** the checksum is fixed as part of the same run (`pe.checksum`).
+
+## DOS stub (`pe.dos-stub`)
+
+**How others do it:** lld writes its own stub ending in `mode.$` (no CR CR LF) with mostly zero DOS header fields. MSVC writes `mode.\r\r\n$` with `e_maxalloc = 0xffff` and `e_sp = 0xb8`. The stub alone therefore tells linker families apart.
+
+**What ustrip does:** writes the canonical Microsoft header fields and 64-byte stub (the most common form in the wild) and keeps `e_lfanew`.
+
+## Timestamps (`pe.timestamp`, `pe.dir-timestamps`)
+
+**How others do it**
+
+- **ducible:** patches the COFF header, export directory, root resource directory and every debug directory entry with a fixed date (1 January 2010). It avoids 0 because "it has a special meaning".
+- **lld `/Brepro`:** writes the low 32 bits of a content hash into all of them and adds a REPRO debug entry.
+- **msvcpp-normalize-pe:** writes the constant 1.
+
+**What ustrip does**
+
+- **Adopted from lld:** the hash. The COFF stamp becomes a hash of the stripped output, so different DLLs keep different stamps and bound-import identity checks stay meaningful. A `zero` mode is offered.
+- **Improvement: more directories.** ducible patches only the root resource directory; ustrip zeroes the timestamp of every resource directory table at every level, plus the load-config stamp and the delay-import `dwTimeStamp`. 0 means "not bound" for delay imports, so the delay-load helper resolves names normally.
+- **Import descriptors are left alone:** their stamp selects old-style or new-style binding.
+
+## Debug directory (`pe.debug-directory`, `pe.cet-debug-entry`)
+
+**How others do it**
+
+- **ducible, msvcpp-normalize-pe:** replace the CodeView GUID/age and REPRO hash but keep the PDB path, which is the most identifying part.
+- **llvm-objcopy:** patches the debug directory entries and never removes them.
+- **LIEF:** `remove_debug` drops everything, including the CET entry.
+
+**What ustrip does (improvement)**
+
+- Removes every entry (CodeView with the PDB path, POGO, VC_FEATURE, ILTCG, REPRO, embedded PDB, PDB checksum, FPO, MISC) and zeroes each payload, whether it sits inside a section or only in the file.
+- The `IMAGE_DEBUG_TYPE_EX_DLLCHARACTERISTICS` entry is kept, because Windows reads it for CET shadow-stack compatibility. Removing it is a separate, risky pass.
+- The array is compacted in place and the data directory size updated.
+
+## Linker version (`pe.linker-version`)
+
+**What ustrip does:** adopts lld's reasoning and sets 14.0. A value of 0.0 makes Authenticode verification fail on Windows 7.
+
+## COFF symbols and MinGW debug sections (`pe.coff-symbols`)
+
+**How others do it:** GNU strip on PE removes the COFF symbol table. llvm-objcopy removes discardable `.debug*` sections, symbols and relocations, and lays the file out again.
+
+**What ustrip does**
+
+- Resolves long section names (`/4` refers to the COFF string table) before the table is dropped.
+- Removes trailing discardable `.debug_*` sections: their headers are removed, `NumberOfSections` and `SizeOfImage` are reduced, and the raw data is cut.
+- Debug sections that are not trailing are zeroed in place, because removing them would move other sections.
+- Clears `PointerToSymbolTable` and `NumberOfSymbols`.
+
+## Checksum (`pe.checksum`)
+
+**How others do it:** lld and osslsigncode use the RFC 1071 fold: 16-bit little-endian words, folded, plus the file length, computed with the checksum field zeroed.
+
+**What ustrip does**
+
+- **Adopted:** the same algorithm.
+- **Improvement:** the checksum is recomputed only when it was non-zero, so an unchecked image stays unchecked. Enabling the pass explicitly forces the computation.
+
+## Authenticode (`pe.authenticode`)
+
+**How osslsigncode does it:** assumes the certificate table is the last part of the file (true since MS12-024), truncates at its offset, clears data directory 4 and recomputes the checksum.
+
+**What ustrip does**
+
+- **Adopted:** the same steps.
+- **Improvement:** when another strip pass changes a signed file and this pass is off, the user is warned that the signature is now invalid.
+
+## Overlay and version resource (`pe.overlay`, `pe.version-info`)
+
+**Overlay:** the bytes after the last section's raw data that are not the certificate table. stripcert and UPX document that removing them breaks installers, so the pass is risky.
+
+**Version resource**
+
+- rcedit can only set version resources; no surveyed tool deletes them.
+- ustrip removes the `RT_VERSION` (16) entry from the root resource directory in place (later entries shift up, the count is decremented) and zeroes the orphaned data blobs.

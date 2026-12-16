@@ -40,7 +40,9 @@ pub fn detect(data: &[u8]) -> Result<Format> {
         if data.get(lfanew..lfanew + 4) == Some(b"PE\0\0") {
             return Ok(Format::Pe);
         }
-        return Err(Error::Unsupported("MZ executable without a PE header (DOS or NE/LE)".into()));
+        return Err(Error::Unsupported(
+            "MZ executable without a PE header (DOS or NE/LE)".into(),
+        ));
     }
     if data.len() >= 8 {
         let le = u32::from_le_bytes(data[..4].try_into().unwrap());
@@ -54,7 +56,9 @@ pub fn detect(data: &[u8]) -> Result<Format> {
             if n > 0 && n < 40 {
                 return Ok(Format::MachOFat);
             }
-            return Err(Error::Unsupported("0xcafebabe file that is not a fat Mach-O (Java class?)".into()));
+            return Err(Error::Unsupported(
+                "0xcafebabe file that is not a fat Mach-O (Java class?)".into(),
+            ));
         }
     }
     Err(Error::Unsupported("not an ELF, PE or Mach-O file".into()))
@@ -72,8 +76,14 @@ mod tests {
         pe[0x3c] = 0x80;
         pe[0x80..0x84].copy_from_slice(b"PE\0\0");
         assert_eq!(detect(&pe).unwrap(), Format::Pe);
-        assert_eq!(detect(&[0xcf, 0xfa, 0xed, 0xfe, 7, 0, 0, 1]).unwrap(), Format::MachO);
-        assert_eq!(detect(&[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 2]).unwrap(), Format::MachOFat);
+        assert_eq!(
+            detect(&[0xcf, 0xfa, 0xed, 0xfe, 7, 0, 0, 1]).unwrap(),
+            Format::MachO
+        );
+        assert_eq!(
+            detect(&[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 2]).unwrap(),
+            Format::MachOFat
+        );
         assert!(detect(&[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 52]).is_err());
         assert!(detect(b"hello world").is_err());
     }

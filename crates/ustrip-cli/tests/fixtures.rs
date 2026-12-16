@@ -56,9 +56,14 @@ fn fixtures() -> Vec<Fixture> {
             Fixture { path, host, deps }
         })
         .collect();
-    let present: Vec<Fixture> =
-        all.into_iter().filter(|f| root().join("bin").join(&f.path).exists()).collect();
-    assert!(!present.is_empty(), "no fixtures found; run tests/fixtures/build.sh");
+    let present: Vec<Fixture> = all
+        .into_iter()
+        .filter(|f| root().join("bin").join(&f.path).exists())
+        .collect();
+    assert!(
+        !present.is_empty(),
+        "no fixtures found; run tests/fixtures/build.sh"
+    );
     present
 }
 
@@ -81,7 +86,10 @@ fn variants(target: Target) -> Vec<(String, Config, bool)> {
         ("default".to_string(), Config::preset(Preset::Default), true),
         ("max".to_string(), Config::preset(Preset::Max), false),
     ];
-    for p in PASSES.iter().filter(|p| p.target == target || p.target == Target::Any) {
+    for p in PASSES
+        .iter()
+        .filter(|p| p.target == target || p.target == Target::Any)
+    {
         let mut c = Config::empty();
         c.enable(p.id).unwrap();
         v.push((p.id.to_string(), c, p.risk <= Risk::Tooling));
@@ -119,7 +127,10 @@ fn stage(f: &Fixture, dir: &Path, binary: &[u8]) -> PathBuf {
     let dest = dir.join(f.path.rsplit('/').next().unwrap());
     write_executable(&dest, binary);
     for (src, as_name) in &f.deps {
-        write_executable(&dir.join(as_name), &fs::read(root().join("bin").join(src)).unwrap());
+        write_executable(
+            &dir.join(as_name),
+            &fs::read(root().join("bin").join(src)).unwrap(),
+        );
     }
     dest
 }
@@ -193,7 +204,10 @@ fn runnable_fixtures_behave_identically() {
 
 #[test]
 fn cli_end_to_end() {
-    let f = fixtures().into_iter().find(|f| f.path == "elf/hello").expect("elf/hello fixture");
+    let f = fixtures()
+        .into_iter()
+        .find(|f| f.path == "elf/hello")
+        .expect("elf/hello fixture");
     let dir = scratch("cli");
     let src = stage(&f, &dir, &f.bytes());
     let dest = dir.join("out");
@@ -203,21 +217,45 @@ fn cli_end_to_end() {
     assert!(list.status.success());
     assert!(String::from_utf8_lossy(&list.stdout).contains("elf.build-id"));
 
-    let dry = Command::new(bin).args(["-n", src.to_str().unwrap()]).output().unwrap();
-    assert!(dry.status.success());
-    assert_eq!(fs::read(&src).unwrap(), f.bytes(), "dry run must not modify the input");
-
-    let out = Command::new(bin)
-        .args(["--report", "json", "-o", dest.to_str().unwrap(), src.to_str().unwrap()])
+    let dry = Command::new(bin)
+        .args(["-n", src.to_str().unwrap()])
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(dry.status.success());
+    assert_eq!(
+        fs::read(&src).unwrap(),
+        f.bytes(),
+        "dry run must not modify the input"
+    );
+
+    let out = Command::new(bin)
+        .args([
+            "--report",
+            "json",
+            "-o",
+            dest.to_str().unwrap(),
+            src.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(json[0]["report"]["format"], "elf");
     assert!(dest.exists());
-    assert_eq!(fs::read(&src).unwrap(), f.bytes(), "-o must not modify the input");
+    assert_eq!(
+        fs::read(&src).unwrap(),
+        f.bytes(),
+        "-o must not modify the input"
+    );
 
-    let bad = Command::new(bin).args(["-e", "nope.*", src.to_str().unwrap()]).output().unwrap();
+    let bad = Command::new(bin)
+        .args(["-e", "nope.*", src.to_str().unwrap()])
+        .output()
+        .unwrap();
     assert_eq!(bad.status.code(), Some(2));
     let _ = fs::remove_dir_all(&dir);
 }

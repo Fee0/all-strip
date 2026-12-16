@@ -31,7 +31,9 @@ impl Preset {
             "minimal" => Ok(Preset::Minimal),
             "default" => Ok(Preset::Default),
             "max" => Ok(Preset::Max),
-            _ => Err(Error::Config(format!("unknown preset `{s}` (minimal, default, max)"))),
+            _ => Err(Error::Config(format!(
+                "unknown preset `{s}` (minimal, default, max)"
+            ))),
         }
     }
 }
@@ -61,7 +63,10 @@ impl Default for Config {
 }
 
 fn matching(pattern: &str) -> Result<Vec<&'static PassInfo>> {
-    let hits: Vec<_> = PASSES.iter().filter(|p| glob_match(pattern, p.id)).collect();
+    let hits: Vec<_> = PASSES
+        .iter()
+        .filter(|p| glob_match(pattern, p.id))
+        .collect();
     if hits.is_empty() {
         return Err(Error::UnknownPass(pattern.to_string()));
     }
@@ -72,7 +77,11 @@ impl Config {
     /// Starts from a preset.
     pub fn preset(preset: Preset) -> Self {
         Config {
-            enabled: PASSES.iter().filter(|p| preset.includes(p.risk)).map(|p| p.id).collect(),
+            enabled: PASSES
+                .iter()
+                .filter(|p| preset.includes(p.risk))
+                .map(|p| p.id)
+                .collect(),
             explicit: BTreeSet::new(),
             modes: BTreeMap::new(),
             scrub_paths: Vec::new(),
@@ -113,15 +122,19 @@ impl Config {
     /// Sets the mode of one pass (exact id).
     pub fn set_mode(&mut self, id: &str, mode: &str) -> Result<()> {
         let pass = crate::pass::find_pass(id).ok_or_else(|| Error::UnknownPass(id.to_string()))?;
-        let m = pass.modes.iter().find(|m| **m == mode).ok_or_else(|| Error::InvalidMode {
-            pass: id.to_string(),
-            mode: mode.to_string(),
-            expected: if pass.modes.is_empty() {
-                "(this pass has no modes)".to_string()
-            } else {
-                pass.modes.join(", ")
-            },
-        })?;
+        let m = pass
+            .modes
+            .iter()
+            .find(|m| **m == mode)
+            .ok_or_else(|| Error::InvalidMode {
+                pass: id.to_string(),
+                mode: mode.to_string(),
+                expected: if pass.modes.is_empty() {
+                    "(this pass has no modes)".to_string()
+                } else {
+                    pass.modes.join(", ")
+                },
+            })?;
         self.modes.insert(pass.id, m);
         Ok(())
     }
@@ -130,14 +143,19 @@ impl Config {
     /// it is padded with the path separator used in `from`. Enables `scrub.paths`.
     pub fn add_scrub_path(&mut self, from: &str, to: &str) -> Result<()> {
         if from.is_empty() {
-            return Err(Error::Config("--scrub-path needs a non-empty string".into()));
+            return Err(Error::Config(
+                "--scrub-path needs a non-empty string".into(),
+            ));
         }
         if to.len() > from.len() {
             return Err(Error::Config(format!(
                 "--scrub-path replacement `{to}` is longer than `{from}`; replacements must not grow"
             )));
         }
-        self.scrub_paths.push(ScrubPath { from: from.to_string(), to: to.to_string() });
+        self.scrub_paths.push(ScrubPath {
+            from: from.to_string(),
+            to: to.to_string(),
+        });
         self.enabled.insert("scrub.paths");
         self.explicit.insert("scrub.paths");
         Ok(())
@@ -160,7 +178,9 @@ impl Config {
         if let Some(m) = self.modes.get(id) {
             return m;
         }
-        crate::pass::find_pass(id).and_then(|p| p.modes.first().copied()).unwrap_or("")
+        crate::pass::find_pass(id)
+            .and_then(|p| p.modes.first().copied())
+            .unwrap_or("")
     }
 
     /// Ids of all enabled passes, sorted.

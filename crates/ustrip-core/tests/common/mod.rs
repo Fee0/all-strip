@@ -5,8 +5,11 @@ use std::path::Path;
 use ustrip_core::{Config, Preset, Report};
 
 pub fn fixture(rel: &str) -> Vec<u8> {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/bin").join(rel);
-    std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e} (run tests/fixtures/build.sh)", p.display()))
+    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/bin")
+        .join(rel);
+    std::fs::read(&p)
+        .unwrap_or_else(|e| panic!("{}: {e} (run tests/fixtures/build.sh)", p.display()))
 }
 
 pub fn contains(hay: &[u8], needle: &[u8]) -> bool {
