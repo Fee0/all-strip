@@ -1,4 +1,4 @@
-//! `ustrip`: strip identifying metadata from ELF, PE and Mach-O binaries.
+﻿//! `ustrip`: strip identifying metadata from ELF, PE and Mach-O binaries.
 
 use std::fs;
 use std::io::Write;
@@ -246,7 +246,9 @@ fn main() -> ExitCode {
         let input = match fs::read(path) {
             Ok(d) => d,
             Err(e) => {
-                eprintln!("ustrip: {}: {e}", path.display());
+                let msg = format!("{}: {e}", path.display());
+                eprintln!("ustrip: {msg}");
+                json_reports.push(serde_json::json!({ "file": path.display().to_string(), "error": e.to_string() }));
                 failed = true;
                 continue;
             }
@@ -255,24 +257,32 @@ fn main() -> ExitCode {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("ustrip: {}: {e}", path.display());
+                json_reports.push(serde_json::json!({ "file": path.display().to_string(), "error": e.to_string() }));
                 failed = true;
                 continue;
             }
         };
+        let mut written = None;
         if !cli.dry_run {
             let dest = cli.output.as_deref().unwrap_or(path);
             if report.changed() || cli.output.is_some() {
                 if let Err(e) = write_atomic(dest, &out, path) {
                     eprintln!("ustrip: {}: cannot write: {e}", dest.display());
+                    json_reports.push(serde_json::json!({
+                        "file": path.display().to_string(),
+                        "error": format!("cannot write {}: {e}", dest.display()),
+                    }));
                     failed = true;
                     continue;
                 }
+                written = Some(dest.display().to_string());
             }
         }
         match cli.report {
             ReportFormat::Json => json_reports.push(serde_json::json!({
                 "file": path.display().to_string(),
                 "dry_run": cli.dry_run,
+                "written": written,
                 "report": report,
             })),
             ReportFormat::Text if !cli.quiet => print_text(path, &report, cli.dry_run),
@@ -280,7 +290,12 @@ fn main() -> ExitCode {
         }
     }
     if cli.report == ReportFormat::Json {
-        println!("{}", serde_json::to_string_pretty(&json_reports).unwrap());
+        let doc = serde_json::json!({
+            "schema": 1,
+            "ustrip": env!("CARGO_PKG_VERSION"),
+            "files": json_reports,
+        });
+        println!("{}", serde_json::to_string_pretty(&doc).unwrap());
     }
     if failed {
         ExitCode::FAILURE

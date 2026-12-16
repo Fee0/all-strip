@@ -1,0 +1,61 @@
+﻿name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: write
+
+jobs:
+  create:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: gh release create "$GITHUB_REF_NAME" --draft --title "$GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  build:
+    needs: create
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, exe: ustrip }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, exe: ustrip.exe }
+          - { os: macos-13, target: x86_64-apple-darwin, exe: ustrip }
+          - { os: macos-14, target: aarch64-apple-darwin, exe: ustrip }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+        if: contains(matrix.target, 'musl')
+      - run: cargo build --release --locked -p ustrip-cli --target ${{ matrix.target }}
+      # Dogfood: strip the release binary with itself, then make sure it still runs.
+      - name: Strip ustrip with ustrip
+        shell: bash
+        run: |
+          bin=target/${{ matrix.target }}/release/${{ matrix.exe }}
+          cp "$bin" "built-${{ matrix.exe }}"
+          "./built-${{ matrix.exe }}" "$bin"
+          "$bin" --version
+          "$bin" -n "$bin" | tee second-run.txt
+          grep -q "nothing to strip" second-run.txt
+      - name: Package
+        shell: bash
+        run: |
+          name=ustrip-${GITHUB_REF_NAME}-${{ matrix.target }}
+          mkdir "$name"
+          cp target/${{ matrix.target }}/release/${{ matrix.exe }} README.md "$name"/
+          for f in LICENSE*; do if [ -e "$f" ]; then cp "$f" "$name"/; fi; done
+          if [ "${{ runner.os }}" = Windows ]; then 7z a "$name.zip" "$name"; else tar czf "$name.tar.gz" "$name"; fi
+          gh release upload "$GITHUB_REF_NAME" "$name".* --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -1,4 +1,4 @@
-//! End-to-end tests over the fixtures in `tests/fixtures`.
+﻿//! End-to-end tests over the fixtures in `tests/fixtures`.
 //!
 //! - Every fixture is stripped with each preset and with each pass alone; stripping must succeed
 //!   (the core validates every output) and a second run with the same settings must change
@@ -249,7 +249,9 @@ fn cli_end_to_end() {
         String::from_utf8_lossy(&out.stderr)
     );
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(json[0]["report"]["format"], "elf");
+    assert_eq!(json["schema"], 1);
+    assert_eq!(json["files"][0]["report"]["format"], "elf");
+    assert!(json["files"][0]["written"].is_string());
     assert!(dest.exists());
     assert_eq!(
         fs::read(&src).unwrap(),
