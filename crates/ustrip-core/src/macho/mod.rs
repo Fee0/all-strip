@@ -1,4 +1,4 @@
-//! Mach-O passes.
+﻿//! Mach-O passes.
 //!
 //! Everything is edited in place: load commands are rewritten inside the header area, the symbol
 //! and string tables inside their own span of __LINKEDIT. The file only shrinks when the code
@@ -391,7 +391,8 @@ fn zero_segment(
     Ok(())
 }
 
-/// Read-only data sections of __TEXT (string literals and constants).
+/// Read-only data: the non-code sections of __TEXT and the sections of __DATA_CONST (Go keeps
+/// rodata and pclntab there).
 fn readonly_ranges(segs: &[Segment]) -> Vec<Range<usize>> {
     const SKIP: [&[u8]; 4] = [
         b"__unwind_info",
@@ -400,7 +401,7 @@ fn readonly_ranges(segs: &[Segment]) -> Vec<Range<usize>> {
         b"__info_plist",
     ];
     segs.iter()
-        .filter(|s| s.name == b"__TEXT")
+        .filter(|s| s.name == b"__TEXT" || s.name == b"__DATA_CONST")
         .flat_map(|s| s.sections.iter())
         .filter(|s| {
             s.offset > 0 && s.flags & 0x8000_0400 == 0 && !matches!(s.flags & 0xff, 1 | 0xc | 0x12)

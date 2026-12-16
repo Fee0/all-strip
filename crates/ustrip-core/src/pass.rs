@@ -402,6 +402,13 @@ pub static PASSES: &[PassInfo] = &[
         ["auto", "explicit"]
     ),
     pass!(
+        "scrub.compiler-ident",
+        Any,
+        Tooling,
+        "exact GCC version (`GCC: (GNU) 13.2.0` ident strings MinGW links into .rdata)",
+        "zero the unreferenced compiler ident strings in read-only data"
+    ),
+    pass!(
         "scrub.rustc-commit",
         Any,
         Diagnostic,
