@@ -1,4 +1,4 @@
-﻿mod common;
+mod common;
 
 use common::*;
 use ustrip_core::Preset;
@@ -232,4 +232,33 @@ fn go_dwarf_is_zeroed() {
         .find(|s| s.name().is_ok_and(|n| n.contains("debug_info")))
         .unwrap();
     assert!(s.data().unwrap().iter().all(|&b| b == 0));
+}
+
+#[test]
+fn max_keeps_arm64_signatures_unless_explicit() {
+    for f in ["macho/hello-aarch64", "macho/gohello-arm64"] {
+        let input = fixture(f);
+        let (out, report) = strip_with(&input, &preset(Preset::Max));
+        assert!(
+            cmd(&out, LC_CODE_SIGNATURE).is_some(),
+            "{f}: signature removed by max"
+        );
+        assert!(
+            report
+                .skipped
+                .iter()
+                .any(|s| s.pass == "macho.code-signature")
+        );
+        assert!(report.warnings.is_empty(), "{f}: {:?}", report.warnings);
+    }
+    // The fat file's arm64 slice keeps its signature; nothing else in the file moves.
+    let (out, report) = strip_with(&fixture("macho/standalone-fat"), &preset(Preset::Max));
+    assert!(
+        report
+            .changes
+            .iter()
+            .all(|c| c.pass != "macho.code-signature")
+    );
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    object::read::macho::MachOFatFile32::parse(&*out).unwrap();
 }

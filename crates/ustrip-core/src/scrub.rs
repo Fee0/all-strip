@@ -1,4 +1,4 @@
-//! Same-length string scrubbing in read-only data: compiler idents, Rust compiler commit hashes
+﻿//! Same-length string scrubbing in read-only data: compiler idents, Rust compiler commit hashes
 //! and home-directory or user-given path prefixes.
 //!
 //! Only bytes inside the given ranges (read-only data sections) are touched, and every
@@ -119,25 +119,22 @@ fn rustc_commit(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Resu
     Ok(())
 }
 
-fn user_char(b: u8) -> bool {
-    !matches!(
-        b,
-        0 | b'/'
-            | b'\\'
-            | b' '
-            | b'"'
-            | b'\''
-            | b'\n'
-            | b'\r'
-            | b'\t'
-            | b':'
-            | b'*'
-            | b'?'
-            | b'<'
-            | b'>'
-            | b'|'
-    ) && b >= 0x20
+/// A plausible account name: letters, digits, `.`, `_`, `-` (and spaces in Windows profiles).
+/// Format strings and variables (`%s`, `$USER`, `{}`) are not names: a program builds those paths
+/// at run time, so rewriting them would change what it does.
+fn user_char(b: u8, sep: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-') || (b == b' ' && sep == b'\\')
 }
+
+/// Shared profile directories that name no person.
+const NOT_USERS: [&[u8]; 6] = [
+    b"Shared",
+    b"Public",
+    b"Default",
+    b"Default User",
+    b"All Users",
+    b"Guest",
+];
 
 /// Home-directory prefixes: `/home/<user>/`, `/Users/<user>/`, `<drive>:\Users\<user>\` (either
 /// separator). Returns (start, len, separator) of the part to overwrite.
@@ -154,12 +151,13 @@ fn home_prefixes(p: &Patcher, ranges: &[Range<usize>]) -> Vec<(usize, usize, u8)
             let user_start = at + needle.len();
             let user_len = p.data[user_start..end]
                 .iter()
-                .take_while(|&&b| user_char(b))
+                .take_while(|&&b| user_char(b, sep))
                 .count();
             if user_len == 0
                 || user_len > 64
                 || user_start + user_len >= end
                 || p.data[user_start + user_len] != sep
+                || NOT_USERS.contains(&&p.data[user_start..user_start + user_len])
             {
                 continue;
             }
@@ -219,4 +217,46 @@ fn paths(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> 
     }
     ctx.change("scrub.paths", format!("scrubbed {count} path prefixes"), n);
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::single_range_in_vec_init)]
+mod tests {
+    use super::*;
+    use crate::bytes::Endian;
+
+    fn matches(s: &[u8]) -> Vec<Vec<u8>> {
+        let p = Patcher::new(s.to_vec(), Endian::Little);
+        home_prefixes(&p, &[0..s.len()])
+            .into_iter()
+            .map(|(at, len, _)| s[at..at + len].to_vec())
+            .collect()
+    }
+
+    #[test]
+    fn home_prefix_heuristics() {
+        assert_eq!(
+            matches(b"\0/home/alice/work/x.c\0"),
+            vec![b"/home/alice/".to_vec()]
+        );
+        assert_eq!(
+            matches(b"C:\\Users\\John Smith\\src\\a.rs"),
+            vec![b"C:\\Users\\John Smith\\".to_vec()]
+        );
+        assert_eq!(
+            matches(b"/c/Users/bob.k/x"),
+            vec![b"/Users/bob.k/".to_vec()]
+        );
+        // Built at run time or naming no person: left alone.
+        for s in [
+            &b"/home/%s/.config"[..],
+            b"/home/$USER/x",
+            b"/Users/{}/x",
+            b"/Users/Shared/x",
+            b"C:\\Users\\Public\\x",
+            b"/home//x",
+        ] {
+            assert!(matches(s).is_empty(), "{}", String::from_utf8_lossy(s));
+        }
+    }
 }

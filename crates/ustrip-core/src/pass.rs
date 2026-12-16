@@ -398,7 +398,7 @@ pub static PASSES: &[PassInfo] = &[
         Any,
         Diagnostic,
         "user names and directory layout in embedded source paths (panic locations, __FILE__)",
-        "overwrite home-directory prefixes and --scrub-path strings in read-only data, same length",
+        "overwrite home-directory prefixes and --scrub-path strings in read-only data, same length (a program that opens files under a hard-coded home path stops finding them)",
         ["auto", "explicit"]
     ),
     pass!(

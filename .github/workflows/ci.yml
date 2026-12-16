@@ -1,4 +1,4 @@
-name: CI
+﻿name: CI
 
 on:
   push:
@@ -14,8 +14,8 @@ jobs:
       fail-fast: false
       matrix:
         # Each runner executes the fixtures native to it (ELF on Linux, PE on Windows,
-        # Mach-O x86_64 on macos-13 and arm64 on macos-14) before and after stripping.
-        os: [ubuntu-latest, windows-latest, macos-13, macos-14]
+        # Mach-O x86_64 on macos-15-intel and arm64 on macos-14) before and after stripping.
+        os: [ubuntu-latest, windows-latest, macos-15-intel, macos-14]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

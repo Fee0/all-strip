@@ -1,4 +1,4 @@
-﻿//! Mach-O passes.
+//! Mach-O passes.
 //!
 //! Everything is edited in place: load commands are rewritten inside the header area, the symbol
 //! and string tables inside their own span of __LINKEDIT. The file only shrinks when the code
@@ -202,7 +202,20 @@ fn run_slice(p: &mut Patcher, ctx: &mut Ctx, top: bool) -> Result<usize> {
 
     // Code signature removal: the file is cut at the signature when it is the last thing in it.
     let mut truncate_at = None;
-    if let (true, Some(i)) = (ctx.on("macho.code-signature"), m.find(LC_CODE_SIGNATURE)) {
+    let arm64 = matches!(m.cputype, 0x0100_000c | 0x0200_000c);
+    let mut remove_sig = ctx.on("macho.code-signature");
+    if remove_sig
+        && arm64
+        && !ctx.explicit("macho.code-signature")
+        && m.find(LC_CODE_SIGNATURE).is_some()
+    {
+        ctx.skip(
+            "macho.code-signature",
+            "arm64 code must be signed to run; enable the pass explicitly and re-sign afterwards",
+        );
+        remove_sig = false;
+    }
+    if let (true, Some(i)) = (remove_sig, m.find(LC_CODE_SIGNATURE)) {
         let (o, s) = m.linkedit_data(i);
         let others_end = m
             .linkedit_ranges()

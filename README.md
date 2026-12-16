@@ -1,4 +1,4 @@
-# ustrip
+﻿# ustrip
 
 `ustrip` removes identifying metadata from ELF, PE and Mach-O binaries without changing how they run.
 
@@ -117,7 +117,7 @@ Passes also decline on their own when they would break the binary at hand. For e
 
 | Pass | Tier | Default | What it removes | What the data reveals |
 |---|---|---|---|---|
-| `scrub.paths` | diagnostic | off | Overwrite home-directory prefixes and --scrub-path strings in read-only data, same length. Modes: `auto`, `explicit` (default `auto`). | User names and directory layout in embedded source paths (panic locations, __FILE__) |
+| `scrub.paths` | diagnostic | off | Overwrite home-directory prefixes and --scrub-path strings in read-only data, same length (a program that opens files under a hard-coded home path stops finding them). Modes: `auto`, `explicit` (default `auto`). | User names and directory layout in embedded source paths (panic locations, __FILE__) |
 | `scrub.compiler-ident` | tooling | on | Zero the unreferenced compiler ident strings in read-only data. | Exact GCC version (`GCC: (GNU) 13.2.0` ident strings MinGW links into .rdata) |
 | `scrub.rustc-commit` | diagnostic | off | Replace the commit hash with zeros in read-only data. | Exact Rust compiler commit in /rustc/<hash>/ paths |
 | `go.buildid` | tooling | on | Overwrite the Go build ID string and note in place. | Go build ID (action and content hashes of the build) |
@@ -146,7 +146,7 @@ Hashes are computed with the field itself treated as zero, so running ustrip twi
 
 **Code signatures.** ustrip never signs anything.
 
-- **Ad-hoc signatures:** the linker signature that Apple silicon requires on every binary. After an edit, ustrip recomputes its page hashes in place, as llvm-objcopy does, so stripped arm64 binaries keep launching.
+- **Ad-hoc signatures:** the linker signature that Apple silicon requires on every binary. After an edit, ustrip recomputes its page hashes in place, as llvm-objcopy does, so stripped arm64 binaries should keep launching. The recomputed hashes match the linkers' own byte for byte, but no stripped Mach-O has been run on a Mac yet.
 - **Real signatures (Authenticode, Apple Developer ID):** become invalid when the file changes, and ustrip says so. Re-sign afterwards, or remove the signature with `pe.authenticode` or `macho.code-signature`.
 
 **What stays.** Every report has a `residue` list. It names the identifying data that remains and the reason:
@@ -180,7 +180,7 @@ sh tests/docker/test-linux.sh  # the same on Linux (prefix MSYS_NO_PATHCONV=1 in
 - `tests/fixtures/build.sh` builds them in the `tests/docker/fixtures.Dockerfile` image.
 - `tests/fixtures/build-msvc.ps1` builds the MSVC fixtures.
 
-**What the tests check.** Every fixture is stripped with every preset and with every applicable pass alone, and each result must be a fixed point: a second run changes nothing. Every stripped fixture that the host can run is then run next to the original, and their stdout and exit codes must match, plus stderr for the safe and tooling passes. CI runs this on Linux, Windows, and macOS on both x86_64 and arm64.
+**What the tests check.** Every fixture is stripped with every preset and with every applicable pass alone, and each result must be a fixed point: a second run changes nothing. Every stripped fixture that the host can run is then run next to the original, and their stdout and exit codes must match, plus stderr for the safe and tooling passes. Locally this has been checked on Linux (Docker) and Windows. The CI workflow also runs it on macOS, x86_64 and arm64, but it has not run yet, so Mach-O support is so far verified only structurally (object and llvm-objdump parse every output).
 
 **Prior art.** Each format's passes were designed after reading how existing tools do the same job. The reviews are in `docs/prior-art/`:
 

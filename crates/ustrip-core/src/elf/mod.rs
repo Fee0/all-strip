@@ -7,7 +7,10 @@ mod sections;
 
 use std::ops::Range;
 
-use parse::{ET_DYN, ET_EXEC, Elf, PT_LOAD, SHF_ALLOC, SHF_EXECINSTR, SHF_WRITE, SHT_PROGBITS};
+use parse::{
+    ET_DYN, ET_EXEC, Elf, PT_DYNAMIC, PT_INTERP, PT_LOAD, PT_NOTE, SHF_ALLOC, SHF_EXECINSTR,
+    SHF_WRITE, SHT_PROGBITS,
+};
 
 use crate::bytes::Patcher;
 use crate::ctx::Ctx;
@@ -32,7 +35,7 @@ pub(crate) fn run(p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
     // In place, while the section headers still describe the file.
     dynamic::run(&elf, p, ctx)?;
     let build_id = notes::run(&elf, p, ctx)?;
-    let ranges = readonly_ranges(&elf);
+    let ranges = readonly_ranges(&elf, p);
     crate::scrub::run(p, ctx, &ranges)?;
     crate::langs::run(p, ctx)?;
 
@@ -60,7 +63,7 @@ pub(crate) fn run(p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
 }
 
 /// File ranges of loaded, read-only, non-executable data (where string literals live).
-fn readonly_ranges(elf: &Elf) -> Vec<Range<usize>> {
+fn readonly_ranges(elf: &Elf, p: &Patcher) -> Vec<Range<usize>> {
     let skip: &[&[u8]] = &[
         b".eh_frame",
         b".eh_frame_hdr",
@@ -80,12 +83,39 @@ fn readonly_ranges(elf: &Elf) -> Vec<Range<usize>> {
             .map(|s| s.offset as usize..(s.offset + s.size) as usize)
             .collect();
     }
-    // Without section headers: read-only, non-executable PT_LOAD segments, minus the headers.
+    // Without section headers: read-only, non-executable PT_LOAD segments, minus the headers
+    // and everything the loader itself reads (interpreter path, dynamic section, notes and the
+    // dynamic string table with DT_NEEDED and DT_RUNPATH).
     let headers_end = (elf.phoff + elf.phentsize * elf.phdrs.len() as u64) as usize;
-    elf.phdrs
+    let mut holes: Vec<Range<usize>> = elf
+        .phdrs
+        .iter()
+        .filter(|ph| matches!(ph.p_type, PT_INTERP | PT_DYNAMIC | PT_NOTE))
+        .map(|ph| ph.offset as usize..(ph.offset + ph.filesz) as usize)
+        .collect();
+    holes.extend(dynamic::dynstr_range(elf, p));
+    let loads = elf
+        .phdrs
         .iter()
         .filter(|ph| ph.p_type == PT_LOAD && ph.flags & 0x3 == 0)
-        .map(|ph| (ph.offset as usize).max(headers_end)..(ph.offset + ph.filesz) as usize)
-        .filter(|r| r.start < r.end)
-        .collect()
+        .map(|ph| (ph.offset as usize).max(headers_end)..(ph.offset + ph.filesz) as usize);
+    subtract(loads.collect(), &holes)
+}
+
+/// `ranges` minus every range in `holes`.
+fn subtract(mut ranges: Vec<Range<usize>>, holes: &[Range<usize>]) -> Vec<Range<usize>> {
+    for h in holes {
+        ranges = ranges
+            .into_iter()
+            .flat_map(|r| {
+                if h.end <= r.start || h.start >= r.end {
+                    vec![r]
+                } else {
+                    vec![r.start..h.start.max(r.start), h.end.min(r.end)..r.end]
+                }
+            })
+            .filter(|r| r.start < r.end)
+            .collect();
+    }
+    ranges
 }

@@ -152,3 +152,24 @@ fn own_constants_are_not_mistaken_for_payloads() {
         );
     }
 }
+
+/// Without section headers the scrub falls back to read-only segments; the dynamic string table
+/// (DT_RUNPATH, DT_NEEDED) in them must stay untouched, so a second run is a no-op.
+#[test]
+fn headerless_elf_keeps_runpath() {
+    let mut c = Config::preset(Preset::Default);
+    c.enable("scrub.paths").unwrap();
+    let input = fixture("elf/hello");
+    let (once, _) = strip_with(&input, &c);
+    assert!(
+        contains(&once, b"/home/alice"),
+        "fixture RUNPATH expected to hold the build path"
+    );
+    let (twice, report) = strip_with(&once, &c);
+    assert!(
+        !report.changed(),
+        "second run changed: {:?}",
+        report.changes
+    );
+    assert_eq!(once, twice);
+}

@@ -1,4 +1,4 @@
-﻿//! End-to-end tests over the fixtures in `tests/fixtures`.
+//! End-to-end tests over the fixtures in `tests/fixtures`.
 //!
 //! - Every fixture is stripped with each preset and with each pass alone; stripping must succeed
 //!   (the core validates every output) and a second run with the same settings must change
@@ -104,8 +104,10 @@ fn variants(target: Target) -> Vec<(String, Config, bool)> {
 
 /// Pass/fixture combinations that are expected to stop the program from running.
 fn expected_to_break(pass: &str, f: &Fixture) -> bool {
-    // Apple silicon refuses unsigned code.
-    pass == "macho.code-signature" && f.host == "macos-aarch64"
+    // Apple silicon refuses unsigned code (a fat file runs its arm64 slice there).
+    pass == "macho.code-signature"
+        && (f.host == "macos-aarch64"
+            || (f.host == "macos-any" && std::env::consts::ARCH == "aarch64"))
 }
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);

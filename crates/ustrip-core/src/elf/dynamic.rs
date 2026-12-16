@@ -1,4 +1,4 @@
-//! `.dynamic` and `.dynstr`: RPATH/RUNPATH editing and zeroing of unreferenced strings.
+﻿//! `.dynamic` and `.dynstr`: RPATH/RUNPATH editing and zeroing of unreferenced strings.
 
 use std::ops::Range;
 
@@ -68,6 +68,11 @@ struct Dynamic {
     /// Number of entry slots that fit in the segment.
     capacity: usize,
     strtab: Range<usize>,
+}
+
+/// File range of the dynamic string table (DT_STRTAB, DT_STRSZ), if any.
+pub(super) fn dynstr_range(elf: &Elf, p: &Patcher) -> Option<Range<usize>> {
+    read_dynamic(elf, p).ok().flatten().map(|d| d.strtab)
 }
 
 fn read_dynamic(elf: &Elf, p: &Patcher) -> Result<Option<Dynamic>> {
