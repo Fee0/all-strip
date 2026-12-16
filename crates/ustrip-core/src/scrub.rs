@@ -1,4 +1,4 @@
-﻿//! Same-length string scrubbing in read-only data: compiler idents, Rust compiler commit hashes
+//! Same-length string scrubbing in read-only data: compiler idents, Rust compiler commit hashes
 //! and home-directory or user-given path prefixes.
 //!
 //! Only bytes inside the given ranges (read-only data sections) are touched, and every

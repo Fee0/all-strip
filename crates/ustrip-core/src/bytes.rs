@@ -1,4 +1,4 @@
-﻿//! Endian-aware byte access and the recording patcher.
+//! Endian-aware byte access and the recording patcher.
 //!
 //! Every byte a pass changes inside the part of the file that keeps its position goes through
 //! [`Patcher`], which records the touched range. The validator later checks that the output

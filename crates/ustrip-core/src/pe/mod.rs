@@ -125,6 +125,12 @@ pub(crate) fn run(p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
         ctx.warn("the Authenticode signature is now invalid (enable pe.authenticode to remove it)");
     }
 
+    if pe.is_dll() && ctx.report.toolchains.iter().any(|t| t == "mingw") {
+        ctx.residue(
+            "image base (GNU ld --enable-auto-image-base derives it from a hash of the output file name)",
+            "changing it means rebasing the DLL; not done",
+        );
+    }
     ctx.residue("import and export names", "required by the loader");
     ctx.residue(
         "manifest, .pdata/.xdata, relocations, TLS and load config",
@@ -349,6 +355,22 @@ fn version_info(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
     else {
         return Ok(());
     };
+    // Windows finds the localized strings of MUI-enabled images (most system binaries) through
+    // the version resource; without it they fail with ERROR_RESOURCE_TYPE_NOT_FOUND.
+    let has_mui = (0..named).any(|e| {
+        let name = p.u32(base + 16 + e * 8).unwrap_or(0);
+        let at = base + (name & 0x7fff_ffff) as usize;
+        name & 0x8000_0000 != 0
+            && p.u16(at).ok() == Some(3)
+            && p.get(at + 2, 6).ok() == Some(&b"M\0U\0I\0"[..])
+    });
+    if has_mui && !ctx.explicit("pe.version-info") {
+        ctx.skip(
+            "pe.version-info",
+            "MUI resources are located through the version resource; enable explicitly to remove anyway",
+        );
+        return Ok(());
+    }
     // Zero the data blobs of the subtree.
     let mut n = 0;
     let target = p.u32(base + 16 + idx * 8 + 4)?;

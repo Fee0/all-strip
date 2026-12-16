@@ -1,4 +1,4 @@
-﻿//! Minimal Mach-O model: the header and an editable list of load commands.
+//! Minimal Mach-O model: the header and an editable list of load commands.
 
 use crate::bytes::{Endian, slice};
 use crate::detect::{MH_CIGAM, MH_CIGAM_64, MH_MAGIC, MH_MAGIC_64};

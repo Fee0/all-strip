@@ -1,0 +1,66 @@
+#!/bin/sh
+# Privacy check: builds the same sources as two users (alice and carol: same name length, so the
+# layouts match) a few seconds apart, strips both with --preset max and requires the outputs to
+# be byte-identical, i.e. nothing about the builder or the build time survives, apart from the
+# reported residue listed in KNOWN below.
+# Needs the Linux ustrip binary (run tests/docker/real-binaries.sh or a release build first):
+#   docker run --rm -v "$(pwd):/src:ro" -v ustrip-linux-target:/target ustrip-fixtures \
+#     sh /src/tests/docker/privacy-diff.sh
+# (prefix MSYS_NO_PATHCONV=1 in Git Bash)
+set -eu
+U=/target/release/ustrip
+OUT=/tmp/privacy
+id carol >/dev/null 2>&1 || { useradd -m carol && ln -s /home/carol /Users/carol; }
+
+build() { # user
+    u=$1
+    o=$OUT/$u
+    mkdir -p "$o" && chown "$u" "$o"
+    runuser -u "$u" -- env HOME=/home/$u PATH="$PATH" GOFLAGS=-buildvcs=false GOTOOLCHAIN=local \
+        GOCACHE=/home/$u/.cache/go RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo sh -eu -c '
+        W=/home/'"$u"'/work; M=/Users/'"$u"'/work; O='"$o"'
+        rm -rf "$W"; mkdir -p "$W/lib"; cp -r /src/tests/fixtures/src "$W/src"; S=$W/src
+        gcc -O1 -g -fPIC -shared -Wl,--build-id -o "$O/libfix.so" "$S/lib.c"
+        cp "$O/libfix.so" "$W/lib/"
+        gcc -O1 -g -frecord-gcc-switches -o "$O/hello" "$S/hello.c" -L"$W/lib" -lfix -Wl,-rpath,"$W/lib"
+        rustc -O -o "$O/rhello" "$S/rhello.rs"
+        (cd "$S/gohello" && go build -o "$O/gohello" .)
+        x86_64-w64-mingw32-gcc -O1 -g -shared -o "$O/fix.dll" "$S/lib.c" -Wl,--out-implib,"$W/lib/libfix.dll.a"
+        x86_64-w64-mingw32-gcc -O1 -g -o "$O/hello.exe" "$S/hello.c" -L"$W/lib" -lfix
+        rustc -O --target x86_64-pc-windows-gnu -o "$O/rhello.exe" "$S/rhello.rs"; rm -f "$O/rhello.pdb"
+        (cd "$S/gohello" && GOOS=windows GOARCH=amd64 go build -o "$O/gohello.exe" .)
+        cd "$M"
+        for a in x86_64 aarch64; do
+            zig cc -target $a-macos -O1 -g -o "$O/hello-$a" "$M/src/standalone.c" -Wl,-rpath,"$M/lib"
+        done
+        (cd "$M/src/gohello" && GOOS=darwin GOARCH=arm64 go build -o "$O/gohello-arm64" .)
+        rm -rf "$W"'
+}
+
+rm -rf "$OUT"
+build alice
+sleep 2
+build carol
+
+# Differences ustrip reports as residue (no user name in them, but they differ per build):
+#   fix.dll        GNU ld picks a DLL's image base from a hash of the output file name.
+#   gohello-arm64  Go compresses DWARF; the zeroed __DWARF sections keep the compressed sizes.
+KNOWN="fix.dll gohello-arm64"
+fail=0
+for f in $(ls "$OUT/alice"); do
+    a=$OUT/alice/$f; c=$OUT/carol/$f
+    before=$(cmp -l "$a" "$c" 2>/dev/null | wc -l)
+    "$U" -q --preset max "$a" "$c"
+    after=$(cmp -l "$a" "$c" 2>/dev/null | wc -l)
+    names=$(grep -c -a -e alice -e carol "$a" "$c" | awk -F: '{s+=$2} END {print s}')
+    if [ "$after" -eq 0 ] && [ "$(stat -c %s "$a")" = "$(stat -c %s "$c")" ] && [ "$names" -eq 0 ]; then
+        printf '%-14s identical after max (%d differing bytes before)\n' "$f" "$before"
+    elif [ "$names" -eq 0 ] && echo " $KNOWN " | grep -q " $f "; then
+        printf '%-14s %d bytes differ: known residue (see above), no user name\n' "$f" "$after"
+    else
+        fail=1
+        printf '%-14s DIFFERS: %d bytes, user-name lines %d\n' "$f" "$after" "$names"
+        cmp -l "$a" "$c" | head -5
+    fi
+done
+exit $fail

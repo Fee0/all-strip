@@ -1,4 +1,4 @@
-﻿# ustrip
+# ustrip
 
 `ustrip` removes identifying metadata from ELF, PE and Mach-O binaries without changing how they run.
 
@@ -181,6 +181,12 @@ sh tests/docker/test-linux.sh  # the same on Linux (prefix MSYS_NO_PATHCONV=1 in
 - `tests/fixtures/build-msvc.ps1` builds the MSVC fixtures.
 
 **What the tests check.** Every fixture is stripped with every preset and with every applicable pass alone, and each result must be a fixed point: a second run changes nothing. Every stripped fixture that the host can run is then run next to the original, and their stdout and exit codes must match, plus stderr for the safe and tooling passes. Locally this has been checked on Linux (Docker) and Windows. The CI workflow also runs it on macOS, x86_64 and arm64, but it has not run yet, so Mach-O support is so far verified only structurally (object and llvm-objdump parse every output).
+
+**Real binaries and privacy.** Three more scripts check ustrip outside the fixtures:
+
+- **`tests/docker/real-binaries.sh` (Linux):** strips system tools (bash, coreutils, python3, perl, git, curl, openssl, gpg) with the default and max presets and compares their output with unstripped copies. It also strips the Rust toolchain, `rustc` plus the 160 MB `librustc_driver.so`, then compiles and runs a program with it. 28 variants pass.
+- **`tests/windows/real-binaries.ps1` (Windows):** does the same with System32 tools, Git, cargo, and `rustc.exe` plus `rustc_driver.dll`. 14 variants pass. This found that removing the version resource breaks MUI-localised system tools, so that pass now declines on them.
+- **`tests/docker/privacy-diff.sh`:** builds the same sources as two users (`alice` and `carol`) at different times, as ELF, PE and Mach-O from C, Rust and Go. After `--preset max`, 9 of 11 outputs are byte-identical. The other two differ only in residue that the report names: a MinGW DLL's hash-derived image base, and Go's compressed DWARF section sizes on Mach-O.
 
 **Prior art.** Each format's passes were designed after reading how existing tools do the same job. The reviews are in `docs/prior-art/`:
 

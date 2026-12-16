@@ -141,3 +141,14 @@ fn pe32_is_handled() {
     assert!(report.changed());
     PeFile32::parse(&*out).unwrap();
 }
+
+/// Windows system tools load localized strings through MUI, which depends on the version
+/// resource; max must keep it (found by stripping real System32 binaries).
+#[test]
+#[cfg(windows)]
+fn mui_binaries_keep_version_info() {
+    let input = std::fs::read(r"C:\Windows\System32\where.exe").unwrap();
+    let (_, report) = strip_with(&input, &preset(Preset::Max));
+    assert!(report.skipped.iter().any(|s| s.pass == "pe.version-info"));
+    assert!(report.changes.iter().all(|c| c.pass != "pe.version-info"));
+}

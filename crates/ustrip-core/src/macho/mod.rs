@@ -97,6 +97,12 @@ fn run_slice(p: &mut Patcher, ctx: &mut Ctx, top: bool) -> Result<usize> {
 
     // Section data.
     zero_segment(p, ctx, &segs, b"__DWARF", "macho.dwarf", "DWARF")?;
+    if segs.iter().any(|s| s.name == b"__DWARF") {
+        ctx.residue(
+            "__DWARF section sizes (compressed DWARF is as long as the paths it held compress to)",
+            "the zeroed sections keep their size, since __LINKEDIT would have to move",
+        );
+    }
     zero_segment(
         p,
         ctx,

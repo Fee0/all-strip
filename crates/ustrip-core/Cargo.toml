@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "ustrip-core"
 description = "Remove identifying metadata from ELF, PE and Mach-O binaries without changing how they run"
 version.workspace = true

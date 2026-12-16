@@ -83,11 +83,12 @@ fn go_build_info_and_build_id() {
             "{f}: module path left"
         );
         assert!(report.toolchains.iter().any(|t| t == "go"));
+        // In the text on PE and Mach-O, in .note.go.buildid on ELF.
+        assert!(
+            report.changes.iter().any(|c| c.pass == "go.buildid"),
+            "{f}: build ID not found"
+        );
         if contains(&input, b"\xff Go build ID: \"") {
-            assert!(
-                report.changes.iter().any(|c| c.pass == "go.buildid"),
-                "{f}: build ID not found"
-            );
             let at = out
                 .windows(15)
                 .position(|w| w == b"\xff Go build ID: ")

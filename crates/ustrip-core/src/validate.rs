@@ -1,4 +1,4 @@
-﻿//! Post-strip safety net.
+//! Post-strip safety net.
 //!
 //! Two independent checks run before any output is returned:
 //! 1. Every byte in the part of the file that keeps its position (the loaded image) must equal

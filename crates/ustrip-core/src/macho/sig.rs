@@ -1,4 +1,4 @@
-﻿//! Embedded code signature (big-endian SuperBlob) inspection and ad-hoc page-hash refresh.
+//! Embedded code signature (big-endian SuperBlob) inspection and ad-hoc page-hash refresh.
 
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha384};

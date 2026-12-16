@@ -1,4 +1,4 @@
-﻿//! `.dynamic` and `.dynstr`: RPATH/RUNPATH editing and zeroing of unreferenced strings.
+//! `.dynamic` and `.dynstr`: RPATH/RUNPATH editing and zeroing of unreferenced strings.
 
 use std::ops::Range;
 

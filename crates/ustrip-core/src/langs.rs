@@ -29,10 +29,46 @@ fn go_buildid_span(data: &[u8]) -> Option<(usize, usize)> {
         let len = data[start..]
             .iter()
             .take(256)
-            .take_while(|&&b| b.is_ascii_alphanumeric() || b"-_/=+".contains(&b))
+            .take_while(|&&b| is_buildid_char(b))
             .count();
         (len >= 8 && data[start + len..].starts_with(GO_BUILDID_END)).then_some((start, len))
     })
+}
+
+fn is_buildid_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"-_/=+".contains(&b)
+}
+
+/// (offset, length) of the descriptor of every ELF Go build ID note (name `Go`, type 4), in
+/// either byte order. On ELF the linker stores the ID only there, not in the text.
+fn go_note_ids(data: &[u8]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for at in find_all(data, b"Go\0\0").into_iter().filter(|&at| at >= 12) {
+        for be in [false, true] {
+            let u = |o: usize| {
+                let b: [u8; 4] = data[o..o + 4].try_into().unwrap();
+                if be {
+                    u32::from_be_bytes(b)
+                } else {
+                    u32::from_le_bytes(b)
+                }
+            };
+            let (namesz, descsz, ty) = (u(at - 12), u(at - 8) as usize, u(at - 4));
+            let desc = at + 4;
+            if namesz == 4
+                && ty == 4
+                && (8..=256).contains(&descsz)
+                && desc + descsz <= data.len()
+                && data[desc..desc + descsz]
+                    .iter()
+                    .all(|&b| is_buildid_char(b))
+                && data[desc..desc + descsz].contains(&b'/')
+            {
+                out.push((desc, descsz));
+            }
+        }
+    }
+    out
 }
 
 /// A PyInstaller archive cookie with plausible fields (magic, archive length, TOC offset and
@@ -62,7 +98,10 @@ pub(crate) fn detect(data: &[u8], ctx: &mut Ctx) {
     if has(b"/rustc/") || has(b"rustc version") || has(b"RUST_BACKTRACE") {
         ctx.toolchain("rust");
     }
-    if go_buildinfo_header(data).is_some() || go_buildid_span(data).is_some() {
+    if go_buildinfo_header(data).is_some()
+        || go_buildid_span(data).is_some()
+        || !go_note_ids(data).is_empty()
+    {
         ctx.toolchain("go");
         ctx.residue(
             "Go function names and source file names (pclntab), Go version",
@@ -88,24 +127,29 @@ pub(crate) fn run(p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
 /// The Go build ID (`actionID/contentID` hashes): the string in the text segment and every
 /// other copy of it (the ELF `.note.go.buildid`), replaced by zeros with the separators kept.
 fn go_buildid(p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
-    let Some((start, len)) = go_buildid_span(&p.data) else {
-        return Ok(());
-    };
-    let id = p.data[start..start + len].to_vec();
-    if id.is_empty() || id.iter().all(|&b| b == b'0' || b == b'/') {
+    let mut ids: Vec<Vec<u8>> = go_buildid_span(&p.data)
+        .into_iter()
+        .chain(go_note_ids(&p.data))
+        .map(|(start, len)| p.data[start..start + len].to_vec())
+        .filter(|id| !id.iter().all(|&b| b == b'0' || b == b'/'))
+        .collect();
+    ids.dedup();
+    if ids.is_empty() {
         return Ok(());
     }
     if !ctx.on("go.buildid") {
         ctx.residue("Go build ID", "kept (enable go.buildid)");
         return Ok(());
     }
-    let blank: Vec<u8> = id
-        .iter()
-        .map(|&b| if b == b'/' { b'/' } else { b'0' })
-        .collect();
     let mut n = 0;
-    for hit in find_all(&p.data, &id) {
-        n += p.overwrite(hit, &blank)?;
+    for id in ids {
+        let blank: Vec<u8> = id
+            .iter()
+            .map(|&b| if b == b'/' { b'/' } else { b'0' })
+            .collect();
+        for hit in find_all(&p.data, &id) {
+            n += p.overwrite(hit, &blank)?;
+        }
     }
     ctx.change("go.buildid", "Go build ID zeroed", n);
     Ok(())

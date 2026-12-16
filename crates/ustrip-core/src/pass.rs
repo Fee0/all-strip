@@ -1,4 +1,4 @@
-﻿//! The pass registry: the single source for CLI switches, `--list-passes` and documentation.
+//! The pass registry: the single source for CLI switches, `--list-passes` and documentation.
 
 use serde::Serialize;
 

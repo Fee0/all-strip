@@ -1,4 +1,4 @@
-﻿#!/bin/sh
+#!/bin/sh
 # Runs the workspace tests on Linux in Docker, including run-equivalence for the ELF fixtures.
 # Usage (from the repository root):  sh tests/docker/test-linux.sh [cargo test args...]
 # From Git Bash on Windows, prefix MSYS_NO_PATHCONV=1 so the container paths are not rewritten.

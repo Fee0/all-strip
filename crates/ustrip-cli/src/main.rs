@@ -1,4 +1,4 @@
-﻿//! `ustrip`: strip identifying metadata from ELF, PE and Mach-O binaries.
+//! `ustrip`: strip identifying metadata from ELF, PE and Mach-O binaries.
 
 use std::fs;
 use std::io::Write;
