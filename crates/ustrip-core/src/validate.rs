@@ -1,4 +1,4 @@
-//! Post-strip safety net.
+﻿//! Post-strip safety net.
 //!
 //! Two independent checks run before any output is returned:
 //! 1. Every byte in the part of the file that keeps its position (the loaded image) must equal
@@ -28,7 +28,7 @@ pub(crate) fn check_preserved(
     let mut ranges: Vec<Range<usize>> = allowed.to_vec();
     ranges.sort_by_key(|r| r.start);
     let mut pos = 0;
-    let mut cmp = |from: usize, to: usize| -> Result<()> {
+    let cmp = |from: usize, to: usize| -> Result<()> {
         if from >= to {
             return Ok(());
         }
@@ -81,6 +81,7 @@ pub(crate) fn check_parses(out: &[u8], format: Format) -> Result<()> {
 }
 
 #[cfg(test)]
+#[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
 

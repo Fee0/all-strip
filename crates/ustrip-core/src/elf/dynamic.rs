@@ -1,0 +1,386 @@
+﻿//! `.dynamic` and `.dynstr`: RPATH/RUNPATH editing and zeroing of unreferenced strings.
+
+use std::ops::Range;
+
+use super::parse::{EM_AARCH64, EM_MIPS, EM_PPC, EM_PPC64, Elf, PT_DYNAMIC, SHT_DYNSYM};
+use crate::bytes::Patcher;
+use crate::ctx::Ctx;
+use crate::error::Result;
+
+const DT_NULL: u64 = 0;
+const DT_NEEDED: u64 = 1;
+const DT_HASH: u64 = 4;
+const DT_STRTAB: u64 = 5;
+const DT_SYMTAB: u64 = 6;
+const DT_STRSZ: u64 = 10;
+const DT_SONAME: u64 = 14;
+const DT_RPATH: u64 = 15;
+const DT_RUNPATH: u64 = 29;
+const DT_GNU_HASH: u64 = 0x6fff_fef5;
+const DT_VERDEF: u64 = 0x6fff_fffc;
+const DT_VERDEFNUM: u64 = 0x6fff_fffd;
+const DT_VERNEED: u64 = 0x6fff_fffe;
+const DT_VERNEEDNUM: u64 = 0x6fff_ffff;
+const DT_MIPS_RLD_MAP_REL: u64 = 0x7000_0035;
+
+/// Tags whose value is an offset into `.dynstr`.
+const STRING_TAGS: &[u64] = &[
+    DT_NEEDED,
+    DT_SONAME,
+    DT_RPATH,
+    DT_RUNPATH,
+    0x6fff_fefa, // DT_CONFIG
+    0x6fff_fefb, // DT_DEPAUDIT
+    0x6fff_fefc, // DT_AUDIT
+    0x7fff_fffd, // DT_AUXILIARY
+    0x7fff_ffff, // DT_FILTER
+];
+
+/// Generic tags known not to reference `.dynstr`.
+fn known_non_string(tag: u64) -> bool {
+    matches!(tag, 0..=14 | 16..=28 | 30..=37)
+        || matches!(
+            tag,
+            0x6fff_fdf5..=0x6fff_fdff   // GNU prelink / checksum / move / syminfo sizes
+                | 0x6fff_fef5..=0x6fff_fef7 // GNU_HASH, TLSDESC_PLT, TLSDESC_GOT
+                | 0x6fff_fefd..=0x6fff_feff // PLTPAD, MOVETAB, SYMINFO
+                | 0x6fff_fff0               // VERSYM
+                | 0x6fff_fff9..=0x6fff_ffff // RELACOUNT, RELCOUNT, FLAGS_1, VERDEF*, VERNEED*
+        )
+}
+
+/// Processor-specific tags known not to reference `.dynstr`, per machine.
+fn known_processor_tag(machine: u16, tag: u64) -> bool {
+    match machine {
+        EM_AARCH64 => matches!(tag, 0x7000_0001 | 0x7000_0003 | 0x7000_0005),
+        EM_PPC64 => matches!(tag, 0x7000_0000..=0x7000_0003),
+        EM_PPC => matches!(tag, 0x7000_0000 | 0x7000_0001),
+        _ => false,
+    }
+}
+
+struct Dynamic {
+    /// File offset and size of `.dynamic` (the PT_DYNAMIC segment).
+    start: usize,
+    entsize: usize,
+    /// (tag, value) up to, not including, DT_NULL.
+    entries: Vec<(u64, u64)>,
+    /// Number of entry slots that fit in the segment.
+    capacity: usize,
+    strtab: Range<usize>,
+}
+
+fn read_dynamic(elf: &Elf, p: &Patcher) -> Result<Option<Dynamic>> {
+    let Some(ph) = elf.phdrs.iter().find(|ph| ph.p_type == PT_DYNAMIC) else { return Ok(None) };
+    let entsize = if elf.wide { 16 } else { 8 };
+    let start = ph.offset as usize;
+    let capacity = ph.filesz as usize / entsize;
+    let mut entries = Vec::new();
+    for i in 0..capacity {
+        let at = start + i * entsize;
+        let tag = p.word(at, elf.wide)?;
+        if tag == DT_NULL {
+            break;
+        }
+        entries.push((tag, p.word(at + entsize / 2, elf.wide)?));
+    }
+    let get = |t: u64| entries.iter().find(|e| e.0 == t).map(|e| e.1);
+    let (Some(strtab_va), Some(strsz)) = (get(DT_STRTAB), get(DT_STRSZ)) else { return Ok(None) };
+    let Some(off) = elf.vaddr_to_offset(strtab_va) else { return Ok(None) };
+    if off + strsz as usize > p.len() {
+        return Ok(None);
+    }
+    Ok(Some(Dynamic { start, entsize, entries, capacity, strtab: off..off + strsz as usize }))
+}
+
+impl Dynamic {
+    fn get(&self, t: u64) -> Option<u64> {
+        self.entries.iter().find(|e| e.0 == t).map(|e| e.1)
+    }
+}
+
+/// Number of `.dynsym` entries.
+///
+/// An undercount would make referenced names look unused, so this takes the largest of every
+/// available estimate: the section header, DT_HASH, DT_GNU_HASH (ambiguous when no symbol is
+/// hashed), and the gap between `.dynsym` and the next dynamic table in memory.
+fn dynsym_count(elf: &Elf, p: &Patcher, dynm: &Dynamic) -> Option<usize> {
+    let ent = if elf.wide { 24 } else { 16 };
+    let mut best: Option<usize> = None;
+    let mut consider = |n: Option<usize>| {
+        if let Some(n) = n {
+            best = Some(best.map_or(n, |b| b.max(n)));
+        }
+    };
+    if let Some(sh) = elf.shdrs.iter().find(|s| s.sh_type == SHT_DYNSYM) {
+        consider(Some(sh.size as usize / ent));
+    }
+    if let Some(off) = dynm.get(DT_HASH).and_then(|v| elf.vaddr_to_offset(v)) {
+        consider(p.u32(off + 4).ok().map(|n| n as usize));
+    }
+    consider(gnu_hash_count(elf, p, dynm));
+    if let Some(symtab) = dynm.get(DT_SYMTAB) {
+        let next = dynm
+            .entries
+            .iter()
+            .filter(|(t, _)| TABLE_TAGS.contains(t))
+            .map(|&(_, v)| v)
+            .filter(|&v| v > symtab)
+            .min();
+        consider(next.map(|n| ((n - symtab) as usize) / ent));
+    }
+    best
+}
+
+/// Tags whose value is the address of a table that may follow `.dynsym` in memory.
+const TABLE_TAGS: &[u64] = &[
+    DT_HASH, DT_STRTAB, 7 /* RELA */, 17 /* REL */, 23 /* JMPREL */, 36 /* RELR */, DT_GNU_HASH,
+    0x6fff_fff0 /* VERSYM */, DT_VERDEF, DT_VERNEED,
+];
+
+fn gnu_hash_count(elf: &Elf, p: &Patcher, dynm: &Dynamic) -> Option<usize> {
+    let off = elf.vaddr_to_offset(dynm.get(DT_GNU_HASH)?)?;
+    let nbuckets = p.u32(off).ok()? as usize;
+    let symoffset = p.u32(off + 4).ok()? as usize;
+    let bloom = p.u32(off + 8).ok()? as usize;
+    let buckets = off + 16 + bloom * if elf.wide { 8 } else { 4 };
+    let chains = buckets + nbuckets * 4;
+    let mut max = 0usize;
+    for i in 0..nbuckets {
+        max = max.max(p.u32(buckets + i * 4).ok()? as usize);
+    }
+    if max < symoffset {
+        return Some(symoffset);
+    }
+    let mut i = max;
+    loop {
+        let h = p.u32(chains + (i - symoffset) * 4).ok()?;
+        if h & 1 != 0 {
+            return Some(i + 1);
+        }
+        i += 1;
+        if i > 1 << 24 {
+            return None;
+        }
+    }
+}
+
+/// Every `.dynstr` offset referenced by the dynamic section, `.dynsym` and version records.
+/// `None` when the references cannot be determined completely.
+fn string_refs(elf: &Elf, p: &Patcher, dynm: &Dynamic, skip_entries: &[usize]) -> Option<Vec<u64>> {
+    let mut refs = Vec::new();
+    for (i, &(tag, val)) in dynm.entries.iter().enumerate() {
+        if skip_entries.contains(&i) {
+            continue;
+        }
+        if STRING_TAGS.contains(&tag) {
+            refs.push(val);
+        } else if (0x7000_0000..0x8000_0000).contains(&tag) {
+            if !known_processor_tag(elf.machine, tag) {
+                return None;
+            }
+        } else if !known_non_string(tag) {
+            return None;
+        }
+    }
+    if let Some(symtab) = dynm.get(DT_SYMTAB) {
+        let off = elf.vaddr_to_offset(symtab)?;
+        let n = dynsym_count(elf, p, dynm)?;
+        let ent = if elf.wide { 24 } else { 16 };
+        // An overcount may read bytes that are not symbols; that only keeps more bytes.
+        for i in 0..n {
+            match p.u32(off + i * ent) {
+                Ok(v) => refs.push(u64::from(v)),
+                Err(_) => break,
+            }
+        }
+    }
+    if let (Some(va), Some(num)) = (dynm.get(DT_VERNEED), dynm.get(DT_VERNEEDNUM)) {
+        let mut at = elf.vaddr_to_offset(va)?;
+        for _ in 0..num {
+            let cnt = p.u16(at + 2).ok()?;
+            refs.push(u64::from(p.u32(at + 4).ok()?));
+            let mut aux = at + p.u32(at + 8).ok()? as usize;
+            for _ in 0..cnt {
+                refs.push(u64::from(p.u32(aux + 8).ok()?));
+                let next = p.u32(aux + 12).ok()? as usize;
+                if next == 0 {
+                    break;
+                }
+                aux += next;
+            }
+            let next = p.u32(at + 12).ok()? as usize;
+            if next == 0 {
+                break;
+            }
+            at += next;
+        }
+    }
+    if let (Some(va), Some(num)) = (dynm.get(DT_VERDEF), dynm.get(DT_VERDEFNUM)) {
+        let mut at = elf.vaddr_to_offset(va)?;
+        for _ in 0..num {
+            let cnt = p.u16(at + 6).ok()?;
+            let mut aux = at + p.u32(at + 12).ok()? as usize;
+            for _ in 0..cnt {
+                refs.push(u64::from(p.u32(aux).ok()?));
+                let next = p.u32(aux + 4).ok()? as usize;
+                if next == 0 {
+                    break;
+                }
+                aux += next;
+            }
+            let next = p.u32(at + 16).ok()? as usize;
+            if next == 0 {
+                break;
+            }
+            at += next;
+        }
+    }
+    Some(refs)
+}
+
+/// Marks the bytes of `.dynstr` covered by the referenced strings (each up to its NUL).
+fn used_bytes(p: &Patcher, strtab: &Range<usize>, refs: &[u64]) -> Vec<bool> {
+    let len = strtab.len();
+    let mut used = vec![false; len];
+    if len > 0 {
+        used[0] = true;
+    }
+    for &r in refs {
+        let mut i = r as usize;
+        while i < len {
+            used[i] = true;
+            if p.data[strtab.start + i] == 0 {
+                break;
+            }
+            i += 1;
+        }
+    }
+    used
+}
+
+/// Zeroes the bytes of `.dynstr` within `limit` (relative to the table) that nothing references.
+fn zero_unused(p: &mut Patcher, strtab: &Range<usize>, used: &[bool], limit: Range<usize>) -> Result<usize> {
+    let mut n = 0;
+    let end = limit.end.min(used.len());
+    for (i, &u) in used.iter().enumerate().take(end).skip(limit.start) {
+        if !u && p.data[strtab.start + i] != 0 {
+            n += p.zero(strtab.start + i..strtab.start + i + 1)?;
+        }
+    }
+    Ok(n)
+}
+
+fn is_absolute(component: &[u8]) -> bool {
+    component.first() == Some(&b'/')
+}
+
+fn rewrite_entries(elf: &Elf, p: &mut Patcher, dynm: &Dynamic, drop: &[usize]) -> Result<usize> {
+    let mut out = Vec::new();
+    for (i, &(tag, mut val)) in dynm.entries.iter().enumerate() {
+        if drop.contains(&i) {
+            continue;
+        }
+        let shift = (i - out.len()) as u64;
+        if elf.machine == EM_MIPS && tag == DT_MIPS_RLD_MAP_REL && shift > 0 {
+            // Relative to its own slot, which moves down.
+            val = val.wrapping_add(shift * dynm.entsize as u64);
+        }
+        out.push((tag, val));
+    }
+    let mut changed = 0;
+    let half = dynm.entsize / 2;
+    for slot in 0..dynm.capacity.min(dynm.entries.len() + 1) {
+        let at = dynm.start + slot * dynm.entsize;
+        let (tag, val) = out.get(slot).copied().unwrap_or((DT_NULL, 0));
+        let mut bytes = Vec::with_capacity(dynm.entsize);
+        p.endian.push_word(&mut bytes, tag, elf.wide);
+        p.endian.push_word(&mut bytes, val, elf.wide);
+        debug_assert_eq!(bytes.len(), 2 * half);
+        changed += p.overwrite(at, &bytes)?;
+    }
+    Ok(changed)
+}
+
+/// Runs `elf.rpath` and `elf.dynstr-slack`.
+pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
+    let (rpath_on, slack_on) = (ctx.on("elf.rpath"), ctx.on("elf.dynstr-slack"));
+    if !rpath_on && !slack_on {
+        return Ok(());
+    }
+    let Some(dynm) = read_dynamic(elf, p)? else { return Ok(()) };
+    let strtab = dynm.strtab.clone();
+
+    if rpath_on {
+        let remove_all = ctx.mode("elf.rpath") == "remove";
+        let mut drop = Vec::new();
+        let mut cleared: Vec<Range<usize>> = Vec::new();
+        let mut done: Vec<u64> = Vec::new();
+        for (i, &(tag, val)) in dynm.entries.iter().enumerate() {
+            if tag != DT_RPATH && tag != DT_RUNPATH {
+                continue;
+            }
+            let start = strtab.start + val as usize;
+            let Some(s) = crate::bytes::cstr(&p.data, start, strtab.end).map(<[u8]>::to_vec) else { continue };
+            let label = if tag == DT_RPATH { "RPATH" } else { "RUNPATH" };
+            let kept: Vec<&[u8]> = if remove_all {
+                Vec::new()
+            } else {
+                s.split(|&b| b == b':').filter(|c| !c.is_empty() && !is_absolute(c)).collect()
+            };
+            if kept.len() == s.split(|&b| b == b':').filter(|c| !c.is_empty()).count() && !s.is_empty() {
+                continue;
+            }
+            if kept.is_empty() {
+                drop.push(i);
+                cleared.push(val as usize..val as usize + s.len());
+                ctx.change("elf.rpath", format!("{label} `{}` removed", String::from_utf8_lossy(&s)), s.len());
+            } else if !done.contains(&val) {
+                // Shorter string written in place; the rest of the old one is zeroed below.
+                let new = kept.join(&b":"[..]);
+                let n = p.overwrite(start, &new)?;
+                let tail = start + new.len()..start + s.len();
+                let z = p.zero(tail)?;
+                ctx.change(
+                    "elf.rpath",
+                    format!("{label} `{}` -> `{}`", String::from_utf8_lossy(&s), String::from_utf8_lossy(&new)),
+                    n + z,
+                );
+                done.push(val);
+            }
+        }
+        if !drop.is_empty() {
+            let n = rewrite_entries(elf, p, &dynm, &drop)?;
+            ctx.change("elf.rpath", "dynamic entries compacted", n.min(dynm.entsize * drop.len()));
+            match string_refs(elf, p, &dynm, &drop) {
+                Some(refs) => {
+                    let used = used_bytes(p, &strtab, &refs);
+                    for r in cleared {
+                        let n = zero_unused(p, &strtab, &used, r.start..r.end + 1)?;
+                        ctx.change("elf.rpath", "old path string zeroed in .dynstr", n);
+                    }
+                }
+                None => ctx.skip(
+                    "elf.rpath",
+                    "old RPATH string left in .dynstr: the dynamic section has tags whose string use is unknown",
+                ),
+            }
+        }
+    }
+
+    if slack_on {
+        let Some(dynm) = read_dynamic(elf, p)? else { return Ok(()) };
+        match string_refs(elf, p, &dynm, &[]) {
+            Some(refs) => {
+                let used = used_bytes(p, &strtab, &refs);
+                let n = zero_unused(p, &strtab, &used, 0..strtab.len())?;
+                ctx.change("elf.dynstr-slack", "unreferenced .dynstr bytes zeroed", n);
+            }
+            None => ctx.skip(
+                "elf.dynstr-slack",
+                "the dynamic section has tags whose string use is unknown; .dynstr left as is",
+            ),
+        }
+    }
+    Ok(())
+}

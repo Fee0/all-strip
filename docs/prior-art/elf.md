@@ -1,0 +1,80 @@
+# ELF passes: prior-art review
+
+Sources read before implementing (December 2026):
+
+- **sstrip:** ELFkickers `sstrip/sstrip.c` (BR903/ELFkickers master).
+- **llvm-objcopy:** `llvm/lib/ObjCopy/ELF/ELFObjcopy.cpp` and `ELFObject.cpp` (llvm-project main).
+- **patchelf:** `src/patchelf.cc` (NixOS/patchelf master).
+- **object-rewrite:** `crates/rewrite/src/elf.rs` (gimli-rs/object master).
+- **GNU binutils and eu-strip:** from the research notes in `research_notes/`, because their sources could not be fetched (mirrors returned 404).
+
+## Removing unloaded sections (`elf.symtab`, `elf.debug`, `elf.comment`, `elf.debuglink`, `elf.build-flags`, `elf.other-nonalloc`)
+
+**How others do it**
+
+- **llvm-objcopy:** `--strip-all` removes every section that is non-`SHF_ALLOC` and has no parent segment, except `.shstrtab`, `.gnu.warning*`, `.gnu_debuglink` and `SHT_ARM_ATTRIBUTES` (kept for a Debian packaging bug).
+  - Debug sections are matched by the `.debug*` prefix plus `.gdb_index`.
+  - Removing a section that a kept section links to (`sh_link`) is an error unless broken links are allowed (`removeSectionReferences`).
+  - The writer then lays the whole file out again.
+- **GNU strip:** removes only what BFD flags as debugging, and keeps `.gnu_debuglink`/`.gnu_debugaltlink` explicitly.
+- **eu-strip:** never removes `SHT_NOTE` sections and keeps `.comment` by default.
+
+**What ustrip does**
+
+- **Adopted from LLVM:** the predicate "non-alloc and not inside any segment".
+- **Adopted: keep link targets.** A section that a kept section references through `sh_link` (or through `sh_info` for relocation sections) is kept instead of failing the run, and the skip is reported.
+- **Improvement: no relayout.** LLVM and GNU lay out the whole file again; ustrip keeps every byte up to the end of the last segment where it is, and rebuilds only the unloaded tail. The loaded image is therefore provably unchanged, and the validator checks this.
+- **Improvement: privacy defaults.** `.gnu_debuglink`, `.comment` and notes outside segments are removed by default, each behind its own switch. The ARM attributes exception is not needed for executables and is dropped by `elf.other-nonalloc`.
+- **Section indices change** when sections are removed:
+  - `sh_link`, `sh_info` (for `SHF_INFO_LINK` and REL/RELA sections) and `e_shstrndx` are remapped.
+  - `st_shndx` in a kept `.symtab` and in `.dynsym` is remapped; for `.dynsym` this is an in-place edit.
+  - In practice, removed sections follow all allocated ones, so the remap is the identity for loaded data.
+- **Relocatable objects (`ET_REL`) are not handled.** sstrip takes the same stance: only `ET_EXEC` and `ET_DYN`.
+
+## Section header table (`elf.section-headers`)
+
+**How sstrip does it:** it keeps the bytes up to the end of the program header table or the last segment (`p_type != PT_NULL`), whichever is later. It then zeroes `e_shoff`, `e_shnum` and `e_shstrndx` and truncates the file. Its `-z` option also trims trailing zero bytes inside segments by shrinking `p_filesz`; ustrip does not adopt this, because it changes the layout of loaded data.
+
+**What ustrip does**
+
+- **Adopted:** the same end-of-image computation and header updates. `e_shentsize` is also zeroed, so no trace of the table remains.
+- **Improvement: appended data survives.** sstrip silently drops data appended after the image (self-extracting payloads). ustrip keeps it unless `elf.trailing-data` is enabled.
+- **Improvement: shared libraries are protected.** The pass declines on shared libraries unless enabled explicitly, because linkers need section headers to link against a library. A PIE executable is told apart from a library by the presence of `PT_INTERP`.
+
+## Notes inside segments (`elf.build-id`, `elf.package-note`, `elf.abi-note`, `elf.gnu-property`)
+
+**How others do it:** no tool found removes notes inside `PT_NOTE`.
+
+- llvm-objcopy's `--remove-note` explicitly excludes notes in segments.
+- eu-strip never touches notes.
+- debugedit recomputes the build-id but keeps it.
+
+**What ustrip does (improvement):** it overwrites notes in place, keeping each note frame valid so every note parser still walks the list.
+
+- **build-id:** the descriptor is replaced by a hash of the stripped output (default), zeros, or random bytes. Its length is kept.
+- **package note:** the JSON is replaced by `{}` followed by NULs, which is still a valid empty JSON object.
+- **ABI tag:** the kernel version words are zeroed. The OS word stays, so the loader's version check always passes.
+- **GNU property:** the descriptor is zeroed and the note type changed, and `PT_GNU_PROPERTY` is turned into `PT_NULL`. This disables CET/BTI marking, so the pass is risky and off by default.
+
+## RPATH and `.dynstr` (`elf.rpath`, `elf.dynstr-slack`)
+
+**How others do it**
+
+- **patchelf `--remove-rpath`:** compacts `.dynamic` in place by dropping the entries, zeroing the tail and fixing `DT_MIPS_RLD_MAP_REL`, which is relative to its own slot.
+- **patchelf `--shrink-rpath`:** keeps only directories that contain a needed library. This needs the target file system, which ustrip cannot see.
+- **patchelf leaves the old string in `.dynstr`**, so the path still leaks.
+- **chrpath:** can only shorten paths in place.
+
+**What ustrip does**
+
+- **Adopted from patchelf:** in-place compaction with DT_NULL fill, and the `DT_MIPS_RLD_MAP_REL` adjustment.
+- **Mode `drop-absolute` (default):** keeps `$ORIGIN`-relative and relative components and rewrites the string in place (shorter, NUL-padded).
+- **Mode `remove`:** drops the entries.
+- **Improvement: the old path does not survive.** The bytes of the old string are zeroed when no other dynamic entry, symbol or version record references them.
+- **`elf.dynstr-slack`** applies the same reference analysis to the whole `.dynstr`. It covers every string-valued dynamic tag, symbol names, and verneed/verdef names. It declines when `.dynamic` contains any tag it does not know, because an unknown tag might reference a string.
+
+## Trailing data (`elf.trailing-data`)
+
+**How sstrip does it:** it drops anything after the image implicitly.
+
+**What ustrip does:** this is a separate, risky pass. It removes only bytes that no segment, section or section header table covers.

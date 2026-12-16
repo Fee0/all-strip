@@ -1,4 +1,4 @@
-//! Endian-aware byte access and the recording patcher.
+﻿//! Endian-aware byte access and the recording patcher.
 //!
 //! Every byte a pass changes inside the part of the file that keeps its position goes through
 //! [`Patcher`], which records the touched range. The validator later checks that the output
@@ -27,9 +27,6 @@ pub(crate) fn slice(data: &[u8], off: usize, len: usize) -> Result<&[u8]> {
 }
 
 impl Endian {
-    pub fn u8(self, d: &[u8], off: usize) -> Result<u8> {
-        Ok(slice(d, off, 1)?[0])
-    }
     pub fn u16(self, d: &[u8], off: usize) -> Result<u16> {
         let b: [u8; 2] = slice(d, off, 2)?.try_into().unwrap();
         Ok(match self {
@@ -110,9 +107,6 @@ impl Patcher {
         }
     }
 
-    pub fn u8(&self, off: usize) -> Result<u8> {
-        self.endian.u8(&self.data, off)
-    }
     pub fn u16(&self, off: usize) -> Result<u16> {
         self.endian.u16(&self.data, off)
     }
@@ -140,6 +134,15 @@ impl Patcher {
         dst.copy_from_slice(bytes);
         self.allow(off..end);
         Ok(true)
+    }
+
+    /// Overwrites bytes in place. Returns how many bytes differ from before.
+    pub fn overwrite(&mut self, off: usize, bytes: &[u8]) -> Result<usize> {
+        let changed = self.get(off, bytes.len())?.iter().zip(bytes).filter(|(a, b)| a != b).count();
+        if changed > 0 {
+            self.write(off, bytes)?;
+        }
+        Ok(changed)
     }
 
     pub fn set_u8(&mut self, off: usize, v: u8) -> Result<bool> {
@@ -233,6 +236,7 @@ pub(crate) fn cstr(data: &[u8], off: usize, end: usize) -> Option<&[u8]> {
 }
 
 #[cfg(test)]
+#[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
 

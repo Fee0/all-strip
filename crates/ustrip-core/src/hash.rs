@@ -1,4 +1,4 @@
-//! Content hashes for neutral replacement values (build-id, timestamp, UUID).
+﻿//! Content hashes for neutral replacement values (build-id, timestamp, UUID).
 
 use std::ops::Range;
 
@@ -42,6 +42,7 @@ pub(crate) fn stretch(d: &[u8; 32], n: usize) -> Vec<u8> {
 }
 
 #[cfg(test)]
+#[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
 
