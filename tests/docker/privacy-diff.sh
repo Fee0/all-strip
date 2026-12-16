@@ -2,7 +2,7 @@
 # Privacy check: builds the same sources as two users (alice and carol: same name length, so the
 # layouts match) a few seconds apart, strips both with --preset max and requires the outputs to
 # be byte-identical, i.e. nothing about the builder or the build time survives, apart from the
-# reported residue listed in KNOWN below.
+# Mach-O load-command residue checked below.
 # Needs the Linux ustrip binary (run tests/docker/real-binaries.sh or a release build first):
 #   docker run --rm -v "$(pwd):/src:ro" -v ustrip-linux-target:/target ustrip-fixtures \
 #     sh /src/tests/docker/privacy-diff.sh
@@ -42,10 +42,16 @@ build alice
 sleep 2
 build carol
 
-# Differences ustrip reports as residue (no user name in them, but they differ per build):
-#   fix.dll        GNU ld picks a DLL's image base from a hash of the output file name.
-#   gohello-arm64  Go compresses DWARF; the zeroed __DWARF sections keep the compressed sizes.
-KNOWN="fix.dll gohello-arm64"
+# Mach-O differences ustrip reports as residue may only be in the load commands (Go compresses
+# DWARF, and the zeroed __DWARF sections keep the compressed sizes) and in the code signature
+# (whose page hashes cover them). Prints "headers_end sig_start sig_end" for a Mach-O file.
+macho_regions() {
+    hdr=$((32 + $(od -An -tu4 -j20 -N4 "$1")))   # 64-bit header + sizeofcmds
+    llvm-objdump --macho --private-headers "$1" 2>/dev/null | awk -v hdr="$hdr" '
+        /cmd LC_CODE_SIGNATURE/ { sig = 1 }
+        sig && /dataoff/ { off = $2 } sig && /datasize/ { size = $2; sig = 0 }
+        END { if (hdr && size) print hdr, off, off + size }'
+}
 fail=0
 for f in $(ls "$OUT/alice"); do
     a=$OUT/alice/$f; c=$OUT/carol/$f
@@ -55,8 +61,10 @@ for f in $(ls "$OUT/alice"); do
     names=$(grep -c -a -e alice -e carol "$a" "$c" | awk -F: '{s+=$2} END {print s}')
     if [ "$after" -eq 0 ] && [ "$(stat -c %s "$a")" = "$(stat -c %s "$c")" ] && [ "$names" -eq 0 ]; then
         printf '%-14s identical after max (%d differing bytes before)\n' "$f" "$before"
-    elif [ "$names" -eq 0 ] && echo " $KNOWN " | grep -q " $f "; then
-        printf '%-14s %d bytes differ: known residue (see above), no user name\n' "$f" "$after"
+    elif [ "$names" -eq 0 ] && r=$(macho_regions "$a") && [ -n "$r" ] && \
+         cmp -l "$a" "$c" | awk -v r="$r" 'BEGIN { split(r, x, " ") }
+             { o = $1 - 1; if (!(o < x[1] || (o >= x[2] && o < x[3]))) bad++ } END { exit bad > 0 }'; then
+        printf '%-14s %d bytes differ, all in load commands or signature (reported residue)\n' "$f" "$after"
     else
         fail=1
         printf '%-14s DIFFERS: %d bytes, user-name lines %d\n' "$f" "$after" "$names"

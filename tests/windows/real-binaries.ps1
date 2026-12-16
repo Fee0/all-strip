@@ -17,7 +17,9 @@ $cases = @(
     @{ Name = 'findstr.exe';  Bin = "$env:SystemRoot\System32\findstr.exe";  Args = @('/n', 'root', $sample) },
     @{ Name = 'certutil.exe'; Bin = "$env:SystemRoot\System32\certutil.exe"; Args = @('-hashfile', $sample, 'SHA256') },
     @{ Name = 'sort.exe';     Bin = "$env:SystemRoot\System32\sort.exe";     Args = @($sample) },
-    @{ Name = 'git.exe';      Bin = (Get-Command git -ErrorAction SilentlyContinue).Source; Args = @('--version') },
+    # Git's own git.exe (cmd\git.exe is a launcher that only works in place) with its DLLs,
+    # which are stripped as well.
+    @{ Name = 'git.exe';      Bin = "$env:ProgramFiles\Git\mingw64\bin\git.exe"; Args = @('hash-object', $sample); Libs = "$env:ProgramFiles\Git\mingw64\bin" },
     @{ Name = 'cargo.exe';    Bin = (Join-Path (rustc --print sysroot) 'bin\cargo.exe'); Args = @('--version') }
 )
 
@@ -30,12 +32,20 @@ foreach ($c in $cases) {
     if (-not $c.Bin -or -not (Test-Path $c.Bin)) { "skip $($c.Name)"; continue }
     $orig = Join-Path $W "orig"; New-Item -ItemType Directory -Force $orig | Out-Null
     Copy-Item $c.Bin (Join-Path $orig $c.Name)
+    if ($c.Libs) { Copy-Item (Join-Path $c.Libs '*.dll') $orig }
     $want = (Invoke-Case (Join-Path $orig $c.Name) $c.Args).Replace($orig, 'X')
+    # A case that fails unstripped would compare two identical errors.
+    if (-not $want.EndsWith(' exit 0')) { $fail = 1; "$($c.Name): the unstripped copy fails: $want"; continue }
     foreach ($preset in 'default', 'max') {
         $d = Join-Path $W $preset; New-Item -ItemType Directory -Force $d | Out-Null
         $exe = Join-Path $d $c.Name
         Copy-Item $c.Bin $exe -Force
-        & $U -q --preset $preset $exe
+        $targets = @($exe)
+        if ($c.Libs) {
+            Copy-Item (Join-Path $c.Libs '*.dll') $d -Force
+            $targets += Get-ChildItem (Join-Path $d '*.dll') | ForEach-Object FullName
+        }
+        & $U -q --preset $preset @targets
         if ($LASTEXITCODE -ne 0) { $fail = 1; "$($c.Name) $preset`: ustrip failed"; continue }
         $have = (Invoke-Case $exe $c.Args).Replace($d, 'X')
         if ($have -eq $want) {

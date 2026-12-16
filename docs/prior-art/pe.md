@@ -99,3 +99,22 @@ Sources read before implementing (December 2026):
 
 - rcedit can only set version resources; no surveyed tool deletes them.
 - ustrip removes the `RT_VERSION` (16) entry from the root resource directory in place (later entries shift up, the count is decremented) and zeroes the orphaned data blobs.
+- Real-binary runs showed that MUI-enabled images, most of System32, fail with `ERROR_RESOURCE_TYPE_NOT_FOUND` once the version resource is gone, unless their `.mui` file sits next to them. The pass therefore declines on images with an `MUI` resource unless it is enabled explicitly.
+
+## Image base (`pe.image-base`)
+
+GNU ld's `--enable-auto-image-base`, the MinGW default for DLLs, derives the preferred base from a hash of the output file name as given on the command line. The privacy diff confirmed it: the same DLL built by two users at `/tmp/privacy/<user>/fix.dll` got different bases, and the difference spread to every absolute pointer.
+
+The way to change a base is the one Cygwin's `rebase`, `editbin /REBASE` and the Windows loader use:
+
+- add the delta to every `IMAGE_REL_BASED_HIGHLOW`/`DIR64` target listed in `.reloc`;
+- then set `ImageBase`.
+
+These sources were not re-read for this note. The fixture test checks each relocation target against the delta, and run-equivalence loads the rebased `fix.dll` from `hello.exe`.
+
+ustrip moves DLLs to MSVC's default base: `0x180000000` for PE32+, `0x10000000` for PE32. Unless the pass is enabled explicitly, it declines when the base can matter:
+
+- non-ASLR DLLs;
+- DLLs that import `cygwin1.dll` or `msys-2.0.dll`, because fork() relies on their distinct bases, which is why Cygwin ships `rebaseall`.
+
+Images with stripped relocations or other relocation kinds are always left alone.

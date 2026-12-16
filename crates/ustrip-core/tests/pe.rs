@@ -56,6 +56,41 @@ fn dll_exports_and_imports_survive() {
     assert_eq!(a.entry(), b.entry());
 }
 
+/// GNU ld's hash-derived DLL base is replaced by the standard one, with every relocation target
+/// moved by the same amount.
+#[test]
+fn mingw_dll_is_rebased() {
+    let input = fixture("pe/fix.dll");
+    let (out, report) = strip_with(&input, &preset(Preset::Default));
+    assert!(report.changes.iter().any(|c| c.pass == "pe.image-base"));
+    let a = PeFile64::parse(&*input).unwrap();
+    let b = PeFile64::parse(&*out).unwrap();
+    assert_eq!(b.relative_address_base(), 0x1_8000_0000);
+    let delta = 0x1_8000_0000u64.wrapping_sub(a.relative_address_base());
+    let (mut blocks, mut n) = (
+        a.data_directories()
+            .relocation_blocks(&*input, &a.section_table())
+            .unwrap()
+            .unwrap(),
+        0,
+    );
+    while let Some(block) = blocks.next().unwrap() {
+        for r in block {
+            if r.typ != object::pe::IMAGE_REL_BASED_DIR64 {
+                continue;
+            }
+            let at = |f: &PeFile64, d: &[u8]| {
+                let s = f.section_table().pe_data_at(d, r.virtual_address).unwrap();
+                u64::from_le_bytes(s[..8].try_into().unwrap())
+            };
+            assert_eq!(at(&b, &out), at(&a, &input).wrapping_add(delta));
+            n += 1;
+        }
+    }
+    assert!(n > 0);
+    assert_eq!(a.entry(), b.entry().wrapping_sub(delta));
+}
+
 #[test]
 fn mingw_debug_sections_and_symbols_are_removed() {
     let input = fixture("pe/hello.exe");

@@ -3,7 +3,7 @@
 #   host: the platform that can run the fixture (linux-x86_64, windows-x86_64, macos-x86_64,
 #         macos-aarch64), or `lib` for libraries that are only loaded by other fixtures, or
 #         `none` for fixtures that are only checked structurally.
-#   dependencies are copied next to the (stripped) fixture before it runs.
+#   dependencies are stripped with the same settings and copied next to the fixture before it runs.
 elf/hello                  linux-x86_64   elf/libfix.so
 elf/libfix.so              lib
 elf/exc                    linux-x86_64

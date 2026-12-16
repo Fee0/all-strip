@@ -129,17 +129,24 @@ fn write_executable(p: &Path, data: &[u8]) {
     }
 }
 
-/// Writes `binary` under the fixture's name into `dir`, with its dependencies next to it.
-fn stage(f: &Fixture, dir: &Path, binary: &[u8]) -> PathBuf {
+/// Writes `binary` under the fixture's name into `dir`, with its dependencies next to it,
+/// stripped with `cfg` when given (so stripped libraries get loaded too). Returns the path and
+/// whether stripping changed any dependency.
+fn stage(f: &Fixture, dir: &Path, binary: &[u8], cfg: Option<&Config>) -> (PathBuf, bool) {
     let dest = dir.join(f.path.rsplit('/').next().unwrap());
     write_executable(&dest, binary);
+    let mut changed = false;
     for (src, as_name) in &f.deps {
-        write_executable(
-            &dir.join(as_name),
-            &fs::read(root().join("bin").join(src)).unwrap(),
-        );
+        let mut lib = fs::read(root().join("bin").join(src)).unwrap();
+        if let Some(cfg) = cfg {
+            let (out, report) = ustrip_core::strip(&lib, cfg)
+                .unwrap_or_else(|e| panic!("{src} (dependency of {}) failed: {e}", f.path));
+            changed |= report.changed();
+            lib = out;
+        }
+        write_executable(&dir.join(as_name), &lib);
     }
-    dest
+    (dest, changed)
 }
 
 fn run(exe: &Path) -> (String, String, Option<i32>) {
@@ -188,14 +195,19 @@ fn runnable_fixtures_behave_identically() {
     for f in runnable {
         let input = f.bytes();
         let base_dir = scratch("orig");
-        let base = run(&stage(f, &base_dir, &input));
+        let base = run(&stage(f, &base_dir, &input, None).0);
         for (name, cfg, compare_stderr) in variants(f.target()) {
             let (out, report) = ustrip_core::strip(&input, &cfg).unwrap();
-            if !report.changed() || expected_to_break(&name, f) {
+            if expected_to_break(&name, f) {
                 continue;
             }
             let dir = scratch("run");
-            let got = run(&stage(f, &dir, &out));
+            let (exe, deps_changed) = stage(f, &dir, &out, Some(&cfg));
+            if !report.changed() && !deps_changed {
+                let _ = fs::remove_dir_all(&dir);
+                continue;
+            }
+            let got = run(&exe);
             assert_eq!(got.0, base.0, "{} [{name}]: stdout differs", f.path);
             assert_eq!(got.2, base.2, "{} [{name}]: exit code differs", f.path);
             if compare_stderr {
@@ -216,7 +228,7 @@ fn cli_end_to_end() {
         .find(|f| f.path == "elf/hello")
         .expect("elf/hello fixture");
     let dir = scratch("cli");
-    let src = stage(&f, &dir, &f.bytes());
+    let src = stage(&f, &dir, &f.bytes(), None).0;
     let dest = dir.join("out");
     let bin = env!("CARGO_BIN_EXE_ustrip");
 

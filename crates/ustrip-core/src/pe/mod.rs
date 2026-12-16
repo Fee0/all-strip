@@ -57,7 +57,8 @@ pub(crate) fn run(p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
     }
     crate::langs::detect(&p.data, ctx);
 
-    // In place.
+    // In place. Rebasing first: it rewrites pointers that later passes leave alone.
+    image_base(&pe, p, ctx)?;
     if ctx.on("pe.rich-header") {
         if let Some(r) = rich.clone() {
             let n = p.zero(r)?;
@@ -125,12 +126,6 @@ pub(crate) fn run(p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
         ctx.warn("the Authenticode signature is now invalid (enable pe.authenticode to remove it)");
     }
 
-    if pe.is_dll() && ctx.report.toolchains.iter().any(|t| t == "mingw") {
-        ctx.residue(
-            "image base (GNU ld --enable-auto-image-base derives it from a hash of the output file name)",
-            "changing it means rebasing the DLL; not done",
-        );
-    }
     ctx.residue("import and export names", "required by the loader");
     ctx.residue(
         "manifest, .pdata/.xdata, relocations, TLS and load config",
@@ -138,6 +133,121 @@ pub(crate) fn run(p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
     );
     ctx.residue("string literals and code", "part of the program");
     Ok(preserved)
+}
+
+const DIR_BASERELOC: usize = 5;
+const DLL_DYNAMIC_BASE: u16 = 0x40;
+const FILE_RELOCS_STRIPPED: u16 = 0x1;
+const REL_ABSOLUTE: u16 = 0;
+const REL_HIGHLOW: u16 = 3;
+const REL_DIR64: u16 = 10;
+
+/// GNU ld (`--enable-auto-image-base`, the MinGW default for DLLs) picks a DLL's base from a hash
+/// of the output path, which names the build directory. Rebases such DLLs to the standard base
+/// (MSVC's default), applying the base relocations as the loader would. Only for ASLR DLLs, where
+/// Windows relocates the image at every load anyway.
+fn image_base(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
+    if !pe.is_dll() || pe.dir(&p.data, DIR_CLR).is_some() {
+        return Ok(());
+    }
+    let at = pe.opt + if pe.plus { 24 } else { 28 };
+    let width = if pe.plus { 8 } else { 4 };
+    let old = if pe.plus {
+        u64::from_le_bytes(p.get(at, 8)?.try_into().unwrap())
+    } else {
+        u64::from(p.u32(at)?)
+    };
+    let new: u64 = if pe.plus { 0x1_8000_0000 } else { 0x1000_0000 };
+    if old == new {
+        return Ok(());
+    }
+    let residue = |ctx: &mut Ctx, why: &str| {
+        ctx.residue(
+            "DLL image base (GNU ld derives it from a hash of the output path)",
+            why.to_string(),
+        )
+    };
+    if !ctx.on("pe.image-base") {
+        residue(ctx, "kept (enable pe.image-base)");
+        return Ok(());
+    }
+    let explicit = ctx.explicit("pe.image-base");
+    let dll_chars = p.u16(pe.opt + 70)?;
+    let decline = if pe.characteristics & FILE_RELOCS_STRIPPED != 0 {
+        Some("relocations are stripped")
+    } else if dll_chars & DLL_DYNAMIC_BASE == 0 && !explicit {
+        Some("not an ASLR DLL, so its base may matter; enable explicitly to rebase anyway")
+    } else if !explicit && imports_posix_runtime(&p.data) {
+        // Cygwin and MSYS fork() needs every DLL at the same address in parent and child;
+        // their DLLs are given distinct bases on purpose.
+        Some("Cygwin/MSYS DLL (fork needs distinct bases); enable explicitly to rebase anyway")
+    } else {
+        None
+    };
+    if let Some(why) = decline {
+        ctx.skip("pe.image-base", why);
+        residue(ctx, why);
+        return Ok(());
+    }
+    let Some(targets) = reloc_targets(pe, p) else {
+        ctx.skip("pe.image-base", "unsupported or malformed base relocations");
+        residue(ctx, "unsupported base relocations");
+        return Ok(());
+    };
+    let delta = new.wrapping_sub(old);
+    let mut n = 0;
+    for (off, kind) in targets {
+        if kind == REL_DIR64 {
+            let v = u64::from_le_bytes(p.get(off, 8)?.try_into().unwrap());
+            n += p.overwrite(off, &v.wrapping_add(delta).to_le_bytes())?;
+        } else {
+            let v = p.u32(off)?.wrapping_add(delta as u32);
+            n += p.overwrite(off, &v.to_le_bytes())?;
+        }
+    }
+    n += p.overwrite(at, &new.to_le_bytes()[..width])?;
+    ctx.change(
+        "pe.image-base",
+        format!("rebased from {old:#x} to {new:#x}"),
+        n,
+    );
+    Ok(())
+}
+
+/// File offsets and kinds of every base relocation target, or None if any entry is of a kind
+/// other than HIGHLOW/DIR64 or points outside the file data.
+fn reloc_targets(pe: &Pe, p: &Patcher) -> Option<Vec<(usize, u16)>> {
+    let (_, rva, size) = pe.dir(&p.data, DIR_BASERELOC)?;
+    let base = pe.rva_to_off(rva, size)?;
+    let mut out = Vec::new();
+    let mut at = base;
+    while at + 8 <= base + size as usize {
+        let page = p.u32(at).ok()?;
+        let len = p.u32(at + 4).ok()? as usize;
+        if len < 8 || at + len > base + size as usize {
+            return None;
+        }
+        for e in (at + 8..at + len).step_by(2) {
+            let v = p.u16(e).ok()?;
+            let (kind, rel) = (v >> 12, u32::from(v & 0xfff));
+            let width = match kind {
+                REL_ABSOLUTE => continue,
+                REL_HIGHLOW => 4,
+                REL_DIR64 if pe.plus => 8,
+                _ => return None,
+            };
+            out.push((pe.rva_to_off(page.checked_add(rel)?, width)?, kind));
+        }
+        at += len;
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn imports_posix_runtime(data: &[u8]) -> bool {
+    [&b"cygwin1.dll"[..], b"msys-2.0.dll"].iter().any(|name| {
+        data.windows(name.len())
+            .any(|w| w.eq_ignore_ascii_case(name))
+    })
 }
 
 /// The Rich header block, from `DanS` through `Rich` and its key.
@@ -355,8 +465,10 @@ fn version_info(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
     else {
         return Ok(());
     };
-    // Windows finds the localized strings of MUI-enabled images (most system binaries) through
-    // the version resource; without it they fail with ERROR_RESOURCE_TYPE_NOT_FOUND.
+    // MUI-enabled images (most system binaries) keep their strings in a separate .mui file.
+    // Observed: without the version resource, such an image fails with
+    // ERROR_RESOURCE_TYPE_NOT_FOUND unless its .mui file sits next to it; the loader's fallback
+    // to the system copy appears to need the version resource.
     let has_mui = (0..named).any(|e| {
         let name = p.u32(base + 16 + e * 8).unwrap_or(0);
         let at = base + (name & 0x7fff_ffff) as usize;

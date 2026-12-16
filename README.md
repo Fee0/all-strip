@@ -87,6 +87,7 @@ Passes also decline on their own when they would break the binary at hand. For e
 | `pe.linker-version` | safe | on | Set the linker version to 14.0 (0.0 breaks Authenticode on Windows 7). | Linker family and version |
 | `pe.coff-symbols` | tooling | on | Remove the COFF symbol and string tables and MinGW .debug_* sections. | Function and file names from MinGW/GCC builds, DWARF debug info |
 | `pe.checksum` | safe | on | Recompute the optional-header checksum (only when it was non-zero, unless enabled explicitly). | A stale checksum shows the file was edited after linking |
+| `pe.image-base` | tooling | on | Rebase ASLR DLLs to the standard base by applying their base relocations. | DLL image base chosen by GNU ld from a hash of the output path (which names the build directory) |
 | `pe.authenticode` | risky | off | Remove the Authenticode certificate table (the file becomes unsigned). | Signer identity, certificate chain and signing time |
 | `pe.version-info` | diagnostic | off | Remove the VS_VERSIONINFO resource. | Company, product, original file name and version strings |
 | `pe.overlay` | risky | off | Truncate the overlay (breaks self-extracting installers). | Data appended after the image (installer payloads, debug data) |
@@ -185,8 +186,8 @@ sh tests/docker/test-linux.sh  # the same on Linux (prefix MSYS_NO_PATHCONV=1 in
 **Real binaries and privacy.** Three more scripts check ustrip outside the fixtures:
 
 - **`tests/docker/real-binaries.sh` (Linux):** strips system tools (bash, coreutils, python3, perl, git, curl, openssl, gpg) with the default and max presets and compares their output with unstripped copies. It also strips the Rust toolchain, `rustc` plus the 160 MB `librustc_driver.so`, then compiles and runs a program with it. 28 variants pass.
-- **`tests/windows/real-binaries.ps1` (Windows):** does the same with System32 tools, Git, cargo, and `rustc.exe` plus `rustc_driver.dll`. 14 variants pass. This found that removing the version resource breaks MUI-localised system tools, so that pass now declines on them.
-- **`tests/docker/privacy-diff.sh`:** builds the same sources as two users (`alice` and `carol`) at different times, as ELF, PE and Mach-O from C, Rust and Go. After `--preset max`, 9 of 11 outputs are byte-identical. The other two differ only in residue that the report names: a MinGW DLL's hash-derived image base, and Go's compressed DWARF section sizes on Mach-O.
+- **`tests/windows/real-binaries.ps1` (Windows):** does the same with System32 tools, Git, cargo, and `rustc.exe` plus `rustc_driver.dll`. 14 variants pass. This found that removing the version resource breaks MUI-localised system tools when their `.mui` file is not next to them, so that pass now declines on them.
+- **`tests/docker/privacy-diff.sh`:** builds the same sources as two users (`alice` and `carol`) at different times, as ELF, PE and Mach-O from C, Rust and Go. After `--preset max`, 10 of 11 outputs are byte-identical. In the Go arm64 Mach-O, the differing bytes are confined to the load commands and the code signature. The script checks this: Go compresses DWARF, and the zeroed `__DWARF` sections keep their compressed sizes, which the report lists as residue. The diff also found that GNU ld derives a DLL's base from its output path; `pe.image-base` now rebases such DLLs.
 
 **Prior art.** Each format's passes were designed after reading how existing tools do the same job. The reviews are in `docs/prior-art/`:
 

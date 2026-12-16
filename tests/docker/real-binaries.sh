@@ -38,6 +38,8 @@ while IFS='|' read -r name bin args; do
     [ -x "$bin" ] || { echo "skip $name (not installed)"; continue; }
     mkdir -p "$W/orig"
     run_case "$W/orig" "$name" "$bin" "$args"
+    # A case that fails unstripped would compare two identical errors.
+    if grep -q '^exit [0-9]' "$W/orig/$name.out"; then fail=1; echo "$name: the unstripped copy fails"; continue; fi
     for preset in default max; do
         d="$W/$preset"; mkdir -p "$d"
         cp "$bin" "$d/$name"

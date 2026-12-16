@@ -250,6 +250,13 @@ pub static PASSES: &[PassInfo] = &[
         "recompute the optional-header checksum (only when it was non-zero, unless enabled explicitly)"
     ),
     pass!(
+        "pe.image-base",
+        Pe,
+        Tooling,
+        "DLL image base chosen by GNU ld from a hash of the output path (which names the build directory)",
+        "rebase ASLR DLLs to the standard base by applying their base relocations"
+    ),
+    pass!(
         "pe.authenticode",
         Pe,
         Risky,
