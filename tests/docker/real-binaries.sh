@@ -93,6 +93,28 @@ for preset in default max; do
     else fail=1; echo "rust dylib $preset: the program fails against the stripped library"; fi
 done
 
+# A proc-macro, which rustc loads: it keeps .rustc and its section headers, and a crate using it
+# still compiles and runs.
+mkdir -p "$W/pm/src"
+printf '[package]\nname = "pm"\nversion = "0.1.0"\nedition = "2021"\n[lib]\nproc-macro = true\n' > "$W/pm/Cargo.toml"
+cat > "$W/pm/src/lib.rs" <<'EOF'
+use proc_macro::TokenStream;
+#[proc_macro]
+pub fn answer(_: TokenStream) -> TokenStream { "42".parse().unwrap() }
+#[proc_macro_derive(Hi)]
+pub fn hi(_: TokenStream) -> TokenStream { "impl Hi for S { fn hi() -> u32 { 7 } }".parse().unwrap() }
+EOF
+echo 'trait Hi { fn hi() -> u32; } #[derive(pm::Hi)] struct S; fn main() { println!("{} {}", pm::answer!(), S::hi()) }' > "$W/usepm.rs"
+CARGO_TARGET_DIR="$W/pm/target" cargo build -q --release --manifest-path "$W/pm/Cargo.toml"
+for preset in default max; do
+    l="$W/pm-$preset"; mkdir -p "$l"
+    cp "$W/pm/target/release/libpm.so" "$l/"
+    $U -q --preset "$preset" "$l/libpm.so"
+    if rustc --edition 2021 --extern pm="$l/libpm.so" -o "$l/usepm" "$W/usepm.rs" && [ "$("$l/usepm")" = "42 7" ]; then
+        checked=$((checked + 1)); echo "procmac  $preset ok"
+    else fail=1; echo "proc-macro $preset: a crate using the stripped proc-macro fails"; fi
+done
+
 # A whole library closure, stripped in place with the default preset: every ELF file a Python
 # and Qt program maps (libc and ld.so included), every Python extension module and every Qt
 # plugin. Last, since it changes the system's own libraries.

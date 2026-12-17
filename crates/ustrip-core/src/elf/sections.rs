@@ -147,7 +147,11 @@ impl SectionPlan {
             if !cfg.on(pass) {
                 continue;
             }
-            if pass == PassId::ElfRustMetadata && reader == Some(Reader::ProcMacro) {
+            // Without its section headers rustc cannot read it anyway.
+            if pass == PassId::ElfRustMetadata
+                && reader == Some(Reader::ProcMacro)
+                && !(cfg.on(PassId::ElfSectionHeaders) && cfg.explicit(PassId::ElfSectionHeaders))
+            {
                 skips.push((pass, format!("{} reads it", Reader::ProcMacro)));
                 continue;
             }
@@ -443,14 +447,21 @@ impl Rebuild {
         // absolute, not undefined: the loader must still find it defined.
         let ent = if elf.wide { 24 } else { 16 };
         let shndx_at = if elf.wide { 6 } else { 14 };
-        if !drop_headers && !identity {
+        if drop_headers || !identity {
             for s in elf.shdrs.iter().filter(|s| s.sh_type == SHT_DYNSYM) {
                 for k in 0..(s.size as usize / ent) {
                     let at = (s.offset as usize).saturating_add(k * ent + shndx_at);
                     let old = u32::from(p.u16(at)?);
-                    let new = match remap(old) {
-                        0 if old != 0 => SHN_ABS,
-                        new => new,
+                    let gone = old != 0
+                        && (old as usize) < n
+                        && old < SHN_LORESERVE
+                        && remove[old as usize];
+                    let new = if gone {
+                        SHN_ABS
+                    } else if drop_headers {
+                        old
+                    } else {
+                        remap(old)
                     };
                     if new != old {
                         p.set_u16(at, new as u16)?;

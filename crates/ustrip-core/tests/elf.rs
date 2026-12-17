@@ -264,16 +264,21 @@ fn proc_macro_keeps_crate_metadata_and_headers() {
             .iter()
             .any(|s| s.pass == "elf.section-headers" && s.reason.contains("proc-macro"))
     );
+    // Named explicitly, the headers go, and with them .rustc, which rustc can no longer find.
+    let (out, report) = strip_with(&input, &only(&["elf.section-headers"]));
+    assert_eq!(shoff_shnum(&out).1, 0);
+    assert!(!report.skipped.iter().any(|s| s.pass == "elf.rust-metadata"));
+    assert!(!report.residue.iter().any(|r| r.what.contains(".rustc")));
 }
 
-/// Qt reads a plugin's metadata through its section headers before loading it; a library that
-/// exports `qt_plugin_query_metadata*` keeps them (but not a .rustc, which Qt does not read).
+/// Qt 5 reads a plugin's metadata through its section headers before loading it; a library that
+/// exports `qt_plugin_query_metadata` keeps them (but not a .rustc, which Qt does not read).
 #[test]
 fn qt_plugin_keeps_section_headers() {
     let input = rename_symbol(
         &fixture("elf/librdylib.so"),
         b"rust_metadata_rdylib_972b",
-        b"qt_plugin_query_metadata_",
+        b"qt_plugin_query_metadata\0",
     );
     let (out, report) = strip_with(&input, &preset(Preset::Max));
     assert_ne!(shoff_shnum(&out).1, 0);

@@ -29,8 +29,9 @@ use crate::toolchain::Toolchain;
 pub(super) enum Reader {
     /// rustc loads a proc-macro library and reads its `.rustc`.
     ProcMacro,
-    /// Qt's plugin loader reads a plugin's metadata from `.qtmetadata` (Qt 5) or the
-    /// `qt-project!` note (Qt 6) before loading it.
+    /// Qt 5's plugin loader reads a plugin's metadata from `.qtmetadata` before loading it. (Qt 6
+    /// finds its `qt-project!` note through the program headers; its plugins load without
+    /// section headers.)
     QtPlugin,
 }
 
@@ -38,7 +39,7 @@ impl std::fmt::Display for Reader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Reader::ProcMacro => "rustc, which loads this proc-macro library,",
-            Reader::QtPlugin => "Qt's plugin loader",
+            Reader::QtPlugin => "Qt 5's plugin loader",
         })
     }
 }
@@ -51,14 +52,9 @@ fn run_time_reader(elf: &Elf, p: &Patcher) -> Option<Reader> {
     if has(b"__rustc_proc_macro_decls_") {
         return Some(Reader::ProcMacro);
     }
-    let qt = elf
-        .shdrs
-        .iter()
-        .any(|s| s.name == b".qtmetadata" || s.name == b".note.qt.metadata")
-        || notes::loaded_notes(elf, p)
-            .iter()
-            .any(|n| n.name == b"qt-project!")
-        || has(b"qt_plugin_query_metadata");
+    // Qt 6 exports `qt_plugin_query_metadata_v2` instead.
+    let qt =
+        elf.shdrs.iter().any(|s| s.name == b".qtmetadata") || has(b"qt_plugin_query_metadata\0");
     qt.then_some(Reader::QtPlugin)
 }
 
@@ -106,9 +102,12 @@ impl Container for Image {
             ctx.toolchain(Toolchain::Rust);
             const WHAT: &str =
                 "Rust crate metadata (.rustc: item names, source file names, crate hashes)";
-            if self.reader == Some(Reader::ProcMacro) {
+            // Section headers named explicitly take every unloaded section with them.
+            let headers_named =
+                ctx.on(PassId::ElfSectionHeaders) && ctx.explicit(PassId::ElfSectionHeaders);
+            if !headers_named && self.reader == Some(Reader::ProcMacro) {
                 ctx.residue(WHAT, "rustc loads this proc-macro library and reads it");
-            } else if !ctx.on(PassId::ElfRustMetadata) {
+            } else if !headers_named && !ctx.on(PassId::ElfRustMetadata) {
                 ctx.kept(PassId::ElfRustMetadata, WHAT, None);
             }
         }

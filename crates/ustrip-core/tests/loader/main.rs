@@ -594,6 +594,29 @@ fn the_check_catches_loader_edits() {
             }),
             "bytes",
         ),
+        // A loaded dynamic symbol made absolute (only symbols of unloaded sections may be).
+        (
+            "elf/libinterp.so",
+            default.clone(),
+            Box::new(|d| {
+                use object::{Object, ObjectSection, ObjectSymbol};
+                let input = common::fixture("elf/libinterp.so");
+                let f = object::File::parse(&*input).unwrap();
+                let dynsym = f
+                    .section_by_name(".dynsym")
+                    .unwrap()
+                    .file_range()
+                    .unwrap()
+                    .0;
+                let sym = f
+                    .dynamic_symbols()
+                    .find(|s| s.name() == Ok("lib_answer"))
+                    .unwrap();
+                let at = (dynsym + 24 * sym.index().0 as u64 + 6) as usize;
+                d[at..at + 2].copy_from_slice(&0xfff1u16.to_le_bytes());
+            }),
+            "dynsym",
+        ),
         // A needed library's name, inside .dynstr, which elf.dynstr-slack may edit.
         (
             "elf/hello",

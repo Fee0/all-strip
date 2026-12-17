@@ -284,7 +284,7 @@ passes! {
         Elf,
         Tooling,
         "section inventory and section names",
-        "remove the section header table and .shstrtab (kept unless enabled explicitly where something reads them at run time: Android, Qt plugins, Rust proc-macros, and libraries for an unidentified C library)"
+        "remove the section header table and .shstrtab (kept unless enabled explicitly where something reads them at run time: Android, Qt 5 plugins, Rust proc-macros, and libraries for an unidentified C library)"
     ),
     ElfDynstrSlack: (
         "elf.dynstr-slack",

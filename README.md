@@ -69,7 +69,7 @@ Passes also decline on their own when they would break the binary at hand. For e
 | `elf.rust-metadata` | tooling | on | Remove the crate metadata of Rust dylibs, which only rustc reads to compile against them (proc-macro libraries keep it: rustc loads them). | Item names, source file names and crate hashes of a Rust dylib (.rustc) |
 | `elf.build-id` | tooling | on | Overwrite the NT_GNU_BUILD_ID note in place. Modes: `hash`, `zero`, `random` (default `hash`). | A per-build ID that links the binary to its debug info and build |
 | `elf.package-note` | tooling | on | Blank the FDO package metadata note in place. | Distribution, package name and exact version (.note.package) |
-| `elf.section-headers` | tooling | on | Remove the section header table and .shstrtab (kept unless enabled explicitly where something reads them at run time: Android, Qt plugins, Rust proc-macros, and libraries for an unidentified C library). | Section inventory and section names |
+| `elf.section-headers` | tooling | on | Remove the section header table and .shstrtab (kept unless enabled explicitly where something reads them at run time: Android, Qt 5 plugins, Rust proc-macros, and libraries for an unidentified C library). | Section inventory and section names |
 | `elf.dynstr-slack` | safe | on | Zero .dynstr bytes that no dynamic entry, symbol or version record references. | Stale strings in .dynstr, such as old RPATHs left by patchelf |
 | `elf.trailing-data` | risky | off | Truncate bytes that no segment or section covers (breaks self-extracting payloads). | Data appended after the last segment and section |
 | `elf.rpath` | risky | off | Drop absolute RPATH/RUNPATH components, or the whole entry, and zero the string. Modes: `drop-absolute`, `remove` (default `drop-absolute`). | Build directories and user names in RPATH/RUNPATH |
@@ -188,8 +188,8 @@ A shared library for `unknown` keeps its section headers, since it may be for An
 
 **What depends on the program that loads a library:** a few hosts read a library's sections through its section headers at run time, and `elf.section-headers` declines on their libraries:
 
-- **Qt plugins:** Qt's plugin loader reads a plugin's metadata from `.qtmetadata` (Qt 5) or the `qt-project!` note (Qt 6) before loading it. A Qt 5 platform plugin without section headers is not found. Plugins are recognised by those sections, that note or an exported `qt_plugin_query_metadata*` symbol.
-- **Rust proc-macros:** rustc loads them and reads their `.rustc`, so they keep both. They are recognised by their exported `__rustc_proc_macro_decls_*` symbol.
+- **Qt 5 plugins:** Qt 5's plugin loader reads a plugin's metadata from its `.qtmetadata` section before loading it; a platform plugin without section headers is not found. Plugins are recognised by that section or the exported `qt_plugin_query_metadata` symbol. Qt 6 finds its metadata note through the program headers, and its plugins load without section headers.
+- **Rust proc-macros:** rustc loads them and reads their `.rustc`, so they keep both. Without them, a crate using the proc-macro no longer compiles ("found invalid metadata files"). They are recognised by their exported `__rustc_proc_macro_decls_*` symbol.
 
 **What depends on the environment:**
 
@@ -235,7 +235,7 @@ sh tests/docker/test-linux.sh  # the same on Linux (prefix MSYS_NO_PATHCONV=1 in
 
 **Real binaries and privacy.** Three more scripts check ustrip outside the fixtures:
 
-- **`tests/docker/real-binaries.sh` (Linux):** strips system tools (bash, coreutils, python3, perl, git, curl, openssl, gpg) with the default and max presets and compares their output with unstripped copies. It also strips the Rust toolchain, `rustc` plus the 160 MB `librustc_driver.so`, then compiles and runs a program with it. It also runs a program against a stripped Rust dylib, and strips with the default preset the whole library closure of a Python and Qt program in place (129 files: `libc.so.6`, `ld-linux`, Python's extension modules and every Qt plugin), then runs the program again. 31 variants pass.
+- **`tests/docker/real-binaries.sh` (Linux):** strips system tools (bash, coreutils, python3, perl, git, curl, openssl, gpg) with the default and max presets and compares their output with unstripped copies. It also strips the Rust toolchain, `rustc` plus the 160 MB `librustc_driver.so`, then compiles and runs a program with it. It also runs a program against a stripped Rust dylib, compiles a crate with a stripped proc-macro, and strips with the default preset the whole library closure of a Python and Qt program in place (129 files: `libc.so.6`, `ld-linux`, Python's extension modules and every Qt plugin), then runs the program again. 33 variants pass.
 - **`tests/windows/real-binaries.ps1` (Windows):** does the same with System32 tools, Git, cargo, and `rustc.exe` plus `rustc_driver.dll`. 14 variants pass. This found that removing the version resource breaks MUI-localised system tools when their `.mui` file is not next to them, so that pass now declines on them.
 - **`tests/docker/privacy-diff.sh`:** builds the same sources as two users (`alice` and `carol`) at different times, as ELF, PE and Mach-O from C, Rust and Go. After `--preset max`, 10 of 11 outputs are byte-identical. In the Go arm64 Mach-O, the differing bytes are confined to the load commands and the code signature. The script checks this: Go compresses DWARF, and the zeroed `__DWARF` sections keep their compressed sizes, which the report lists as residue. The diff also found that GNU ld derives a DLL's base from its output path; `pe.image-base` now rebases such DLLs.
 
