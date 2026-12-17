@@ -29,14 +29,10 @@ pub(super) fn image_base(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> 
     if old == new {
         return Ok(());
     }
-    let residue = |ctx: &mut Ctx, why: &str| {
-        ctx.residue(
-            "DLL image base (GNU ld derives it from a hash of the output path)",
-            why.to_string(),
-        )
-    };
+    const WHAT: &str = "DLL image base (GNU ld derives it from a hash of the output path)";
+    let residue = |ctx: &mut Ctx, why: &str| ctx.residue(WHAT, why.to_string());
     if !ctx.on(PassId::PeImageBase) {
-        residue(ctx, "kept (enable pe.image-base)");
+        ctx.kept(PassId::PeImageBase, WHAT, None);
         return Ok(());
     }
     let explicit = ctx.explicit(PassId::PeImageBase);

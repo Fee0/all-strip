@@ -221,5 +221,14 @@ fn overlay_keeps_its_offset() {
         assert_eq!(p.entry(), PeFile64::parse(&*input).unwrap().entry());
         let ptr_at = opt_header(&out).0 - 20 + 8; // PointerToSymbolTable
         assert_eq!(&out[ptr_at..ptr_at + 8], &[0; 8], "{f}: COFF symbols left");
+        // Reported as kept even though the rest of the tail was rebuilt.
+        assert!(
+            report
+                .residue
+                .iter()
+                .any(|r| r.why == "kept (enable pe.overlay)"),
+            "{f}: {:?}",
+            report.residue
+        );
     }
 }

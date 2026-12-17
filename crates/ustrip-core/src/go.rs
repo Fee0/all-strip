@@ -103,7 +103,7 @@ fn buildid(p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
         return Ok(());
     }
     if !ctx.on(PassId::GoBuildid) {
-        ctx.residue("Go build ID", "kept (enable go.buildid)");
+        ctx.kept(PassId::GoBuildid, "Go build ID", None);
         return Ok(());
     }
     let mut n = 0;
@@ -142,9 +142,10 @@ fn buildinfo(p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
         return Ok(());
     }
     if !ctx.on(PassId::GoBuildinfo) {
-        ctx.residue(
+        ctx.kept(
+            PassId::GoBuildinfo,
             "Go build info (module path, dependency versions, VCS revision, build flags)",
-            "kept (enable go.buildinfo; `go version -m` and debug.ReadBuildInfo then show none)",
+            Some("`go version -m` and debug.ReadBuildInfo then show none"),
         );
         return Ok(());
     }

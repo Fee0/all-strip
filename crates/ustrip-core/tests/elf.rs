@@ -237,6 +237,12 @@ fn appended_data_keeps_its_offset() {
             .iter()
             .any(|s| s.pass == "elf.section-headers")
     );
+    assert!(
+        report
+            .residue
+            .iter()
+            .any(|r| r.why == "kept (enable elf.trailing-data)")
+    );
     // The metadata is still gone, zeroed in place.
     assert!(!contains(&out, b"GCC: ("));
     let f = object::File::parse(&*out).unwrap();

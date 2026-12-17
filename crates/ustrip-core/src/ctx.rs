@@ -62,6 +62,17 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// Identifying data that `pass` removes, found while the pass is off. Every pass reports
+    /// such data the same way: as residue, `kept (enable <pass>)`, with an optional note on
+    /// what enabling it costs.
+    pub fn kept(&mut self, pass: PassId, what: impl Into<String>, note: Option<&str>) {
+        let why = match note {
+            Some(n) => format!("kept (enable {pass}; {n})"),
+            None => format!("kept (enable {pass})"),
+        };
+        self.residue(what, why);
+    }
+
     pub fn warn(&mut self, msg: impl Into<String>) {
         let m = format!("{}{}", self.label, msg.into());
         if !self.report.warnings.contains(&m) {

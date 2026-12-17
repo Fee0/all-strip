@@ -59,9 +59,10 @@ fn compiler_ident(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Re
         return Ok(());
     }
     if !ctx.on(PassId::ScrubCompilerIdent) {
-        ctx.residue(
+        ctx.kept(
+            PassId::ScrubCompilerIdent,
             format!("{} GCC version strings in read-only data", hits.len()),
-            "kept (enable scrub.compiler-ident)",
+            None,
         );
         return Ok(());
     }
@@ -103,9 +104,10 @@ fn rustc_commit(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Resu
         return Ok(());
     }
     if !ctx.on(PassId::ScrubRustcCommit) {
-        ctx.residue(
+        ctx.kept(
+            PassId::ScrubRustcCommit,
             "Rust compiler commit hash in /rustc/<hash>/ paths",
-            "kept (enable scrub.rustc-commit)",
+            None,
         );
         return Ok(());
     }
@@ -185,9 +187,10 @@ fn paths(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> 
     let homes = home_prefixes(p, ranges);
     if !ctx.on(PassId::ScrubPaths) {
         if !homes.is_empty() {
-            ctx.residue(
+            ctx.kept(
+                PassId::ScrubPaths,
                 format!("{} home-directory paths in read-only data (panic locations, __FILE__, Go file names)", homes.len()),
-                "kept (enable scrub.paths; may change error messages)",
+                Some("may change error messages"),
             );
         }
         return Ok(());

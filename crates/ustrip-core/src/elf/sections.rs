@@ -72,6 +72,8 @@ pub(super) struct SectionPlan {
     fixed_end: usize,
     /// Passes that cannot do (all of) their work, with the reason, in report order.
     skips: Vec<(PassId, String)>,
+    /// Appended data stays (elf.trailing-data is off).
+    kept_trailing: bool,
     action: Action,
 }
 
@@ -122,12 +124,6 @@ impl SectionPlan {
                 fixed_end = fixed_end.max(r.end as usize);
             }
         }
-        let plan = |skips, action| SectionPlan {
-            fixed_end,
-            skips,
-            action,
-        };
-
         // Which unloaded sections the enabled passes remove.
         let mut remove = vec![false; n];
         let mut stuck: Vec<String> = Vec::new();
@@ -207,6 +203,12 @@ impl SectionPlan {
         // Appended data that stays must keep its offset: self-extracting programs and AppImages
         // find it from the end of the section header table or by absolute offsets.
         let keep_layout = !trailing.is_empty() && !drop_trailing;
+        let plan = |skips, action| SectionPlan {
+            fixed_end,
+            skips,
+            kept_trailing: keep_layout,
+            action,
+        };
 
         if !has_headers {
             // Nothing to rebuild; only the appended data can go.
@@ -322,6 +324,13 @@ impl SectionPlan {
     pub(super) fn apply(self, elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
         for (pass, reason) in self.skips {
             ctx.skip(pass, reason);
+        }
+        if self.kept_trailing {
+            ctx.kept(
+                PassId::ElfTrailingData,
+                "data appended after the image",
+                None,
+            );
         }
         let fixed_end = self.fixed_end;
         match self.action {

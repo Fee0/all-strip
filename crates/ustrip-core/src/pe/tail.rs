@@ -211,6 +211,16 @@ impl TailPlan {
 
     /// Carries out the plan. Returns the length of the prefix that kept its position.
     pub(super) fn apply(self, pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
+        if self.kept_overlay {
+            ctx.kept(PassId::PeOverlay, "overlay data after the image", None);
+        }
+        if let Some((_, false)) = self.cert_dir {
+            ctx.kept(
+                PassId::PeAuthenticode,
+                "Authenticode certificate table (signer and timestamp certificates)",
+                None,
+            );
+        }
         let len = p.len();
         for &i in &self.zero_sections {
             let s = &pe.sections[i];
@@ -229,12 +239,6 @@ impl TailPlan {
             p.overwrite(pe.coff_field(coff_hdr::POINTER_TO_SYMBOL_TABLE), &[0; 8])?;
         }
         let Some(layout) = self.layout else {
-            if self.kept_overlay {
-                ctx.residue(
-                    "overlay data after the image",
-                    "kept (enable pe.overlay to remove)",
-                );
-            }
             return Ok(self.image_end);
         };
 
