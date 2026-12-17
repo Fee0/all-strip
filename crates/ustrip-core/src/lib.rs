@@ -18,13 +18,15 @@ mod ctx;
 mod detect;
 mod elf;
 mod error;
+mod go;
 mod hash;
-mod langs;
 mod macho;
 mod pass;
+mod patcher;
 mod pe;
 mod report;
 mod scrub;
+mod toolchain;
 mod validate;
 
 pub use config::{Config, Preset, ScrubPath};

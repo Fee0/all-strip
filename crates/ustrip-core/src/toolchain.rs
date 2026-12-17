@@ -1,0 +1,44 @@
+//! Toolchains and runtimes recognisable from the file contents, for the report.
+
+use crate::bytes::find_all;
+use crate::ctx::Ctx;
+
+const PYINSTALLER_COOKIE: &[u8] = b"MEI\x0c\x0b\x0a\x0b\x0e";
+
+/// A PyInstaller archive cookie with plausible fields (magic, archive length, TOC offset and
+/// length, Python version), all big-endian.
+fn pyinstaller_cookie(data: &[u8]) -> bool {
+    find_all(data, PYINSTALLER_COOKIE).into_iter().any(|at| {
+        let f = |k: usize| {
+            data.get(at + 8 + 4 * k..at + 12 + 4 * k)
+                .map(|b| u32::from_be_bytes(b.try_into().unwrap()))
+        };
+        let (Some(len), Some(toc), Some(toc_len), Some(pyver)) = (f(0), f(1), f(2), f(3)) else {
+            return false;
+        };
+        // The archive ends with the cookie (24 bytes, plus a 64-byte library name since 2.1).
+        (len as usize) <= at + 88 && toc < len && toc_len <= len && (20..1000).contains(&pyver)
+    })
+}
+
+/// Records toolchains and runtimes recognisable from the file contents.
+pub(crate) fn detect(data: &[u8], ctx: &mut Ctx) {
+    let has = |needle: &[u8]| !find_all(data, needle).is_empty();
+    if has(b"/rustc/") || has(b"rustc version") || has(b"RUST_BACKTRACE") {
+        ctx.toolchain("rust");
+    }
+    if crate::go::present(data) {
+        ctx.toolchain("go");
+        ctx.residue(
+            "Go function names and source file names (pclntab), Go version",
+            "read by the Go runtime for stack traces and garbage collection",
+        );
+    }
+    if pyinstaller_cookie(data) {
+        ctx.toolchain("pyinstaller");
+        ctx.residue(
+            "PyInstaller archive (bundled Python modules and their paths)",
+            "the program itself; extract and clean it separately",
+        );
+    }
+}

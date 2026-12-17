@@ -6,10 +6,11 @@
 
 use std::ops::Range;
 
-use crate::bytes::{Patcher, find_all};
+use crate::bytes::find_all;
 use crate::ctx::Ctx;
 use crate::error::Result;
 use crate::pass::{PassId, ScrubPathsMode};
+use crate::patcher::Patcher;
 
 pub(crate) fn run(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> {
     let ranges: Vec<Range<usize>> = ranges

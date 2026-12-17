@@ -7,10 +7,11 @@
 use std::collections::{HashMap, HashSet};
 
 use super::parse::{LC_DYSYMTAB, LC_SYMTAB, MH_EXECUTE, MachO};
-use crate::bytes::{Endian, Patcher, align_up, cstr};
+use crate::bytes::{Endian, align_up, cstr};
 use crate::ctx::Ctx;
 use crate::error::Result;
 use crate::pass::PassId;
+use crate::patcher::Patcher;
 
 const N_STAB: u8 = 0xe0;
 const REFERENCED_DYNAMICALLY: u16 = 0x10;

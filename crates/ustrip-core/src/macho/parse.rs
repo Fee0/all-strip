@@ -1,10 +1,18 @@
 //! Minimal Mach-O model: the header and an editable list of load commands.
 
 use crate::bytes::{Endian, slice};
-use crate::detect::{MH_CIGAM, MH_CIGAM_64, MH_MAGIC, MH_MAGIC_64};
 use crate::error::{Result, malformed};
 
 const F: &str = "Mach-O";
+
+/// Thin file magic, as read little-endian (the `CIGAM` forms are big-endian files).
+pub(crate) const MH_MAGIC: u32 = 0xfeed_face;
+pub(crate) const MH_MAGIC_64: u32 = 0xfeed_facf;
+pub(crate) const MH_CIGAM: u32 = 0xcefa_edfe;
+pub(crate) const MH_CIGAM_64: u32 = 0xcffa_edfe;
+/// Fat header magic, read big-endian.
+pub(crate) const FAT_MAGIC: u32 = 0xcafe_babe;
+pub(crate) const FAT_MAGIC_64: u32 = 0xcafe_babf;
 
 pub const MH_EXECUTE: u32 = 2;
 pub const MH_DYLIB: u32 = 6;

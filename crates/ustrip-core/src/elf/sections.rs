@@ -7,10 +7,11 @@ use super::parse::{
     Elf, SHF_INFO_LINK, SHN_LORESERVE, SHT_DYNSYM, SHT_GROUP, SHT_NOBITS, SHT_NULL, SHT_REL,
     SHT_RELA, SHT_SYMTAB, SHT_SYMTAB_SHNDX, Shdr,
 };
-use crate::bytes::{Patcher, align_up};
+use crate::bytes::align_up;
 use crate::ctx::Ctx;
 use crate::error::Result;
 use crate::pass::PassId;
+use crate::patcher::Patcher;
 
 /// The pass that owns an unloaded section.
 fn classify(name: &[u8], sh_type: u32) -> PassId {

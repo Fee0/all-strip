@@ -1,6 +1,7 @@
 //! Input format detection.
 
 use crate::error::{Error, Result};
+use crate::macho::parse::{FAT_MAGIC, FAT_MAGIC_64, MH_CIGAM, MH_CIGAM_64, MH_MAGIC, MH_MAGIC_64};
 
 /// The container format of an input file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,13 +23,6 @@ impl Format {
         }
     }
 }
-
-pub(crate) const MH_MAGIC: u32 = 0xfeed_face;
-pub(crate) const MH_MAGIC_64: u32 = 0xfeed_facf;
-pub(crate) const MH_CIGAM: u32 = 0xcefa_edfe;
-pub(crate) const MH_CIGAM_64: u32 = 0xcffa_edfe;
-pub(crate) const FAT_MAGIC: u32 = 0xcafe_babe;
-pub(crate) const FAT_MAGIC_64: u32 = 0xcafe_babf;
 
 /// Detects the container format from the first bytes of a file.
 pub fn detect(data: &[u8]) -> Result<Format> {

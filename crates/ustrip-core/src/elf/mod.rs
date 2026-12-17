@@ -12,9 +12,9 @@ use parse::{
     SHF_WRITE, SHT_PROGBITS,
 };
 
-use crate::bytes::Patcher;
 use crate::ctx::Ctx;
 use crate::error::{Error, Result};
+use crate::patcher::Patcher;
 
 /// Runs all enabled ELF passes. Returns the output and the length of the prefix that kept its
 /// position.
@@ -29,7 +29,7 @@ pub(crate) fn run(input: &[u8], ctx: &mut Ctx) -> Result<(Patcher, usize)> {
             elf.describe()
         )));
     }
-    crate::langs::detect(p.bytes(), ctx);
+    crate::toolchain::detect(p.bytes(), ctx);
     if elf.shdrs.iter().any(|s| s.name == b".rustc") {
         ctx.toolchain("rust");
         ctx.residue(
@@ -43,7 +43,7 @@ pub(crate) fn run(input: &[u8], ctx: &mut Ctx) -> Result<(Patcher, usize)> {
     let build_id = notes::run(&elf, p, ctx)?;
     let ranges = readonly_ranges(&elf, p);
     crate::scrub::run(p, ctx, &ranges)?;
-    crate::langs::run(p, ctx)?;
+    crate::go::run(p, ctx)?;
 
     // Structural: rebuild the unloaded tail.
     let preserved = sections::run(&elf, p, ctx)?;

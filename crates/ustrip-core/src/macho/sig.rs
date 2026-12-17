@@ -1,9 +1,15 @@
-//! Embedded code signature (big-endian SuperBlob) inspection and ad-hoc page-hash refresh.
+//! The embedded code signature (a big-endian SuperBlob): its removal (`macho.code-signature`),
+//! the ad-hoc page-hash refresh (`macho.adhoc-signature`) and the warnings when it goes stale.
 
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha384};
 
-use crate::bytes::{Endian, Patcher};
+use super::parse::{LC_CODE_SIGNATURE, MachO, Segment};
+use crate::bytes::{Endian, align_up};
+use crate::ctx::Ctx;
+use crate::error::{Error, Result};
+use crate::pass::PassId;
+use crate::patcher::Patcher;
 
 const CSMAGIC_EMBEDDED_SIGNATURE: u32 = 0xfade_0cc0;
 const CSMAGIC_CODEDIRECTORY: u32 = 0xfade_0c02;
@@ -78,7 +84,7 @@ fn digest(ty: u8, data: &[u8]) -> Option<Vec<u8>> {
 
 /// Recomputes the code-slot hashes of every code directory. Returns the number of changed bytes,
 /// or an error message when a directory has a shape this does not handle.
-pub fn rehash(p: &mut Patcher, sig: &Signature) -> Result<usize, String> {
+pub fn rehash(p: &mut Patcher, sig: &Signature) -> std::result::Result<usize, String> {
     let mut changed = 0;
     for &cd in &sig.cds {
         let r = |o: usize| BE.u32(p.bytes(), cd + o).map_err(|e| e.to_string());
@@ -125,6 +131,101 @@ pub fn rehash(p: &mut Patcher, sig: &Signature) -> Result<usize, String> {
     Ok(changed)
 }
 
+/// `macho.code-signature`, on the parsed commands. Returns where to cut the file when the
+/// signature is the last thing in it; otherwise its bytes are zeroed in place.
+pub(super) fn remove(
+    m: &mut MachO,
+    p: &mut Patcher,
+    ctx: &mut Ctx,
+    segs: &[Segment],
+) -> Result<Option<usize>> {
+    let mut truncate_at = None;
+    let arm64 = matches!(m.cputype, 0x0100_000c | 0x0200_000c);
+    let mut remove_sig = ctx.on(PassId::MachoCodeSignature);
+    if remove_sig
+        && arm64
+        && !ctx.explicit(PassId::MachoCodeSignature)
+        && m.find(LC_CODE_SIGNATURE).is_some()
+    {
+        ctx.skip(
+            PassId::MachoCodeSignature,
+            "arm64 code must be signed to run; enable the pass explicitly and re-sign afterwards",
+        );
+        remove_sig = false;
+    }
+    if let (true, Some(i)) = (remove_sig, m.find(LC_CODE_SIGNATURE)) {
+        let (o, s) = m.linkedit_data(i);
+        let others_end = m
+            .linkedit_ranges()
+            .into_iter()
+            .filter(|(_, r)| r.start != o)
+            .map(|(_, r)| r.end)
+            .max()
+            .unwrap_or(0);
+        let size = m.cmds.remove(i).data.len();
+        if o + s + 16 >= p.len() && others_end <= o {
+            truncate_at = Some(o);
+            if let Some(le) = segs.iter().find(|s| s.name == b"__LINKEDIT") {
+                let Some(filesize) = (o as u64).checked_sub(le.fileoff) else {
+                    return Err(Error::Validation(
+                        "code signature lies before __LINKEDIT".into(),
+                    ));
+                };
+                let page = if m.cputype == 0x0100_000c {
+                    0x4000
+                } else {
+                    0x1000
+                };
+                let (fs, vs) = m.seg_size_fields();
+                m.set_word(le.cmd, fs, filesize);
+                m.set_word(le.cmd, vs, align_up(filesize, page));
+            }
+        } else {
+            p.zero(o..(o + s).min(p.len()))?;
+        }
+        ctx.change(
+            PassId::MachoCodeSignature,
+            "removed the code signature",
+            s + size,
+        );
+    }
+    Ok(truncate_at)
+}
+
+/// For a signature still in the output: refreshes an ad-hoc one when anything `changed`, or
+/// warns that it is stale, and reports the signing identifier as residue.
+pub(super) fn after_edits(p: &mut Patcher, ctx: &mut Ctx, s: &Signature, changed: bool) {
+    // The signature never moves, so the parsed code directory offsets are still valid.
+    if changed {
+        if s.adhoc && ctx.on(PassId::MachoAdhocSignature) {
+            match rehash(p, s) {
+                Ok(n) => ctx.change(
+                    PassId::MachoAdhocSignature,
+                    "ad-hoc signature page hashes refreshed",
+                    n,
+                ),
+                Err(e) => ctx.warn(format!(
+                    "the ad-hoc code signature could not be refreshed ({e}); re-sign with `codesign -s - -f`"
+                )),
+            }
+        } else if s.adhoc {
+            ctx.warn("the ad-hoc code signature is now invalid; re-sign with `codesign -s - -f` (arm64 will not run it otherwise)");
+        } else {
+            ctx.warn(
+                "the code signature is now invalid; re-sign the binary before distributing it",
+            );
+        }
+    }
+    if !s.identifier.is_empty() {
+        ctx.residue(
+            format!(
+                "code signature identifier \"{}\"",
+                String::from_utf8_lossy(&s.identifier)
+            ),
+            "part of the signature (enable macho.code-signature to remove it)",
+        );
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

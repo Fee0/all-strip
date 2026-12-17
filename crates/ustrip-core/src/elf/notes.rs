@@ -3,11 +3,12 @@
 use std::ops::Range;
 
 use super::parse::{Elf, PT_GNU_PROPERTY, PT_NOTE, SHF_ALLOC, SHT_NOTE};
-use crate::bytes::{Patcher, align_up};
+use crate::bytes::align_up;
 use crate::ctx::Ctx;
 use crate::error::Result;
 use crate::hash;
 use crate::pass::{BuildIdMode, PassId};
+use crate::patcher::Patcher;
 
 const NT_GNU_ABI_TAG: u32 = 1;
 const NT_GNU_BUILD_ID: u32 = 3;

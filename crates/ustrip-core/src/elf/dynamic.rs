@@ -3,10 +3,10 @@
 use std::ops::Range;
 
 use super::parse::{EM_AARCH64, EM_MIPS, EM_PPC, EM_PPC64, Elf, PT_DYNAMIC, SHT_DYNSYM};
-use crate::bytes::Patcher;
 use crate::ctx::Ctx;
 use crate::error::Result;
 use crate::pass::{ElfRpathMode, PassId};
+use crate::patcher::Patcher;
 
 const DT_NULL: u64 = 0;
 const DT_NEEDED: u64 = 1;
