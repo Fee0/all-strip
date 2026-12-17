@@ -72,7 +72,7 @@ impl Container for Image {
 
     /// Unloaded sections, the section header table and appended data.
     fn rebuild(&mut self, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
-        sections::run(&self.elf, p, ctx)
+        sections::SectionPlan::new(&self.elf, p.len(), ctx.cfg).apply(&self.elf, p, ctx)
     }
 
     fn finalize(&mut self, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {

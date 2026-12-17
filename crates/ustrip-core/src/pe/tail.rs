@@ -1,10 +1,15 @@
 //! Everything after the loaded image: COFF symbols, trailing MinGW debug sections, the overlay
 //! and the certificate table.
+//!
+//! [`TailPlan::new`] decides from the parsed headers and the configuration what goes, what is
+//! zeroed and where every kept piece lands; [`TailPlan::apply`] carries that out without further
+//! decisions.
 
 use std::ops::Range;
 
 use super::parse::{DIR_SECURITY, Pe, SCN_MEM_DISCARDABLE, coff_hdr, opt_hdr};
 use crate::bytes::align_up;
+use crate::config::Config;
 use crate::ctx::Ctx;
 use crate::error::Result;
 use crate::pass::PassId;
@@ -21,215 +26,371 @@ enum Piece {
     Cert,
 }
 
+impl Piece {
+    /// The pass that removes this piece, and how the removal is reported.
+    fn removal(self) -> (PassId, &'static str) {
+        match self {
+            Piece::Symtab => (
+                PassId::PeCoffSymbols,
+                "removed COFF symbol and string tables",
+            ),
+            Piece::Cert => (
+                PassId::PeAuthenticode,
+                "removed the Authenticode certificate table",
+            ),
+            Piece::Overlay => (PassId::PeOverlay, "removed overlay data"),
+        }
+    }
+}
+
+/// One step of building the new tail, which starts at the end of the kept sections.
+#[derive(Debug, PartialEq, Eq)]
+enum Op {
+    /// Copy these input bytes.
+    Copy(Range<usize>),
+    /// Alignment padding.
+    Pad(usize),
+    /// A removed piece; `fill` keeps its length as zeros so what follows keeps its offset.
+    Drop {
+        piece: Piece,
+        len: usize,
+        fill: bool,
+    },
+}
+
+/// The new layout after the kept sections.
+#[derive(Debug)]
+struct Layout {
+    ops: Vec<Op>,
+    /// The kept certificate table's new offset.
+    cert_at: Option<usize>,
+    /// The kept symbol table's new offset, when it moved.
+    symtab_at: Option<usize>,
+}
+
+/// Everything the tail pass will do, decided before any byte changes.
+#[derive(Debug)]
+pub(super) struct TailPlan {
+    /// End of the loaded image: the preserved prefix when nothing is rebuilt.
+    image_end: usize,
+    /// End of the kept sections' data: where the rebuilt tail starts.
+    kept_end: usize,
+    /// Sections kept, from the front of the table; the rest are removed.
+    keep_count: usize,
+    /// Kept debug sections whose data is zeroed in place.
+    zero_sections: Vec<usize>,
+    /// The symbol table when it lies inside the image and is zeroed there.
+    zero_symtab: Option<Range<usize>>,
+    /// Clear PointerToSymbolTable and NumberOfSymbols.
+    clear_symtab_ptr: bool,
+    /// The security directory entry and whether the certificate table goes.
+    cert_dir: Option<(usize, bool)>,
+    /// The new tail; `None` when nothing after the image changes.
+    layout: Option<Layout>,
+    /// Non-zero overlay data that stays.
+    kept_overlay: bool,
+}
+
 fn is_debug_section(name: &[u8]) -> bool {
     name.starts_with(b".debug") || name.starts_with(b".zdebug")
 }
 
-/// COFF symbols, MinGW debug sections, overlay and certificate table.
-pub(super) fn tail(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
-    let len = p.len();
-    let image_end = pe.image_end().min(len);
-    let cert = pe
-        .dir(p.bytes(), DIR_SECURITY)
-        .map(|(at, off, size)| (at, off as usize..(off as usize + size as usize).min(len)));
+impl TailPlan {
+    pub(super) fn new(pe: &Pe, data: &[u8], cfg: &Config) -> TailPlan {
+        let len = data.len();
+        let image_end = pe.image_end().min(len);
+        let cert = pe
+            .dir(data, DIR_SECURITY)
+            .map(|(at, off, size)| (at, off as usize..(off as usize + size as usize).min(len)));
+        let symtab = (pe.symtab_ptr != 0).then(|| {
+            let start = pe.symtab_ptr as usize;
+            let strtab = start + pe.nsyms as usize * 18;
+            let strsize = crate::bytes::Endian::Little
+                .u32(data, strtab)
+                .map(|s| s as usize)
+                .unwrap_or(0);
+            start..(strtab + strsize.max(4)).min(len)
+        });
+        let syms_on = cfg.on(PassId::PeCoffSymbols);
+        let drop_cert = cert.is_some() && cfg.on(PassId::PeAuthenticode);
+        let drop_overlay = cfg.on(PassId::PeOverlay);
+        let drop_symtab = syms_on && symtab.is_some();
 
-    // COFF symbol and string table.
-    let symtab = if pe.symtab_ptr != 0 {
-        let start = pe.symtab_ptr as usize;
-        let strtab = start + pe.nsyms as usize * 18;
-        let strsize = p.u32(strtab).map(|s| s as usize).unwrap_or(0);
-        Some(start..(strtab + strsize.max(4)).min(len))
-    } else {
-        None
-    };
-    let syms_on = ctx.on(PassId::PeCoffSymbols);
+        let pieces = pieces(image_end, len, symtab.as_ref(), cert.as_ref().map(|c| &c.1));
+        let kept_overlay = pieces
+            .iter()
+            .any(|(r, k)| *k == Piece::Overlay && data[r.clone()].iter().any(|&b| b != 0))
+            && !drop_overlay;
+        // A kept overlay (installer payload) must keep its offset: such programs locate it by
+        // absolute offsets or from the end of the last section. Nothing before it moves then.
+        let keep_layout = kept_overlay;
 
-    // Classify everything after the image.
-    let drop_cert = cert.is_some() && ctx.on(PassId::PeAuthenticode);
-    let drop_overlay = ctx.on(PassId::PeOverlay);
-    let mut pieces: Vec<(Range<usize>, Piece)> = Vec::new(); // (range, kind)
-    let mut marks: Vec<(usize, Piece)> = vec![(image_end, Piece::Overlay)];
-    if let Some(s) = &symtab {
-        if s.start >= image_end {
-            marks.push((s.start, Piece::Symtab));
-            marks.push((s.end, Piece::Overlay));
+        let (keep_count, zero_sections) = if syms_on {
+            debug_sections(pe, data, keep_layout)
+        } else {
+            (pe.sections.len(), Vec::new())
+        };
+        let kept_end = pe.sections[..keep_count]
+            .iter()
+            .map(|s| s.raw_end())
+            .max()
+            .unwrap_or(0)
+            .max(pe.size_of_headers as usize)
+            .min(len);
+
+        let symtab_in_image = symtab.as_ref().is_some_and(|s| s.start < image_end);
+        // Cut together with a removed trailing section.
+        let symtab_cut = symtab
+            .as_ref()
+            .is_some_and(|s| s.start >= kept_end && s.start < image_end);
+        let zero_symtab = symtab
+            .clone()
+            .filter(|_| drop_symtab && symtab_in_image && !symtab_cut);
+        let rebuild = keep_count < pe.sections.len()
+            || (drop_symtab && !symtab_in_image)
+            || drop_cert
+            || (drop_overlay && pieces.iter().any(|(_, k)| *k == Piece::Overlay));
+
+        let keep = |kind: Piece| match kind {
+            Piece::Symtab => !drop_symtab,
+            Piece::Cert => !drop_cert,
+            Piece::Overlay => !drop_overlay,
+        };
+        let layout = rebuild.then(|| {
+            // With a kept overlay, removed pieces before the last kept one become zeros of the
+            // same length instead of moving what follows.
+            let last_kept = pieces.iter().rposition(|(_, k)| keep(*k));
+            let mut ops = Vec::new();
+            let (mut cert_at, mut symtab_at) = (None, None);
+            let mut pos = kept_end;
+            for (idx, (r, kind)) in pieces.iter().enumerate() {
+                if !keep(*kind) {
+                    let fill = keep_layout && last_kept.is_some_and(|l| idx < l);
+                    if fill {
+                        pos += r.len();
+                    }
+                    ops.push(Op::Drop {
+                        piece: *kind,
+                        len: r.len(),
+                        fill,
+                    });
+                    continue;
+                }
+                if *kind == Piece::Cert {
+                    let pad = align_up(pos as u64, 8) as usize - pos;
+                    if pad > 0 {
+                        ops.push(Op::Pad(pad));
+                    }
+                    pos += pad;
+                    cert_at = Some(pos);
+                } else if *kind == Piece::Symtab && pos != r.start {
+                    symtab_at = Some(pos);
+                }
+                ops.push(Op::Copy(r.clone()));
+                pos += r.len();
+            }
+            Layout {
+                ops,
+                cert_at,
+                symtab_at,
+            }
+        });
+
+        TailPlan {
+            image_end,
+            kept_end,
+            keep_count,
+            zero_sections,
+            zero_symtab,
+            clear_symtab_ptr: drop_symtab,
+            cert_dir: cert.map(|(at, _)| (at, drop_cert)),
+            layout,
+            kept_overlay,
         }
     }
-    if let Some((_, c)) = &cert {
-        if c.start >= image_end {
-            marks.push((c.start, Piece::Cert));
-            marks.push((c.end, Piece::Overlay));
+
+    /// Carries out the plan. Returns the length of the prefix that kept its position.
+    pub(super) fn apply(self, pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
+        let len = p.len();
+        for &i in &self.zero_sections {
+            let s = &pe.sections[i];
+            let n = p.zero(s.raw_ptr as usize..s.raw_end().min(len))?;
+            ctx.change(
+                PassId::PeCoffSymbols,
+                format!("zeroed {}", String::from_utf8_lossy(&s.name)),
+                n,
+            );
+        }
+        if let Some(r) = self.zero_symtab {
+            let n = p.zero(r)?;
+            ctx.change(PassId::PeCoffSymbols, "COFF symbol table zeroed", n);
+        }
+        if self.clear_symtab_ptr {
+            p.overwrite(pe.coff_field(coff_hdr::POINTER_TO_SYMBOL_TABLE), &[0; 8])?;
+        }
+        let Some(layout) = self.layout else {
+            if self.kept_overlay {
+                ctx.residue(
+                    "overlay data after the image",
+                    "kept (enable pe.overlay to remove)",
+                );
+            }
+            return Ok(self.image_end);
+        };
+
+        let kept_end = self.kept_end;
+        if self.keep_count < pe.sections.len() {
+            remove_sections(pe, p, ctx, self.keep_count, kept_end)?;
+        }
+        let mut out = p.bytes()[..kept_end].to_vec();
+        for op in &layout.ops {
+            match op {
+                Op::Copy(r) => out.extend_from_slice(&p.bytes()[r.clone()]),
+                Op::Pad(n) => out.resize(out.len() + n, 0),
+                Op::Drop { piece, len, fill } => {
+                    if *fill {
+                        out.resize(out.len() + len, 0);
+                    }
+                    let (pass, what) = piece.removal();
+                    ctx.change(pass, what, *len);
+                }
+            }
+        }
+        if let Some(at) = layout.symtab_at {
+            p.set_u32(pe.coff_field(coff_hdr::POINTER_TO_SYMBOL_TABLE), at as u32)?;
+        }
+        if let Some((dir_at, drop)) = self.cert_dir {
+            if drop {
+                p.overwrite(dir_at, &[0; 8])?;
+            } else if let Some(at) = layout.cert_at {
+                p.set_u32(dir_at, at as u32)?;
+            }
+        }
+        p.replace_tail(kept_end, &out[kept_end..]);
+        Ok(kept_end)
+    }
+}
+
+/// Splits everything from `image_end` to the end of the file into pieces by kind.
+fn pieces(
+    image_end: usize,
+    len: usize,
+    symtab: Option<&Range<usize>>,
+    cert: Option<&Range<usize>>,
+) -> Vec<(Range<usize>, Piece)> {
+    let mut marks: Vec<(usize, Piece)> = vec![(image_end, Piece::Overlay)];
+    for (r, kind) in [(symtab, Piece::Symtab), (cert, Piece::Cert)] {
+        if let Some(r) = r.filter(|r| r.start >= image_end) {
+            marks.push((r.start, kind));
+            marks.push((r.end, Piece::Overlay));
         }
     }
     marks.sort_by_key(|m| m.0);
+    let mut pieces = Vec::new();
     for (k, &(start, kind)) in marks.iter().enumerate() {
         let end = marks.get(k + 1).map(|m| m.0).unwrap_or(len).min(len);
         if start < end {
             pieces.push((start..end, kind));
         }
     }
-    let has_overlay = pieces
-        .iter()
-        .any(|(r, k)| *k == Piece::Overlay && p.bytes()[r.clone()].iter().any(|&b| b != 0));
-    // A kept overlay (installer payload) must keep its offset: such programs locate it by
-    // absolute offsets or from the end of the last section. Nothing before it moves then.
-    let keep_layout = has_overlay && !drop_overlay;
+    pieces
+}
 
-    // Trailing debug sections can be cut; others are zeroed in place.
+/// How many sections stay (trailing debug sections can be cut) and which kept debug sections
+/// are zeroed in place instead.
+fn debug_sections(pe: &Pe, data: &[u8], keep_layout: bool) -> (usize, Vec<usize>) {
     let mut keep_count = pe.sections.len();
-    let mut zeroed_debug: Vec<usize> = Vec::new();
-    if syms_on {
-        let mut by_va: Vec<usize> = (0..pe.sections.len()).collect();
-        by_va.sort_by_key(|&i| pe.sections[i].va);
-        let dirs: Vec<(u32, u32)> = (0..pe.ndirs)
-            .filter_map(|i| pe.dir(p.bytes(), i))
-            .map(|(_, r, s)| (r, s))
-            .collect();
-        // Must be the last sections both in the table and by address, and hold no directory.
-        while !keep_layout && keep_count > 0 {
-            let s = &pe.sections[keep_count - 1];
-            let last_by_va = *by_va.last().unwrap() == keep_count - 1;
-            let holds_dir = dirs.iter().any(|&(r, _)| r >= s.va && r < s.mem_end());
-            let holds_symtab = pe.symtab_ptr != 0 && s.raw_size > 0 && s.raw_ptr == pe.symtab_ptr;
-            if (is_debug_section(&s.name) || holds_symtab)
-                && s.chars & SCN_MEM_DISCARDABLE != 0
-                && last_by_va
-                && !holds_dir
-            {
-                by_va.pop();
-                keep_count -= 1;
-            } else {
-                break;
-            }
-        }
-        for (i, s) in pe.sections.iter().enumerate().take(keep_count) {
-            let holds_symtab = pe.symtab_ptr != 0 && s.raw_ptr == pe.symtab_ptr;
-            if (is_debug_section(&s.name) || (keep_layout && holds_symtab)) && s.raw_size > 0 {
-                zeroed_debug.push(i);
-            }
+    let mut by_va: Vec<usize> = (0..pe.sections.len()).collect();
+    by_va.sort_by_key(|&i| pe.sections[i].va);
+    let dirs: Vec<(u32, u32)> = (0..pe.ndirs)
+        .filter_map(|i| pe.dir(data, i))
+        .map(|(_, r, s)| (r, s))
+        .collect();
+    // Must be the last sections both in the table and by address, and hold no directory.
+    while !keep_layout && keep_count > 0 {
+        let s = &pe.sections[keep_count - 1];
+        let last_by_va = *by_va.last().unwrap() == keep_count - 1;
+        let holds_dir = dirs.iter().any(|&(r, _)| r >= s.va && r < s.mem_end());
+        let holds_symtab = pe.symtab_ptr != 0 && s.raw_size > 0 && s.raw_ptr == pe.symtab_ptr;
+        if (is_debug_section(&s.name) || holds_symtab)
+            && s.chars & SCN_MEM_DISCARDABLE != 0
+            && last_by_va
+            && !holds_dir
+        {
+            by_va.pop();
+            keep_count -= 1;
+        } else {
+            break;
         }
     }
-    let kept_end = pe.sections[..keep_count]
+    let zeroed = pe
+        .sections
         .iter()
-        .map(|s| s.raw_end())
-        .max()
-        .unwrap_or(0)
-        .max(pe.size_of_headers as usize)
-        .min(len);
+        .enumerate()
+        .take(keep_count)
+        .filter(|(_, s)| {
+            let holds_symtab = pe.symtab_ptr != 0 && s.raw_ptr == pe.symtab_ptr;
+            (is_debug_section(&s.name) || (keep_layout && holds_symtab)) && s.raw_size > 0
+        })
+        .map(|(i, _)| i)
+        .collect();
+    (keep_count, zeroed)
+}
 
-    for &i in &zeroed_debug {
-        let s = &pe.sections[i];
-        let n = p.zero(s.raw_ptr as usize..s.raw_end().min(len))?;
+/// Removes the section headers from `keep_count` on and updates the section count and image size.
+fn remove_sections(
+    pe: &Pe,
+    p: &mut Patcher,
+    ctx: &mut Ctx,
+    keep_count: usize,
+    kept_end: usize,
+) -> Result<()> {
+    for s in &pe.sections[keep_count..] {
         ctx.change(
             PassId::PeCoffSymbols,
-            format!("zeroed {}", String::from_utf8_lossy(&s.name)),
-            n,
+            format!("removed {}", String::from_utf8_lossy(&s.name)),
+            s.raw_size as usize,
+        );
+        p.zero(s.hdr_at..s.hdr_at + 40)?;
+        if s.raw_size > 0 && (s.raw_ptr as usize) < kept_end {
+            p.zero(s.raw_ptr as usize..s.raw_end().min(kept_end))?;
+        }
+    }
+    p.set_u16(
+        pe.coff_field(coff_hdr::NUMBER_OF_SECTIONS),
+        keep_count as u16,
+    )?;
+    let mem_end = pe.sections[..keep_count]
+        .iter()
+        .map(|s| s.mem_end())
+        .max()
+        .unwrap_or(0);
+    let size_of_image = align_up(u64::from(mem_end), u64::from(pe.section_alignment.max(1))) as u32;
+    p.set_u32(pe.opt_field(opt_hdr::SIZE_OF_IMAGE), size_of_image)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Piece, pieces};
+
+    #[test]
+    fn pieces_split_the_tail_by_kind() {
+        // Image ends at 100; symbol table 100..150, gap, certificate 160..200, then overlay.
+        let p = pieces(100, 220, Some(&(100..150)), Some(&(160..200)));
+        assert_eq!(
+            p,
+            vec![
+                (100..150, Piece::Symtab),
+                (150..160, Piece::Overlay),
+                (160..200, Piece::Cert),
+                (200..220, Piece::Overlay),
+            ]
+        );
+        // A symbol table inside the image is not a tail piece.
+        assert_eq!(
+            pieces(100, 120, Some(&(50..80)), None),
+            vec![(100..120, Piece::Overlay)]
         );
     }
-
-    let removed_sections = keep_count < pe.sections.len();
-    let symtab_in_image = symtab.as_ref().is_some_and(|s| s.start < image_end);
-    // Cut together with a removed trailing section.
-    let symtab_cut = symtab
-        .as_ref()
-        .is_some_and(|s| s.start >= kept_end && s.start < image_end);
-    let drop_symtab = syms_on && symtab.is_some();
-    let any = removed_sections
-        || (drop_symtab && !symtab_in_image)
-        || drop_cert
-        || (drop_overlay && pieces.iter().any(|(_, k)| *k == Piece::Overlay));
-    if drop_symtab && symtab_in_image && !symtab_cut {
-        let r = symtab.clone().unwrap();
-        let n = p.zero(r)?;
-        ctx.change(PassId::PeCoffSymbols, "COFF symbol table zeroed", n);
-    }
-    if drop_symtab {
-        p.overwrite(pe.coff_field(coff_hdr::POINTER_TO_SYMBOL_TABLE), &[0; 8])?;
-    }
-    if !any {
-        if has_overlay && !drop_overlay {
-            ctx.residue(
-                "overlay data after the image",
-                "kept (enable pe.overlay to remove)",
-            );
-        }
-        return Ok(image_end);
-    }
-
-    // Header updates for removed trailing sections.
-    if removed_sections {
-        for s in &pe.sections[keep_count..] {
-            ctx.change(
-                PassId::PeCoffSymbols,
-                format!("removed {}", String::from_utf8_lossy(&s.name)),
-                s.raw_size as usize,
-            );
-            p.zero(s.hdr_at..s.hdr_at + 40)?;
-            if s.raw_size > 0 && (s.raw_ptr as usize) < kept_end {
-                p.zero(s.raw_ptr as usize..s.raw_end().min(kept_end))?;
-            }
-        }
-        p.set_u16(
-            pe.coff_field(coff_hdr::NUMBER_OF_SECTIONS),
-            keep_count as u16,
-        )?;
-        let mem_end = pe.sections[..keep_count]
-            .iter()
-            .map(|s| s.mem_end())
-            .max()
-            .unwrap_or(0);
-        let size_of_image =
-            align_up(u64::from(mem_end), u64::from(pe.section_alignment.max(1))) as u32;
-        p.set_u32(pe.opt_field(opt_hdr::SIZE_OF_IMAGE), size_of_image)?;
-    }
-
-    let mut out = p.bytes()[..kept_end].to_vec();
-    let mut new_cert_at = None;
-    let keep = |kind: &Piece| match kind {
-        Piece::Symtab => !drop_symtab,
-        Piece::Cert => !drop_cert,
-        _ => !drop_overlay,
-    };
-    // With a kept overlay, removed pieces before the last kept one become zeros of the same
-    // length instead of moving what follows.
-    let last_kept = pieces.iter().rposition(|(_, k)| keep(k));
-    for (idx, (r, kind)) in pieces.iter().enumerate() {
-        if !keep(kind) {
-            if keep_layout && last_kept.is_some_and(|l| idx < l) {
-                out.resize(out.len() + r.len(), 0);
-            }
-            let what = match *kind {
-                Piece::Symtab => (
-                    PassId::PeCoffSymbols,
-                    "removed COFF symbol and string tables",
-                ),
-                Piece::Cert => (
-                    PassId::PeAuthenticode,
-                    "removed the Authenticode certificate table",
-                ),
-                _ => (PassId::PeOverlay, "removed overlay data"),
-            };
-            ctx.change(what.0, what.1, r.len());
-            continue;
-        }
-        if *kind == Piece::Cert {
-            out.resize(align_up(out.len() as u64, 8) as usize, 0);
-            new_cert_at = Some(out.len());
-        } else if *kind == Piece::Symtab && out.len() != r.start {
-            p.set_u32(
-                pe.coff_field(coff_hdr::POINTER_TO_SYMBOL_TABLE),
-                out.len() as u32,
-            )?;
-        }
-        out.extend_from_slice(&p.bytes()[r.clone()]);
-    }
-    if let Some((dir_at, _)) = &cert {
-        if drop_cert {
-            p.overwrite(*dir_at, &[0; 8])?;
-        } else if let Some(at) = new_cert_at {
-            p.set_u32(*dir_at, at as u32)?;
-        }
-    }
-    p.replace_tail(kept_end, &out[kept_end..]);
-    Ok(kept_end)
 }

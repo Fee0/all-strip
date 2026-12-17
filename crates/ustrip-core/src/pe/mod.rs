@@ -103,7 +103,7 @@ impl Container for Image {
 
     /// COFF symbols, trailing debug sections, overlay and certificate.
     fn rebuild(&mut self, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
-        tail::tail(&self.pe, p, ctx)
+        tail::TailPlan::new(&self.pe, p.bytes(), ctx.cfg).apply(&self.pe, p, ctx)
     }
 
     fn finalize(&mut self, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
