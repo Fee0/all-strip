@@ -275,7 +275,7 @@ fn used_bytes(p: &Patcher, strtab: &Range<usize>, refs: &[u64]) -> Vec<bool> {
         let mut i = r as usize;
         while i < len {
             used[i] = true;
-            if p.data[strtab.start + i] == 0 {
+            if p.bytes()[strtab.start + i] == 0 {
                 break;
             }
             i += 1;
@@ -294,7 +294,7 @@ fn zero_unused(
     let mut n = 0;
     let end = limit.end.min(used.len());
     for (i, &u) in used.iter().enumerate().take(end).skip(limit.start) {
-        if !u && p.data[strtab.start + i] != 0 {
+        if !u && p.bytes()[strtab.start + i] != 0 {
             n += p.zero(strtab.start + i..strtab.start + i + 1)?;
         }
     }
@@ -324,8 +324,8 @@ fn rewrite_entries(elf: &Elf, p: &mut Patcher, dynm: &Dynamic, drop: &[usize]) -
         let at = dynm.start + slot * dynm.entsize;
         let (tag, val) = out.get(slot).copied().unwrap_or((DT_NULL, 0));
         let mut bytes = Vec::with_capacity(dynm.entsize);
-        p.endian.push_word(&mut bytes, tag, elf.wide);
-        p.endian.push_word(&mut bytes, val, elf.wide);
+        p.endian().push_word(&mut bytes, tag, elf.wide);
+        p.endian().push_word(&mut bytes, val, elf.wide);
         debug_assert_eq!(bytes.len(), 2 * half);
         changed += p.overwrite(at, &bytes)?;
     }
@@ -359,7 +359,8 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
                 continue;
             }
             let start = strtab.start + val as usize;
-            let Some(s) = crate::bytes::cstr(&p.data, start, strtab.end).map(<[u8]>::to_vec) else {
+            let Some(s) = crate::bytes::cstr(p.bytes(), start, strtab.end).map(<[u8]>::to_vec)
+            else {
                 continue;
             };
             let label = if tag == DT_RPATH { "RPATH" } else { "RUNPATH" };

@@ -33,7 +33,6 @@ pub use error::{Error, Result};
 pub use pass::{PASSES, PassInfo, Risk, Target, find_pass};
 pub use report::{Change, Report, Residue, Skip};
 
-use bytes::{Endian, Patcher};
 use ctx::Ctx;
 
 /// Strips `input` according to `config`.
@@ -46,22 +45,20 @@ pub fn strip(input: &[u8], config: &Config) -> Result<(Vec<u8>, Report)> {
     let mut ctx = Ctx::new(config);
     ctx.report.format = format.name().to_string();
     ctx.report.input_size = input.len();
-    let mut p = Patcher::new(input.to_vec(), Endian::Little);
-
-    let preserved_end = match format {
-        Format::Elf => elf::run(&mut p, &mut ctx)?,
-        Format::Pe => pe::run(&mut p, &mut ctx)?,
-        Format::MachO => macho::run_thin(&mut p, &mut ctx)?,
-        Format::MachOFat => macho::run_fat(&mut p, &mut ctx)?,
+    let (p, preserved_end) = match format {
+        Format::Elf => elf::run(input, &mut ctx)?,
+        Format::Pe => pe::run(input, &mut ctx)?,
+        Format::MachO => macho::run_thin(input, &mut ctx)?,
+        Format::MachOFat => macho::run_fat(input, &mut ctx)?,
     };
 
     if ctx.changed() && config.validate {
-        validate::check_preserved(input, &p.data, preserved_end, p.allowed())?;
-        validate::check_parses(&p.data, format)?;
+        validate::check_preserved(input, p.bytes(), preserved_end, p.allowed())?;
+        validate::check_parses(p.bytes(), format)?;
     }
     let mut report = ctx.report;
     let out = if report.changed() {
-        p.data
+        p.into_bytes()
     } else {
         input.to_vec()
     };

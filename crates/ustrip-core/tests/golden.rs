@@ -112,6 +112,11 @@ fn outputs_and_reports_are_unchanged() {
         "{} of {} lines differ (output hash, then report hash):\n{}",
         diffs.len(),
         now.lines().count(),
-        diffs.iter().take(40).cloned().collect::<Vec<_>>().join("\n")
+        diffs
+            .iter()
+            .take(40)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
     );
 }

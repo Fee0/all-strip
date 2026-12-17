@@ -27,7 +27,7 @@ fn find_in(p: &Patcher, ranges: &[Range<usize>], needle: &[u8]) -> Vec<usize> {
     ranges
         .iter()
         .flat_map(|r| {
-            find_all(&p.data[r.clone()], needle)
+            find_all(&p.bytes()[r.clone()], needle)
                 .into_iter()
                 .map(move |i| r.start + i)
         })
@@ -46,11 +46,11 @@ fn compiler_ident(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Re
     // Whole NUL-delimited strings only.
     let hits: Vec<(usize, usize)> = find_in(p, ranges, b"GCC: (")
         .into_iter()
-        .filter(|&at| at == 0 || p.data[at - 1] == 0)
+        .filter(|&at| at == 0 || p.bytes()[at - 1] == 0)
         .filter_map(|at| {
             let end = range_end(ranges, at);
-            let len = p.data[at..end].iter().take(160).position(|&b| b == 0)?;
-            is_gcc_ident(&p.data[at..at + len]).then_some((at, len))
+            let len = p.bytes()[at..end].iter().take(160).position(|&b| b == 0)?;
+            is_gcc_ident(&p.bytes()[at..at + len]).then_some((at, len))
         })
         .collect();
     if hits.is_empty() {
@@ -93,8 +93,8 @@ fn rustc_commit(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Resu
         .filter(|&at| {
             let h = at + 7;
             h + 41 <= range_end(ranges, at)
-                && p.data[h..h + 40].iter().all(u8::is_ascii_hexdigit)
-                && p.data[h + 40] == b'/'
+                && p.bytes()[h..h + 40].iter().all(u8::is_ascii_hexdigit)
+                && p.bytes()[h + 40] == b'/'
         })
         .collect();
     if hits.is_empty() {
@@ -149,23 +149,23 @@ fn home_prefixes(p: &Patcher, ranges: &[Range<usize>]) -> Vec<(usize, usize, u8)
         for at in find_in(p, ranges, needle) {
             let end = range_end(ranges, at);
             let user_start = at + needle.len();
-            let user_len = p.data[user_start..end]
+            let user_len = p.bytes()[user_start..end]
                 .iter()
                 .take_while(|&&b| user_char(b, sep))
                 .count();
             if user_len == 0
                 || user_len > 64
                 || user_start + user_len >= end
-                || p.data[user_start + user_len] != sep
-                || NOT_USERS.contains(&&p.data[user_start..user_start + user_len])
+                || p.bytes()[user_start + user_len] != sep
+                || NOT_USERS.contains(&&p.bytes()[user_start..user_start + user_len])
             {
                 continue;
             }
             // Windows: also the drive letter in front.
             let start = if sep == b'\\'
                 && at >= 2
-                && p.data[at - 1] == b':'
-                && p.data[at - 2].is_ascii_alphabetic()
+                && p.bytes()[at - 1] == b':'
+                && p.bytes()[at - 2].is_ascii_alphabetic()
             {
                 at - 2
             } else {
@@ -209,7 +209,7 @@ fn paths(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> 
     if ctx.mode("scrub.paths") == "auto" {
         // Recomputed: explicit replacements may have covered some.
         for (at, len, sep) in home_prefixes(p, ranges) {
-            let keep_drive = sep == b'\\' && p.data[at + 1] == b':';
+            let keep_drive = sep == b'\\' && p.bytes()[at + 1] == b':';
             let start = if keep_drive { at + 2 } else { at };
             n += p.fill(start..at + len, sep)?;
             count += 1;

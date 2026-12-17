@@ -16,10 +16,12 @@ use crate::bytes::Patcher;
 use crate::ctx::Ctx;
 use crate::error::{Error, Result};
 
-/// Runs all enabled ELF passes. Returns the length of the prefix that kept its position.
-pub(crate) fn run(p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
-    let elf = Elf::parse(&p.data)?;
-    p.endian = elf.endian;
+/// Runs all enabled ELF passes. Returns the output and the length of the prefix that kept its
+/// position.
+pub(crate) fn run(input: &[u8], ctx: &mut Ctx) -> Result<(Patcher, usize)> {
+    let elf = Elf::parse(input)?;
+    let mut out = Patcher::new(input.to_vec(), elf.endian);
+    let p = &mut out;
     ctx.report.kind = elf.describe();
     if elf.e_type != ET_EXEC && elf.e_type != ET_DYN {
         return Err(Error::Unsupported(format!(
@@ -27,7 +29,7 @@ pub(crate) fn run(p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
             elf.describe()
         )));
     }
-    crate::langs::detect(&p.data, ctx);
+    crate::langs::detect(p.bytes(), ctx);
     if elf.shdrs.iter().any(|s| s.name == b".rustc") {
         ctx.toolchain("rust");
         ctx.residue(
@@ -63,7 +65,7 @@ pub(crate) fn run(p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
         "required for unwinding and exceptions",
     );
     ctx.residue("string literals and code", "part of the program");
-    Ok(preserved)
+    Ok((out, preserved))
 }
 
 /// File ranges of loaded, read-only, non-executable data (where string literals live).

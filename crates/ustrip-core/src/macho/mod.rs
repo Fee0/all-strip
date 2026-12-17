@@ -23,13 +23,14 @@ use crate::error::{Error, Result};
 use crate::hash;
 
 /// Runs all enabled Mach-O passes on a thin file.
-pub(crate) fn run_thin(p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
-    run_slice(p, ctx, true)
+pub(crate) fn run_thin(input: &[u8], ctx: &mut Ctx) -> Result<(Patcher, usize)> {
+    run_slice(input.to_vec(), ctx, true)
 }
 
 /// Runs all enabled Mach-O passes on every slice of a fat file. Slices keep their offsets.
-pub(crate) fn run_fat(p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
-    p.endian = Endian::Big;
+pub(crate) fn run_fat(input: &[u8], ctx: &mut Ctx) -> Result<(Patcher, usize)> {
+    let mut out = Patcher::new(input.to_vec(), Endian::Big);
+    let p = &mut out;
     let wide = p.u32(0)? == crate::detect::FAT_MAGIC_64;
     let n = p.u32(4)? as usize;
     let entry = if wide { 32 } else { 20 };
@@ -48,14 +49,12 @@ pub(crate) fn run_fat(p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
         let slice = p.get(off, size)?.to_vec();
         ctx.label = format!("[{}] ", arch_name(cputype));
         arches.push(arch_name(cputype));
-        let mut sub = Patcher::new(slice, Endian::Little);
-        run_slice(&mut sub, ctx, false)?;
+        let (sub, _) = run_slice(slice, ctx, false)?;
         if sub.allowed().is_empty() && sub.len() == size {
             continue;
         }
         let new_size = sub.len();
-        p.data[off..off + new_size].copy_from_slice(&sub.data);
-        p.absorb(off, &sub);
+        p.splice(off, &sub)?;
         if new_size < size {
             p.zero(off + new_size..off + size)?;
             if wide {
@@ -64,18 +63,19 @@ pub(crate) fn run_fat(p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
                 p.set_u32(at + 12, new_size as u32)?;
             }
         }
-        p.endian = Endian::Big;
     }
     ctx.label.clear();
     ctx.report.kind = format!("Mach-O universal ({})", arches.join(", "));
-    Ok(p.len())
+    let len = out.len();
+    Ok((out, len))
 }
 
 /// Processes one thin Mach-O image. `top` is false inside a fat file (no truncation of the file
 /// itself, report kind set by the caller).
-fn run_slice(p: &mut Patcher, ctx: &mut Ctx, top: bool) -> Result<usize> {
-    let mut m = MachO::parse(&p.data)?;
-    p.endian = m.endian;
+fn run_slice(data: Vec<u8>, ctx: &mut Ctx, top: bool) -> Result<(Patcher, usize)> {
+    let mut m = MachO::parse(&data)?;
+    let mut out = Patcher::new(data, m.endian);
+    let p = &mut out;
     if top {
         ctx.report.kind = m.describe();
     }
@@ -92,7 +92,7 @@ fn run_slice(p: &mut Patcher, ctx: &mut Ctx, top: bool) -> Result<usize> {
     let sig_cmd = m.find(LC_CODE_SIGNATURE);
     let signature = sig_cmd.and_then(|i| {
         let (o, s) = m.linkedit_data(i);
-        sig::parse(&p.data, o, s)
+        sig::parse(p.bytes(), o, s)
     });
 
     // Section data.
@@ -284,12 +284,11 @@ fn run_slice(p: &mut Patcher, ctx: &mut Ctx, top: bool) -> Result<usize> {
     }
 
     if let Some(at) = truncate_at {
-        let out = p.data[..at].to_vec();
-        p.replace(out);
+        p.replace_tail(at, &[]);
     }
 
     // Derived values, last.
-    let m = MachO::parse(&p.data)?;
+    let m = MachO::parse(p.bytes())?;
     let sig_range = m.find(LC_CODE_SIGNATURE).map(|i| {
         let (o, s) = m.linkedit_data(i);
         o..(o + s).min(p.len())
@@ -297,7 +296,7 @@ fn run_slice(p: &mut Patcher, ctx: &mut Ctx, top: bool) -> Result<usize> {
     if ctx.on("macho.uuid") && uuid_mode == "hash" {
         if let Some(at) = cmd_offset(&m, LC_UUID) {
             let field = at + 8..at + 24;
-            let d = uuid_digest(&m, &p.data, sig_range.clone());
+            let d = uuid_digest(&m, p.bytes(), sig_range.clone());
             let mut u = d[..16].to_vec();
             u[6] = (u[6] & 0x0f) | 0x40;
             u[8] = (u[8] & 0x3f) | 0x80;
@@ -360,7 +359,8 @@ fn run_slice(p: &mut Patcher, ctx: &mut Ctx, top: bool) -> Result<usize> {
         );
     }
     ctx.residue("string literals and code", "part of the program");
-    Ok(truncate_at.unwrap_or(p.len()))
+    let preserved = truncate_at.unwrap_or(p.len());
+    Ok((out, preserved))
 }
 
 /// Hash of the image for LC_UUID, independent of everything `codesign` adds or changes: the
@@ -425,7 +425,7 @@ fn detect_toolchains(segs: &[Segment], p: &Patcher, ctx: &mut Ctx) {
             ctx.toolchain("go");
         }
     }
-    crate::langs::detect(&p.data, ctx);
+    crate::langs::detect(p.bytes(), ctx);
 }
 
 fn zero_segment(

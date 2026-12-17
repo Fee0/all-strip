@@ -33,17 +33,19 @@ const MS_DOS_HEADER: [u8; 58] = {
 /// The Microsoft DOS stub program ("This program cannot be run in DOS mode.").
 const MS_DOS_STUB: [u8; 64] = *b"\x0e\x1f\xba\x0e\x00\xb4\x09\xcd\x21\xb8\x01\x4c\xcd\x21This program cannot be run in DOS mode.\r\r\n$\0\0\0\0\0\0\0";
 
-/// Runs all enabled PE passes. Returns the length of the prefix that kept its position.
-pub(crate) fn run(p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
-    p.endian = Endian::Little;
-    let pe = Pe::parse(&p.data)?;
+/// Runs all enabled PE passes. Returns the output and the length of the prefix that kept its
+/// position.
+pub(crate) fn run(input: &[u8], ctx: &mut Ctx) -> Result<(Patcher, usize)> {
+    let pe = Pe::parse(input)?;
+    let mut out = Patcher::new(input.to_vec(), Endian::Little);
+    let p = &mut out;
     ctx.report.kind = pe.describe();
     let original_checksum = pe.checksum;
     let rich = rich_range(&pe, p);
     if rich.is_some() {
         ctx.toolchain("msvc");
     }
-    if pe.dir(&p.data, DIR_CLR).is_some() {
+    if pe.dir(p.bytes(), DIR_CLR).is_some() {
         ctx.toolchain("dotnet");
         ctx.residue(
             ".NET metadata (type and member names, assembly identity, MVID)",
@@ -51,11 +53,11 @@ pub(crate) fn run(p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
         );
     }
     if pe.sections.iter().any(|s| s.name == b".CRT")
-        && !crate::bytes::find_all(&p.data, b"GCC: (").is_empty()
+        && !crate::bytes::find_all(p.bytes(), b"GCC: (").is_empty()
     {
         ctx.toolchain("mingw");
     }
-    crate::langs::detect(&p.data, ctx);
+    crate::langs::detect(p.bytes(), ctx);
 
     // In place. Rebasing first: it rewrites pointers that later passes leave alone.
     image_base(&pe, p, ctx)?;
@@ -99,13 +101,13 @@ pub(crate) fn run(p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
     let preserved = tail(&pe, p, ctx)?;
 
     // Final values derived from the output.
-    let pe = Pe::parse(&p.data)?;
+    let pe = Pe::parse(p.bytes())?;
     if ctx.on("pe.timestamp") {
         let at = pe.coff + 4;
         let stamp = match ctx.mode("pe.timestamp") {
             "zero" => 0,
             _ => {
-                let d = stamp_digest(&pe, &p.data);
+                let d = stamp_digest(&pe, p.bytes());
                 u32::from_le_bytes([d[0], d[1], d[2], d[3]]).max(1)
             }
         };
@@ -113,13 +115,13 @@ pub(crate) fn run(p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
         ctx.change("pe.timestamp", "COFF timestamp replaced", n);
     }
     if ctx.on("pe.checksum") && (original_checksum != 0 || ctx.explicit("pe.checksum")) {
-        let sum = checksum(&p.data, pe.checksum_at());
+        let sum = checksum(p.bytes(), pe.checksum_at());
         let n = p.overwrite(pe.checksum_at(), &sum.to_le_bytes())?;
         if n > 0 && (ctx.changed() || ctx.explicit("pe.checksum")) {
             ctx.change("pe.checksum", "checksum recomputed", n);
         }
     }
-    if pe.dir(&p.data, DIR_SECURITY).is_some() && ctx.changed() {
+    if pe.dir(p.bytes(), DIR_SECURITY).is_some() && ctx.changed() {
         ctx.warn("the Authenticode signature is now invalid (enable pe.authenticode to remove it)");
     }
 
@@ -129,7 +131,7 @@ pub(crate) fn run(p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
         "required at run time",
     );
     ctx.residue("string literals and code", "part of the program");
-    Ok(preserved)
+    Ok((out, preserved))
 }
 
 /// Hash of the image for the timestamp, independent of the fields signing changes (timestamp,
@@ -163,7 +165,7 @@ const REL_DIR64: u16 = 10;
 /// (MSVC's default), applying the base relocations as the loader would. Only for ASLR DLLs, where
 /// Windows relocates the image at every load anyway.
 fn image_base(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
-    if !pe.is_dll() || pe.dir(&p.data, DIR_CLR).is_some() {
+    if !pe.is_dll() || pe.dir(p.bytes(), DIR_CLR).is_some() {
         return Ok(());
     }
     let at = pe.opt + if pe.plus { 24 } else { 28 };
@@ -193,7 +195,7 @@ fn image_base(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
         Some("relocations are stripped")
     } else if dll_chars & DLL_DYNAMIC_BASE == 0 && !explicit {
         Some("not an ASLR DLL, so its base may matter; enable explicitly to rebase anyway")
-    } else if !explicit && imports_posix_runtime(&p.data) {
+    } else if !explicit && imports_posix_runtime(p.bytes()) {
         // Cygwin and MSYS fork() needs every DLL at the same address in parent and child;
         // their DLLs are given distinct bases on purpose.
         Some("Cygwin/MSYS DLL (fork needs distinct bases); enable explicitly to rebase anyway")
@@ -233,7 +235,7 @@ fn image_base(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
 /// File offsets and kinds of every base relocation target, or None if any entry is of a kind
 /// other than HIGHLOW/DIR64 or points outside the file data.
 fn reloc_targets(pe: &Pe, p: &Patcher) -> Option<Vec<(usize, u16)>> {
-    let (_, rva, size) = pe.dir(&p.data, DIR_BASERELOC)?;
+    let (_, rva, size) = pe.dir(p.bytes(), DIR_BASERELOC)?;
     let base = pe.rva_to_off(rva, size)?;
     let mut out = Vec::new();
     let mut at = base;
@@ -271,7 +273,7 @@ fn rich_range(pe: &Pe, p: &Patcher) -> Option<Range<usize>> {
     let end = pe.lfanew.min(p.len());
     let mut r = (0x40..end.saturating_sub(7))
         .rev()
-        .find(|&i| i % 4 == 0 && &p.data[i..i + 4] == b"Rich")?;
+        .find(|&i| i % 4 == 0 && &p.bytes()[i..i + 4] == b"Rich")?;
     let key = p.u32(r + 4).ok()?;
     let dans = 0x536e_6144 ^ key;
     let mut i = r;
@@ -315,7 +317,7 @@ fn debug_directory(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
     if !dbg_on && !cet_on {
         return Ok(());
     }
-    let Some((dir_at, rva, size)) = pe.dir(&p.data, DIR_DEBUG) else {
+    let Some((dir_at, rva, size)) = pe.dir(p.bytes(), DIR_DEBUG) else {
         return Ok(());
     };
     let Some(off) = pe.rva_to_off(rva, size) else {
@@ -410,7 +412,7 @@ fn debug_type_name(ty: u32) -> String {
 fn dir_timestamps(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
     let mut n = 0;
     let mut zero_stamp = |p: &mut Patcher, dir: usize, at_off: u32| -> Result<()> {
-        if let Some((_, rva, size)) = pe.dir(&p.data, dir) {
+        if let Some((_, rva, size)) = pe.dir(p.bytes(), dir) {
             if size >= at_off + 4 {
                 if let Some(off) = pe.rva_to_off(rva, at_off + 4) {
                     n += p.zero(off + at_off as usize..off + at_off as usize + 4)?;
@@ -422,7 +424,7 @@ fn dir_timestamps(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
     zero_stamp(p, DIR_EXPORT, 4)?;
     zero_stamp(p, DIR_LOAD_CONFIG, 4)?;
     // Every resource directory table, at every level.
-    if let Some((_, rva, size)) = pe.dir(&p.data, DIR_RESOURCE) {
+    if let Some((_, rva, size)) = pe.dir(p.bytes(), DIR_RESOURCE) {
         if let Some(base) = pe.rva_to_off(rva, 16) {
             let mut stack = vec![(0usize, 0u32)];
             let mut seen = Vec::new();
@@ -444,7 +446,7 @@ fn dir_timestamps(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
         }
     }
     // Kept debug entries.
-    if let Some((_, rva, size)) = pe.dir(&p.data, DIR_DEBUG) {
+    if let Some((_, rva, size)) = pe.dir(p.bytes(), DIR_DEBUG) {
         if let Some(off) = pe.rva_to_off(rva, size) {
             for i in 0..size as usize / 28 {
                 n += p.zero(off + i * 28 + 4..off + i * 28 + 8)?;
@@ -452,7 +454,7 @@ fn dir_timestamps(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
         }
     }
     // Delay-import descriptors (0 = not bound; the helper resolves by name).
-    if let Some((_, rva, size)) = pe.dir(&p.data, DIR_DELAY_IMPORT) {
+    if let Some((_, rva, size)) = pe.dir(p.bytes(), DIR_DELAY_IMPORT) {
         if let Some(off) = pe.rva_to_off(rva, size) {
             for i in 0..size as usize / 32 {
                 let at = off + i * 32;
@@ -468,7 +470,7 @@ fn dir_timestamps(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
 }
 
 fn version_info(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
-    let Some((_, rva, size)) = pe.dir(&p.data, DIR_RESOURCE) else {
+    let Some((_, rva, size)) = pe.dir(p.bytes(), DIR_RESOURCE) else {
         return Ok(());
     };
     let Some(base) = pe.rva_to_off(rva, size.min(16)) else {
@@ -502,7 +504,7 @@ fn version_info(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
     // Zero the data blobs of the subtree.
     let mut n = 0;
     let target = p.u32(base + 16 + idx * 8 + 4)?;
-    let Some(entries) = resource_data_entries(&p.data, base, target) else {
+    let Some(entries) = resource_data_entries(p.bytes(), base, target) else {
         ctx.skip(
             "pe.version-info",
             "the resource directory is malformed or implausibly large",
@@ -582,7 +584,7 @@ fn tail(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
     let len = p.len();
     let image_end = pe.image_end().min(len);
     let cert = pe
-        .dir(&p.data, DIR_SECURITY)
+        .dir(p.bytes(), DIR_SECURITY)
         .map(|(at, off, size)| (at, off as usize..(off as usize + size as usize).min(len)));
 
     // COFF symbol and string table.
@@ -622,7 +624,7 @@ fn tail(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
     }
     let has_overlay = pieces
         .iter()
-        .any(|(r, k)| *k == "overlay" && p.data[r.clone()].iter().any(|&b| b != 0));
+        .any(|(r, k)| *k == "overlay" && p.bytes()[r.clone()].iter().any(|&b| b != 0));
     // A kept overlay (installer payload) must keep its offset: such programs locate it by
     // absolute offsets or from the end of the last section. Nothing before it moves then.
     let keep_layout = has_overlay && !drop_overlay;
@@ -634,7 +636,7 @@ fn tail(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
         let mut by_va: Vec<usize> = (0..pe.sections.len()).collect();
         by_va.sort_by_key(|&i| pe.sections[i].va);
         let dirs: Vec<(u32, u32)> = (0..pe.ndirs)
-            .filter_map(|i| pe.dir(&p.data, i))
+            .filter_map(|i| pe.dir(p.bytes(), i))
             .map(|(_, r, s)| (r, s))
             .collect();
         // Must be the last sections both in the table and by address, and hold no directory.
@@ -732,7 +734,7 @@ fn tail(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
         p.set_u32(pe.opt + 56, size_of_image)?;
     }
 
-    let mut out = p.data[..kept_end].to_vec();
+    let mut out = p.bytes()[..kept_end].to_vec();
     let mut new_cert_at = None;
     let keep = |kind: &str| match kind {
         "symtab" => !drop_symtab,
@@ -764,7 +766,7 @@ fn tail(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
         } else if *kind == "symtab" && out.len() != r.start {
             p.set_u32(pe.coff + 8, out.len() as u32)?;
         }
-        out.extend_from_slice(&p.data[r.clone()]);
+        out.extend_from_slice(&p.bytes()[r.clone()]);
     }
     if let Some((dir_at, _)) = &cert {
         if drop_cert {
@@ -773,8 +775,7 @@ fn tail(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
             p.set_u32(*dir_at, at as u32)?;
         }
     }
-    out[..kept_end].copy_from_slice(&p.data[..kept_end]);
-    p.replace(out);
+    p.replace_tail(kept_end, &out[kept_end..]);
     Ok(kept_end)
 }
 

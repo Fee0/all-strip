@@ -38,7 +38,7 @@ fn parse_notes(p: &Patcher, range: Range<usize>, align: u64) -> Vec<Note> {
         if desc_end > range.end || name_at + namesz as usize > range.end {
             break;
         }
-        let mut name = p.data[name_at..name_at + namesz as usize].to_vec();
+        let mut name = p.bytes()[name_at..name_at + namesz as usize].to_vec();
         while name.last() == Some(&0) {
             name.pop();
         }
@@ -160,7 +160,7 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<Option<Range<usi
 
 /// Replaces the build-id with a hash of the final output (computed with the field zeroed).
 pub fn finalize_build_id(p: &mut Patcher, ctx: &mut Ctx, desc: Range<usize>) -> Result<()> {
-    let digest = hash::digest_excluding(&p.data, std::slice::from_ref(&desc));
+    let digest = hash::digest_excluding(p.bytes(), std::slice::from_ref(&desc));
     let n = p.overwrite(desc.start, &hash::stretch(&digest, desc.len()))?;
     ctx.change(
         "elf.build-id",

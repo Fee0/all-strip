@@ -127,10 +127,10 @@ pub(crate) fn run(p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
 /// The Go build ID (`actionID/contentID` hashes): the string in the text segment and every
 /// other copy of it (the ELF `.note.go.buildid`), replaced by zeros with the separators kept.
 fn go_buildid(p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
-    let mut ids: Vec<Vec<u8>> = go_buildid_span(&p.data)
+    let mut ids: Vec<Vec<u8>> = go_buildid_span(p.bytes())
         .into_iter()
-        .chain(go_note_ids(&p.data))
-        .map(|(start, len)| p.data[start..start + len].to_vec())
+        .chain(go_note_ids(p.bytes()))
+        .map(|(start, len)| p.bytes()[start..start + len].to_vec())
         .filter(|id| !id.iter().all(|&b| b == b'0' || b == b'/'))
         .collect();
     ids.dedup();
@@ -147,7 +147,7 @@ fn go_buildid(p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
             .iter()
             .map(|&b| if b == b'/' { b'/' } else { b'0' })
             .collect();
-        for hit in find_all(&p.data, &id) {
+        for hit in find_all(p.bytes(), &id) {
             n += p.overwrite(hit, &blank)?;
         }
     }
@@ -159,16 +159,16 @@ fn go_buildid(p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
 /// between the modinfo sentinels, wherever it is stored, becomes blank lines. The Go runtime
 /// still parses it (debug.ReadBuildInfo skips empty lines).
 fn go_buildinfo(p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
-    if go_buildinfo_header(&p.data).is_none() {
+    if go_buildinfo_header(p.bytes()).is_none() {
         return Ok(());
     }
     let mut spans = Vec::new();
-    for s in find_all(&p.data, MODINFO_START) {
+    for s in find_all(p.bytes(), MODINFO_START) {
         let body = s + MODINFO_START.len();
         let limit = (body + (1 << 20)).min(p.len());
-        if let Some(e) = find_all(&p.data[body..limit], MODINFO_END).first() {
+        if let Some(e) = find_all(&p.bytes()[body..limit], MODINFO_END).first() {
             let span = body..body + e;
-            if is_modinfo(&p.data[span.clone()]) {
+            if is_modinfo(&p.bytes()[span.clone()]) {
                 spans.push(span);
             }
         }

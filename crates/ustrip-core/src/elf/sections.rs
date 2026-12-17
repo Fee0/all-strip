@@ -152,8 +152,7 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
                 "removed data appended after the image",
                 trailing.len(),
             );
-            let out = p.data[..trailing.start].to_vec();
-            p.replace(out);
+            p.replace_tail(trailing.start, &[]);
         }
         return Ok(fixed_end);
     }
@@ -288,7 +287,7 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
     }
 
     // Build the tail.
-    let src = p.data.clone();
+    let src = p.bytes().to_vec();
     let mut tail: Vec<u8> = Vec::new();
     let mut new_shdrs: Vec<Shdr> = Vec::new();
     let pos = |tail: &Vec<u8>| (fixed_end + tail.len()) as u64;
@@ -316,9 +315,9 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
             if s.sh_type == SHT_SYMTAB && !identity {
                 for k in 0..(bytes.len() / ent) {
                     let at = k * ent + shndx_at;
-                    let old = u32::from(p.endian.u16(&bytes, at)?);
+                    let old = u32::from(p.endian().u16(&bytes, at)?);
                     let new = remap(old);
-                    bytes[at..at + 2].copy_from_slice(&p.endian.bytes_u16(new as u16));
+                    bytes[at..at + 2].copy_from_slice(&p.endian().bytes_u16(new as u16));
                 }
             }
             tail.extend_from_slice(&bytes);
@@ -387,7 +386,7 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
         }
         let mut table = Vec::with_capacity(table_len);
         for s in &new_shdrs {
-            table.extend_from_slice(&s.to_bytes(p.endian, elf.wide));
+            table.extend_from_slice(&s.to_bytes(p.endian(), elf.wide));
         }
         if table_in_image {
             // Fewer entries in the same place; the freed slots are zeroed.
@@ -448,9 +447,7 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
     }
 
     // The prefix comes from the patcher so it includes the recorded header edits.
-    let mut out = p.data[..fixed_end].to_vec();
-    out.extend_from_slice(&tail);
-    p.replace(out);
+    p.replace_tail(fixed_end, &tail);
     Ok(fixed_end)
 }
 

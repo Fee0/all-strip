@@ -87,9 +87,13 @@ impl Endian {
 }
 
 /// Owns the output bytes and records every in-place modification.
+///
+/// The bytes are private: every write goes through a method that records the touched range, and
+/// the only way to change the length is [`Patcher::replace_tail`], which keeps a prefix as is.
+/// The byte order is fixed when the patcher is made for a parsed file.
 pub(crate) struct Patcher {
-    pub data: Vec<u8>,
-    pub endian: Endian,
+    data: Vec<u8>,
+    endian: Endian,
     allowed: Vec<Range<usize>>,
 }
 
@@ -100,6 +104,18 @@ impl Patcher {
             endian,
             allowed: Vec::new(),
         }
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.data
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.data
+    }
+
+    pub fn endian(&self) -> Endian {
+        self.endian
     }
 
     pub fn len(&self) -> usize {
@@ -202,17 +218,26 @@ impl Patcher {
         self.fill(r, 0)
     }
 
-    /// Replaces the whole buffer (used when a non-loaded tail is rebuilt). Recorded in-place
-    /// ranges stay valid for the prefix that keeps its position.
-    pub fn replace(&mut self, data: Vec<u8>) {
-        self.data = data;
+    /// Keeps the first `keep` bytes and puts `tail` after them (an unloaded tail rebuilt, or the
+    /// file cut short when `tail` is empty). Recorded ranges stay valid for the kept prefix.
+    pub fn replace_tail(&mut self, keep: usize, tail: &[u8]) {
+        self.data.truncate(keep);
+        self.data.extend_from_slice(tail);
     }
 
-    /// Merges the recorded ranges of a sub-patcher that worked on `self.data[base..]`.
-    pub fn absorb(&mut self, base: usize, sub: &Patcher) {
+    /// Copies the bytes of `sub`, which worked on a copy of `self.bytes()[at..]`, back to `at`
+    /// with its recorded ranges. `sub` must not have grown.
+    pub fn splice(&mut self, at: usize, sub: &Patcher) -> Result<()> {
+        let total = self.data.len();
+        let dst = at
+            .checked_add(sub.len())
+            .and_then(|end| self.data.get_mut(at..end))
+            .ok_or_else(|| oob(at, sub.len(), total))?;
+        dst.copy_from_slice(&sub.data);
         for r in &sub.allowed {
-            self.allowed.push(r.start + base..r.end + base);
+            self.allowed.push(r.start + at..r.end + at);
         }
+        Ok(())
     }
 }
 

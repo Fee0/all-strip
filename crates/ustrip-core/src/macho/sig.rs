@@ -81,7 +81,7 @@ fn digest(ty: u8, data: &[u8]) -> Option<Vec<u8>> {
 pub fn rehash(p: &mut Patcher, sig: &Signature) -> Result<usize, String> {
     let mut changed = 0;
     for &cd in &sig.cds {
-        let r = |o: usize| BE.u32(&p.data, cd + o).map_err(|e| e.to_string());
+        let r = |o: usize| BE.u32(p.bytes(), cd + o).map_err(|e| e.to_string());
         let version = r(8)?;
         let hash_offset = r(16)? as usize;
         let n_slots = r(28)? as usize;
@@ -92,7 +92,7 @@ pub fn rehash(p: &mut Patcher, sig: &Signature) -> Result<usize, String> {
             return Err("scatter vectors are not supported".into());
         }
         if version >= 0x20300 {
-            let l64 = BE.u64(&p.data, cd + 56).map_err(|e| e.to_string())?;
+            let l64 = BE.u64(p.bytes(), cd + 56).map_err(|e| e.to_string())?;
             if l64 != 0 {
                 limit = l64;
             }
@@ -112,7 +112,7 @@ pub fn rehash(p: &mut Patcher, sig: &Signature) -> Result<usize, String> {
         for i in 0..n_slots {
             let start = i * page;
             let end = (start + page).min(limit);
-            let h = digest(hash_type, &p.data[start..end])
+            let h = digest(hash_type, &p.bytes()[start..end])
                 .ok_or(format!("unknown hash type {hash_type}"))?;
             if h.len() < hash_size {
                 return Err("hash size larger than the digest".into());
@@ -154,7 +154,8 @@ mod tests {
                 0,
                 "{f}: hashes differ from the linker's"
             );
-            p.data[0x1000] ^= 0xff;
+            let flipped = p.bytes()[0x1000] ^ 0xff;
+            p.write(0x1000, &[flipped]).unwrap();
             assert!(rehash(&mut p, &sig).unwrap() > 0, "{f}: edit not detected");
         }
     }

@@ -77,12 +77,12 @@ pub(super) fn run(m: &mut MachO, p: &mut Patcher, ctx: &mut Ctx) -> Result<Outco
         return Ok(none);
     }
     let nextrel = dy(m, di, 15) as usize;
-    if nextrel > 0 && p.endian == Endian::Big {
+    if nextrel > 0 && p.endian() == Endian::Big {
         decline(ctx, "big-endian external relocations are not supported");
         return Ok(none);
     }
     let esz = if m.wide { 16 } else { 12 };
-    let e = p.endian;
+    let e = p.endian();
     let syms = p.get(symoff, nsyms * esz)?.to_vec();
     let strtab = p.get(stroff, strsize)?.to_vec();
     let strx = |i: usize| e.u32(&syms, i * esz).unwrap_or(0) as usize;
@@ -100,7 +100,7 @@ pub(super) fn run(m: &mut MachO, p: &mut Patcher, ctx: &mut Ctx) -> Result<Outco
     let mut referenced = vec![false; nsyms];
     let (indoff, nind) = (dy(m, di, 12) as usize, dy(m, di, 13) as usize);
     let indirect: Vec<u32> = (0..nind)
-        .map(|k| e.u32(&p.data, indoff + 4 * k))
+        .map(|k| e.u32(p.bytes(), indoff + 4 * k))
         .collect::<Result<_>>()?;
     for &v in &indirect {
         if v & (INDIRECT_SYMBOL_LOCAL | INDIRECT_SYMBOL_ABS) == 0 && (v as usize) < nsyms {
