@@ -81,6 +81,42 @@ pub fn pe_checksum(d: &[u8], field: usize) -> u32 {
     ((sum & 0xffff) + (sum >> 16)) as u32 + d.len() as u32
 }
 
+/// A thin Mach-O that looks like Objective-C: its `__cstring` section renamed `__objc_methname`.
+pub fn as_objc(d: &[u8]) -> Vec<u8> {
+    let mut d = d.to_vec();
+    let at = d
+        .windows(16)
+        .position(|w| w == b"__cstring\0\0\0\0\0\0\0")
+        .expect("no __cstring section");
+    d[at..at + 16].copy_from_slice(b"__objc_methname\0");
+    d
+}
+
+/// A universal file of little-endian thin Mach-O slices, each at a 16 KiB boundary, as `lipo`
+/// builds it.
+pub fn fat(slices: &[&[u8]]) -> Vec<u8> {
+    const ALIGN: usize = 14;
+    let mut out = Vec::new();
+    out.extend_from_slice(&0xcafe_babeu32.to_be_bytes());
+    out.extend_from_slice(&(slices.len() as u32).to_be_bytes());
+    let mut at = 1 << ALIGN;
+    let mut body = Vec::new();
+    for s in slices {
+        // cputype and cpusubtype, then offset, size and alignment.
+        out.extend_from_slice(&u32le(s, 4).to_be_bytes());
+        out.extend_from_slice(&u32le(s, 8).to_be_bytes());
+        for v in [at, s.len(), ALIGN] {
+            out.extend_from_slice(&(v as u32).to_be_bytes());
+        }
+        body.resize(at - (1 << ALIGN), 0);
+        body.extend_from_slice(s);
+        at = (at + s.len()).next_multiple_of(1 << ALIGN);
+    }
+    out.resize(1 << ALIGN, 0);
+    out.extend_from_slice(&body);
+    out
+}
+
 /// What signtool and osslsigncode do: pad to 8 bytes, append a certificate table, point the
 /// security directory at it and update the checksum.
 pub fn sign(d: &[u8]) -> Vec<u8> {

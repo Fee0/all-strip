@@ -131,12 +131,7 @@ impl Container for Image {
                 "required by dyld for libraries; executables: macho.exported-symbols",
             );
         }
-        if ctx
-            .report
-            .toolchains
-            .iter()
-            .any(|t| matches!(t, Toolchain::Objc | Toolchain::Swift))
-        {
+        if ctx.has_toolchain(Toolchain::Objc) || ctx.has_toolchain(Toolchain::Swift) {
             ctx.residue(
                 "Objective-C and Swift metadata (class, selector and type names)",
                 "read by the runtime",

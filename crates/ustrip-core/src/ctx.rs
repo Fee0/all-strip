@@ -118,6 +118,11 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// Whether `t` was recognised in this image.
+    pub fn has_toolchain(&self, t: Toolchain) -> bool {
+        self.scope.toolchains.contains(&t)
+    }
+
     /// Whether any pass has changed this image so far.
     pub fn changed(&self) -> bool {
         self.report.changes.len() > self.scope.first_change

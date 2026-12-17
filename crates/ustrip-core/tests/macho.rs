@@ -217,6 +217,26 @@ fn fat_slices_are_processed_in_place() {
     }
 }
 
+/// Each slice of a fat file reports only its own runtimes.
+#[test]
+fn fat_slices_report_their_own_runtime_metadata() {
+    let input = fat(&[
+        &as_objc(&fixture("macho/hello-x86_64")),
+        &fixture("macho/hello-aarch64"),
+    ]);
+    let (_, report) = strip_with(&input, &preset(Preset::Default));
+    assert_eq!(report.kind, "Mach-O universal (x86_64, arm64)");
+    assert_eq!(report.toolchains, ["objc"]);
+    let objc: Vec<&str> = report
+        .residue
+        .iter()
+        .filter(|r| r.what.contains("Objective-C"))
+        .map(|r| r.what.as_str())
+        .collect();
+    assert_eq!(objc.len(), 1, "{objc:?}");
+    assert!(objc[0].starts_with("[x86_64] "));
+}
+
 #[test]
 fn go_dwarf_is_zeroed() {
     let input = fixture("macho/gohello-arm64");

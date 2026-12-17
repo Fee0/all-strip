@@ -10,7 +10,7 @@ use std::path::Path;
 
 mod common;
 
-use common::{fixture, fixtures_dir, sign};
+use common::{as_objc, fat, fixture, fixtures_dir, sign};
 use sha2::{Digest, Sha256};
 use ustrip_core::{Config, PASSES, Preset};
 
@@ -33,8 +33,8 @@ fn fixtures() -> Vec<(String, Vec<u8>)> {
     out
 }
 
-/// Inputs built from fixtures for tail layouts no fixture has: appended data and certificate
-/// tables in different orders.
+/// Inputs built from fixtures for layouts no fixture has: appended data and certificate tables in
+/// different orders, and a fat file whose slices differ.
 fn derived() -> Vec<(String, Vec<u8>)> {
     let overlay = |mut d: Vec<u8>| {
         d.extend_from_slice(b"OVERLAY-PAYLOAD-0123456789");
@@ -53,6 +53,13 @@ fn derived() -> Vec<(String, Vec<u8>)> {
         (
             "derived/elf-lib+overlay".into(),
             overlay(fixture("elf/libfix.so")),
+        ),
+        (
+            "derived/fat-objc-x86_64+arm64".into(),
+            fat(&[
+                &as_objc(&fixture("macho/hello-x86_64")),
+                &fixture("macho/hello-aarch64"),
+            ]),
         ),
     ]
 }
