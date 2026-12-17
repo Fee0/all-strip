@@ -24,6 +24,7 @@ mod macho;
 mod pass;
 mod patcher;
 mod pe;
+mod pipeline;
 mod report;
 mod scrub;
 mod toolchain;
@@ -46,9 +47,9 @@ pub fn strip(input: &[u8], config: &Config) -> Result<(Vec<u8>, Report)> {
     let format = detect(input)?;
     let mut ctx = Ctx::new(config, Report::new(format, input.len()));
     let (p, preserved_end) = match format {
-        Format::Elf => elf::run(input, &mut ctx)?,
-        Format::Pe => pe::run(input, &mut ctx)?,
-        Format::MachO => macho::run_thin(input, &mut ctx)?,
+        Format::Elf => pipeline::run::<elf::Image>(input.to_vec(), &mut ctx)?,
+        Format::Pe => pipeline::run::<pe::Image>(input.to_vec(), &mut ctx)?,
+        Format::MachO => pipeline::run::<macho::Image>(input.to_vec(), &mut ctx)?,
         Format::MachOFat => macho::run_fat(input, &mut ctx)?,
     };
 

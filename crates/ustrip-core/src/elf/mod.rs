@@ -12,61 +12,91 @@ use parse::{
     SHF_WRITE, SHT_PROGBITS,
 };
 
+use crate::bytes::Endian;
 use crate::ctx::Ctx;
 use crate::error::{Error, Result};
 use crate::patcher::Patcher;
+use crate::pipeline::Container;
 use crate::toolchain::Toolchain;
 
-/// Runs all enabled ELF passes. Returns the output and the length of the prefix that kept its
-/// position.
-pub(crate) fn run(input: &[u8], ctx: &mut Ctx) -> Result<(Patcher, usize)> {
-    let elf = Elf::parse(input)?;
-    let mut out = Patcher::new(input.to_vec(), elf.endian);
-    let p = &mut out;
-    ctx.report.kind = elf.describe();
-    if elf.e_type != ET_EXEC && elf.e_type != ET_DYN {
-        return Err(Error::Unsupported(format!(
-            "{}: only executables and shared libraries are supported",
-            elf.describe()
-        )));
+/// An ELF executable or shared library being stripped.
+pub(crate) struct Image {
+    elf: Elf,
+    /// The build-id descriptor, when `elf.build-id` derives it from the final output.
+    build_id: Option<Range<usize>>,
+}
+
+impl Container for Image {
+    fn parse(data: &[u8], _: &Ctx) -> Result<Self> {
+        let elf = Elf::parse(data)?;
+        if elf.e_type != ET_EXEC && elf.e_type != ET_DYN {
+            return Err(Error::Unsupported(format!(
+                "{}: only executables and shared libraries are supported",
+                elf.describe()
+            )));
+        }
+        Ok(Image {
+            elf,
+            build_id: None,
+        })
     }
-    crate::toolchain::detect(p.bytes(), ctx);
-    if elf.shdrs.iter().any(|s| s.name == b".rustc") {
-        ctx.toolchain(Toolchain::Rust);
+
+    fn endian(&self) -> Endian {
+        self.elf.endian
+    }
+
+    fn describe(&self) -> String {
+        self.elf.describe()
+    }
+
+    fn inspect(&mut self, _: &Patcher, ctx: &mut Ctx) {
+        if self.elf.shdrs.iter().any(|s| s.name == b".rustc") {
+            ctx.toolchain(Toolchain::Rust);
+            ctx.residue(
+                "Rust crate metadata (.rustc: item names, source file names, crate hashes)",
+                "rustc reads it to compile crates against this library",
+            );
+        }
+    }
+
+    /// In place, while the section headers still describe the file.
+    fn in_place(&mut self, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
+        dynamic::run(&self.elf, p, ctx)?;
+        self.build_id = notes::run(&self.elf, p, ctx)?;
+        Ok(())
+    }
+
+    fn readonly_ranges(&self, p: &Patcher) -> Vec<Range<usize>> {
+        readonly_ranges(&self.elf, p)
+    }
+
+    /// Unloaded sections, the section header table and appended data.
+    fn rebuild(&mut self, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
+        sections::run(&self.elf, p, ctx)
+    }
+
+    fn finalize(&mut self, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
+        if let Some(desc) = self.build_id.take() {
+            notes::finalize_build_id(p, ctx, desc)?;
+        }
+        Ok(())
+    }
+
+    fn residue(&self, ctx: &mut Ctx) {
         ctx.residue(
-            "Rust crate metadata (.rustc: item names, source file names, crate hashes)",
-            "rustc reads it to compile crates against this library",
+            "PT_INTERP, DT_NEEDED and symbol version requirements",
+            "required by the dynamic loader",
         );
+        ctx.residue(
+            "dynamic symbol names (.dynsym)",
+            "required for dynamic linking",
+        );
+        ctx.residue(
+            ".eh_frame and exception tables",
+            "required for unwinding and exceptions",
+        );
+        ctx.residue("string literals and code", "part of the program");
     }
-
-    // In place, while the section headers still describe the file.
-    dynamic::run(&elf, p, ctx)?;
-    let build_id = notes::run(&elf, p, ctx)?;
-    let ranges = readonly_ranges(&elf, p);
-    crate::scrub::run(p, ctx, &ranges)?;
-    crate::go::run(p, ctx)?;
-
-    // Structural: rebuild the unloaded tail.
-    let preserved = sections::run(&elf, p, ctx)?;
-
-    if let Some(desc) = build_id {
-        notes::finalize_build_id(p, ctx, desc)?;
-    }
-
-    ctx.residue(
-        "PT_INTERP, DT_NEEDED and symbol version requirements",
-        "required by the dynamic loader",
-    );
-    ctx.residue(
-        "dynamic symbol names (.dynsym)",
-        "required for dynamic linking",
-    );
-    ctx.residue(
-        ".eh_frame and exception tables",
-        "required for unwinding and exceptions",
-    );
-    ctx.residue("string literals and code", "part of the program");
-    Ok((out, preserved))
 }
 
 /// File ranges of loaded, read-only, non-executable data (where string literals live).

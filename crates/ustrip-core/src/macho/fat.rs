@@ -28,7 +28,7 @@ pub(crate) fn run(input: &[u8], ctx: &mut Ctx) -> Result<(Patcher, usize)> {
         let slice = p.get(off, size)?.to_vec();
         ctx.label = format!("[{}] ", arch_name(cputype));
         arches.push(arch_name(cputype));
-        let (sub, _) = super::run_slice(slice, ctx, false)?;
+        let (sub, _) = crate::pipeline::run::<super::Image>(slice, ctx)?;
         if sub.allowed().is_empty() && sub.len() == size {
             continue;
         }
