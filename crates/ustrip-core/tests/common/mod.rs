@@ -92,6 +92,54 @@ pub fn as_objc(d: &[u8]) -> Vec<u8> {
     d
 }
 
+/// The name of a 64-bit little-endian Mach-O's load command at `at` (an `lc_str` at offset 8).
+pub fn lc_name(d: &[u8], at: usize) -> Vec<u8> {
+    let start = at + u32le(d, at + 8) as usize;
+    d[start..at + u32le(d, at + 4) as usize]
+        .iter()
+        .copied()
+        .take_while(|&b| b != 0)
+        .collect()
+}
+
+/// `LC_ID_DYLIB` and the dylib loads (plain, weak, re-export, lazy, upward).
+pub const DYLIB_CMDS: [u32; 6] = [0xd, 0xc, 0x8000_0018, 0x8000_001f, 0x20, 0x8000_0023];
+
+/// A 64-bit little-endian Mach-O whose dylib command named `old` is renamed `new`, as
+/// `install_name_tool` lays it out. The load commands may grow into the header padding.
+pub fn rename_dylib(d: &[u8], old: &[u8], new: &[u8]) -> Vec<u8> {
+    let mut d = d.to_vec();
+    let (ncmds, sizeofcmds) = (u32le(&d, 16) as usize, u32le(&d, 20) as usize);
+    let mut area = Vec::new();
+    let mut at = 32;
+    let mut found = false;
+    for _ in 0..ncmds {
+        let len = u32le(&d, at + 4) as usize;
+        let mut c = d[at..at + len].to_vec();
+        if DYLIB_CMDS.contains(&u32le(&d, at)) && lc_name(&d, at) == old {
+            found = true;
+            c.truncate(24);
+            c.extend_from_slice(new);
+            c.resize(24 + (new.len() + 1).next_multiple_of(8), 0);
+            let size = c.len() as u32;
+            set_u32le(&mut c, 4, size);
+            set_u32le(&mut c, 8, 24);
+        }
+        area.extend(c);
+        at += len;
+    }
+    assert!(found, "no dylib command {}", String::from_utf8_lossy(old));
+    let end = 32 + sizeofcmds.max(area.len());
+    assert!(
+        d[32 + sizeofcmds..end].iter().all(|&b| b == 0),
+        "the header padding is too small"
+    );
+    set_u32le(&mut d, 20, area.len() as u32);
+    area.resize(end - 32, 0);
+    d[32..end].copy_from_slice(&area);
+    d
+}
+
 /// A universal file of little-endian thin Mach-O slices, each at a 16 KiB boundary, as `lipo`
 /// builds it.
 pub fn fat(slices: &[&[u8]]) -> Vec<u8> {

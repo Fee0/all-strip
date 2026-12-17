@@ -138,6 +138,22 @@ const NOT_USERS: [&[u8]; 6] = [
     b"Guest",
 ];
 
+/// The length of the account name at the start of `rest` (what follows `/home/` or `/Users/`),
+/// if it is one and `sep` ends it.
+fn user_name_len(rest: &[u8], sep: u8) -> Option<usize> {
+    let n = rest.iter().take_while(|&&b| user_char(b, sep)).count();
+    (n > 0 && n <= 64 && rest.get(n) == Some(&sep) && !NOT_USERS.contains(&&rest[..n])).then_some(n)
+}
+
+/// Whether an absolute Unix path lies in a person's home directory (`/Users/<user>/…`,
+/// `/home/<user>/…`).
+pub(crate) fn in_home_dir(path: &[u8]) -> bool {
+    [&b"/Users/"[..], b"/home/"].iter().any(|h| {
+        path.strip_prefix(*h)
+            .is_some_and(|rest| user_name_len(rest, b'/').is_some())
+    })
+}
+
 /// Home-directory prefixes: `/home/<user>/`, `/Users/<user>/`, `<drive>:\Users\<user>\` (either
 /// separator). Returns (start, len, separator) of the part to overwrite.
 fn home_prefixes(p: &Patcher, ranges: &[Range<usize>]) -> Vec<(usize, usize, u8)> {
@@ -151,18 +167,9 @@ fn home_prefixes(p: &Patcher, ranges: &[Range<usize>]) -> Vec<(usize, usize, u8)
         for at in find_in(p, ranges, needle) {
             let end = range_end(ranges, at);
             let user_start = at + needle.len();
-            let user_len = p.bytes()[user_start..end]
-                .iter()
-                .take_while(|&&b| user_char(b, sep))
-                .count();
-            if user_len == 0
-                || user_len > 64
-                || user_start + user_len >= end
-                || p.bytes()[user_start + user_len] != sep
-                || NOT_USERS.contains(&&p.bytes()[user_start..user_start + user_len])
-            {
+            let Some(user_len) = user_name_len(&p.bytes()[user_start..end], sep) else {
                 continue;
-            }
+            };
             // Windows: also the drive letter in front.
             let start = if sep == b'\\'
                 && at >= 2
@@ -265,6 +272,22 @@ mod tests {
             b"/home//x",
         ] {
             assert!(matches(s).is_empty(), "{}", String::from_utf8_lossy(s));
+        }
+    }
+
+    #[test]
+    fn home_dir_paths() {
+        assert!(in_home_dir(b"/Users/alice/build/libfoo.dylib"));
+        assert!(in_home_dir(b"/home/bob/lib/libfoo.so"));
+        for s in [
+            &b"/Users/Shared/lib/libfoo.dylib"[..],
+            b"/usr/lib/libSystem.B.dylib",
+            b"/opt/homebrew/lib/libssl.dylib",
+            b"@rpath/libfoo.dylib",
+            b"/Users/alice",
+            b"x/Users/alice/libfoo.dylib",
+        ] {
+            assert!(!in_home_dir(s), "{}", String::from_utf8_lossy(s));
         }
     }
 }

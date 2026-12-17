@@ -10,7 +10,7 @@ use std::path::Path;
 
 mod common;
 
-use common::{as_objc, fat, fixture, fixtures_dir, sign};
+use common::{as_objc, fat, fixture, fixtures_dir, rename_dylib, sign};
 use sha2::{Digest, Sha256};
 use ustrip_core::{Config, PASSES, Preset};
 
@@ -34,7 +34,7 @@ fn fixtures() -> Vec<(String, Vec<u8>)> {
 }
 
 /// Inputs built from fixtures for layouts no fixture has: appended data and certificate tables in
-/// different orders, and a fat file whose slices differ.
+/// different orders, a fat file whose slices differ, and dylib names in a home directory.
 fn derived() -> Vec<(String, Vec<u8>)> {
     let overlay = |mut d: Vec<u8>| {
         d.extend_from_slice(b"OVERLAY-PAYLOAD-0123456789");
@@ -60,6 +60,22 @@ fn derived() -> Vec<(String, Vec<u8>)> {
                 &as_objc(&fixture("macho/hello-x86_64")),
                 &fixture("macho/hello-aarch64"),
             ]),
+        ),
+        (
+            "derived/macho-lib+home-id".into(),
+            rename_dylib(
+                &fixture("macho/libfix-aarch64.dylib"),
+                b"@rpath/libfix.dylib",
+                b"/Users/al/libfix.dylib",
+            ),
+        ),
+        (
+            "derived/macho-hello+home-dep".into(),
+            rename_dylib(
+                &fixture("macho/hello-aarch64"),
+                b"@rpath/libfix.dylib",
+                b"/Users/al/libfix.dylib",
+            ),
         ),
     ]
 }

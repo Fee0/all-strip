@@ -130,6 +130,10 @@ modes!(
     MachoRpathMode for MachoRpath { DropAbsolute = "drop-absolute", Remove = "remove" }
 );
 modes!(
+    /// What `macho.dylib-paths` puts in front of a rewritten dependency's name.
+    DylibPathsMode for MachoDylibPaths { Rpath = "rpath", LoaderPath = "loader-path" }
+);
+modes!(
     /// Which paths `scrub.paths` overwrites: home directories and `--scrub-path` strings, or
     /// only the latter.
     ScrubPathsMode for ScrubPaths { Auto = "auto", Explicit = "explicit" }
@@ -511,6 +515,21 @@ passes! {
         "build directories and user names in LC_RPATH",
         "remove absolute LC_RPATH entries, or all of them",
         MachoRpathMode
+    ),
+    MachoInstallName: (
+        "macho.install-name",
+        MachO,
+        Tooling,
+        "build directory and user name in a dylib's install name (copied into every program linked against it)",
+        "rewrite an absolute LC_ID_DYLIB outside the system directories to @rpath/ plus the file name (programs linked later need a matching rpath)"
+    ),
+    MachoDylibPaths: (
+        "macho.dylib-paths",
+        MachO,
+        Risky,
+        "build directories and user names in the paths of linked dylibs",
+        "rewrite dependency paths in a home directory to @rpath/ or @loader_path/ plus the file name (dyld then looks there instead)",
+        DylibPathsMode
     ),
     MachoExportedSymbols: (
         "macho.exported-symbols",

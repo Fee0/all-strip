@@ -1,14 +1,17 @@
-//! Load commands: tool and source versions, dylib timestamps, rpaths, and writing the edited
-//! commands back into the header area.
+//! Load commands: tool and source versions, dylib timestamps and names, rpaths, and writing
+//! the edited commands back into the header area.
 
-use super::parse::{LC_BUILD_VERSION, LC_ID_DYLIB, LC_RPATH, LC_SOURCE_VERSION, MachO, Segment};
+use super::parse::{
+    Cmd, LC_BUILD_VERSION, LC_ID_DYLIB, LC_RPATH, LC_SOURCE_VERSION, MachO, Segment,
+};
 use crate::ctx::Ctx;
 use crate::error::{Error, Result};
-use crate::pass::{MachoRpathMode, PassId};
+use crate::pass::{DylibPathsMode, MachoRpathMode, PassId};
 use crate::patcher::Patcher;
+use crate::scrub::in_home_dir;
 
-/// `macho.tool-versions`, `macho.source-version`, `macho.dylib-timestamps` and `macho.rpath`,
-/// on the parsed commands.
+/// `macho.tool-versions`, `macho.source-version`, `macho.dylib-timestamps`,
+/// `macho.install-name`, `macho.dylib-paths` and `macho.rpath`, on the parsed commands.
 pub(super) fn edit(m: &mut MachO, ctx: &mut Ctx) {
     if ctx.on(PassId::MachoToolVersions) {
         if let Some(i) = m.find(LC_BUILD_VERSION) {
@@ -50,6 +53,8 @@ pub(super) fn edit(m: &mut MachO, ctx: &mut Ctx) {
             n,
         );
     }
+    install_name(m, ctx);
+    dylib_paths(m, ctx);
     if ctx.on(PassId::MachoRpath) {
         let all = ctx.mode::<MachoRpathMode>() == MachoRpathMode::Remove;
         let mut i = 0;
@@ -69,6 +74,125 @@ pub(super) fn edit(m: &mut MachO, ctx: &mut Ctx) {
             i += 1;
         }
     }
+}
+
+/// Install names under these prefixes belong to the OS, not to a build.
+const SYSTEM_PREFIXES: [&[u8]; 3] = [b"/usr/lib/", b"/System/", b"/Library/Apple/"];
+
+/// `macho.install-name`: an absolute install name (ld64's default is the `-o` path) becomes
+/// `@rpath/<name>`, the edit `install_name_tool -id` makes. dyld finds a library through the
+/// path stored in each client, so programs linked against the original keep working.
+fn install_name(m: &mut MachO, ctx: &mut Ctx) {
+    let pass = PassId::MachoInstallName;
+    for i in 0..m.cmds.len() {
+        if m.cmds[i].cmd != LC_ID_DYLIB {
+            continue;
+        }
+        let old = m.lc_str(i, 8);
+        if !old.starts_with(b"/") || SYSTEM_PREFIXES.iter().any(|p| old.starts_with(p)) {
+            continue;
+        }
+        rename(m, ctx, pass, i, &old, b"@rpath/", "install name");
+    }
+}
+
+/// `macho.dylib-paths`: dependencies in a home directory are loaded through `@rpath/` or
+/// `@loader_path/` instead, the edit `install_name_tool -change` makes. Like `-change`, this
+/// covers every kind of dylib load but not `LC_ID_DYLIB`, which is `macho.install-name`'s.
+fn dylib_paths(m: &mut MachO, ctx: &mut Ctx) {
+    let pass = PassId::MachoDylibPaths;
+    let prefix: &[u8] = match ctx.mode::<DylibPathsMode>() {
+        DylibPathsMode::Rpath => b"@rpath/",
+        DylibPathsMode::LoaderPath => b"@loader_path/",
+    };
+    let is_load = |c: &Cmd| MachO::is_dylib_cmd(c.cmd) && c.cmd != LC_ID_DYLIB;
+    for i in 0..m.cmds.len() {
+        if !is_load(&m.cmds[i]) {
+            continue;
+        }
+        let old = m.lc_str(i, 8);
+        if !in_home_dir(&old) {
+            continue;
+        }
+        // Two dependencies with the same file name from different directories would both
+        // become the same load.
+        let new = [prefix, relative_name(&old)].concat();
+        let clash =
+            (0..m.cmds.len()).any(|j| j != i && is_load(&m.cmds[j]) && m.lc_str(j, 8) == new);
+        if clash && ctx.on(pass) {
+            ctx.skip(
+                pass,
+                format!(
+                    "dependency {}: {} is already loaded",
+                    String::from_utf8_lossy(&old),
+                    String::from_utf8_lossy(&new)
+                ),
+            );
+            continue;
+        }
+        rename(m, ctx, pass, i, &old, prefix, "dependency");
+    }
+}
+
+/// Renames dylib command `i` from `old` to `prefix` + its name relative to a search
+/// directory, or reports it as kept when `pass` is off.
+fn rename(
+    m: &mut MachO,
+    ctx: &mut Ctx,
+    pass: PassId,
+    i: usize,
+    old: &[u8],
+    prefix: &[u8],
+    what: &str,
+) {
+    let old_s = String::from_utf8_lossy(old).into_owned();
+    if !ctx.on(pass) {
+        ctx.kept(pass, format!("{what} {old_s}"), None);
+        return;
+    }
+    let new = [prefix, relative_name(old)].concat();
+    let new_s = String::from_utf8_lossy(&new).into_owned();
+    if set_dylib_name(m, i, &new) {
+        ctx.change(pass, format!("{what} {old_s} -> {new_s}"), old.len());
+    } else {
+        ctx.skip(
+            pass,
+            format!("{what} {old_s}: {new_s} is longer than the load command"),
+        );
+    }
+}
+
+/// The part of a library path that stays below a search directory: from the innermost
+/// `<Name>.framework/` on (`Foo.framework/Versions/A/Foo`), else the file name.
+fn relative_name(path: &[u8]) -> &[u8] {
+    const FW: &[u8] = b".framework/";
+    let start = match path.windows(FW.len()).rposition(|w| w == FW) {
+        Some(at) => path[..at]
+            .iter()
+            .rposition(|&b| b == b'/')
+            .map_or(0, |s| s + 1),
+        None => path.iter().rposition(|&b| b == b'/').map_or(0, |s| s + 1),
+    };
+    &path[start..]
+}
+
+/// Replaces the name of dylib command `i`, laid out the way install_name_tool lays it out: the
+/// name right after the 24-byte `dylib_command`, zero-padded to 4 (32-bit) or 8 (64-bit)
+/// bytes. Timestamp and versions are kept. Returns false, changing nothing, if the command
+/// would grow: load commands are only ever rewritten in their own space.
+fn set_dylib_name(m: &mut MachO, i: usize, name: &[u8]) -> bool {
+    const DYLIB_COMMAND: usize = 24;
+    let size = DYLIB_COMMAND + (name.len() + 1).next_multiple_of(m.w());
+    if size > m.cmds[i].data.len() {
+        return false;
+    }
+    let d = &mut m.cmds[i].data;
+    d.truncate(size);
+    d[DYLIB_COMMAND..].fill(0);
+    d[DYLIB_COMMAND..DYLIB_COMMAND + name.len()].copy_from_slice(name);
+    m.set32(i, 4, size as u32);
+    m.set32(i, 8, DYLIB_COMMAND as u32);
+    true
 }
 
 /// Writes the edited commands back over the old ones (they never grow), and with

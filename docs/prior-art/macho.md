@@ -5,7 +5,9 @@ Sources read before implementing (December 2026):
 - **llvm-objcopy:** `llvm/lib/ObjCopy/MachO/MachOObjcopy.cpp`, `MachOLayoutBuilder.cpp`, `MachOWriter.cpp` (llvm-project main).
 - **cctools strip:** `misc/strip.c` (apple-oss-distributions/cctools main): the symbol selection and the indirect symbol table handling.
 
-Downloaded but not reviewed in detail: cctools `install_name_tool.c`. Not reviewed: LIEF and arwen.
+- **Install names:** cctools `misc/install_name_tool.c` (`update_load_commands`), llvm-objcopy's install-name handling in `MachOObjcopy.cpp` (`processLoadCommands`, `updateLoadCommandPayloadString`), and arwen's `arwen-macho` `patcher.rs` and `commands.rs` (December 2026).
+
+Not reviewed: LIEF.
 
 ## Symbols (`macho.stabs`, `macho.local-symbols`, `macho.exported-symbols`)
 
@@ -42,6 +44,11 @@ Downloaded but not reviewed in detail: cctools `install_name_tool.c`. Not review
 - **Dylib commands:** timestamps are set to 2 for loads and 1 for `LC_ID_DYLIB`, the values ld64 writes.
 - **`LC_SOURCE_VERSION`:** zeroed.
 - **Absolute `LC_RPATH`:** removed (risky).
+- **Install name (`macho.install-name`):** an absolute `LC_ID_DYLIB` outside `/usr/lib/`, `/System/` and `/Library/Apple/` becomes `@rpath/` plus the file name, or plus the path from the innermost `Name.framework/` on. This is `install_name_tool -id`. dyld finds a library through the name stored in each client, so existing clients are unaffected; clients linked later need a matching rpath.
+- **Dependency paths (`macho.dylib-paths`, risky):** loads in a home directory become `@rpath/` or `@loader_path/` plus the same relative name. This is `install_name_tool -change`. Like `-change`, it covers the plain, weak, re-export, lazy and upward loads, but not `LC_ID_DYLIB`. A rewrite that would make two loads name the same library is skipped.
+- **Dylib command layout:** adopted from cctools. The name follows the 24-byte `dylib_command` (name offset 24), `cmdsize` is rounded to 4 bytes for 32-bit files and 8 for 64-bit, the padding is zero, and the timestamp and version fields are kept. LLVM always rounds to 8 bytes and never resets the name offset; arwen hard-codes offset 24.
+- **Room:** cctools grows the load commands into the header padding (up to the first non-zerofill section, keeping 16 bytes for a future signature) and refuses with "larger updated load commands do not fit" otherwise. ustrip never grows commands: a rename that does not fit in its own command is skipped and reported. Replacing a home-directory path with `@rpath/` almost always shortens the name; `@loader_path/` is 6 bytes longer and can miss on short paths.
+- **Signatures:** cctools regenerates linker-signed signatures and otherwise warns that the signature is invalid; llvm-objcopy regenerates an ad-hoc one; arwen tells the user to run `codesign`. ustrip does the same as cctools through `macho.adhoc-signature`.
 - **Function starts and data-in-code:** removed (risky) and their data zeroed.
 - **Rewriting:** load commands are edited as a list and written back once into the header area, padded with zeros. `ncmds` and `sizeofcmds` are updated; nothing outside the header moves.
 

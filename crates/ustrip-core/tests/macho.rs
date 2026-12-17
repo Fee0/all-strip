@@ -5,6 +5,7 @@ use ustrip_core::Preset;
 
 const LC_SYMTAB: u32 = 0x2;
 const LC_DYSYMTAB: u32 = 0xb;
+const LC_ID_DYLIB: u32 = 0xd;
 const LC_UUID: u32 = 0x1b;
 const LC_RPATH: u32 = 0x8000_001c;
 const LC_CODE_SIGNATURE: u32 = 0x1d;
@@ -154,6 +155,155 @@ fn load_command_passes() {
     // The hash mode is a pure function of the stripped content.
     let (again, _) = strip_with(&input, &preset(Preset::Default));
     assert_eq!(out, again);
+}
+
+/// (cmd, name) of every dylib command (`LC_ID_DYLIB` and the loads).
+fn dylibs(d: &[u8]) -> Vec<(u32, Vec<u8>)> {
+    cmds(d)
+        .into_iter()
+        .filter(|(c, _)| DYLIB_CMDS.contains(c))
+        .map(|(c, at)| (c, lc_name(d, at)))
+        .collect()
+}
+
+fn id_name(d: &[u8]) -> Vec<u8> {
+    lc_name(d, cmd(d, LC_ID_DYLIB).unwrap())
+}
+
+#[test]
+fn install_name_is_rewritten_to_rpath() {
+    let lib = rename_dylib(
+        &fixture("macho/libfix-x86_64.dylib"),
+        b"@rpath/libfix.dylib",
+        b"/Users/al/libfix.dylib",
+    );
+    let (out, report) = strip_with(&lib, &preset(Preset::Default));
+    assert_eq!(id_name(&out), b"@rpath/libfix.dylib");
+    assert!(!contains(&out, b"/Users/al/"), "old install name left");
+    let at = cmd(&out, LC_ID_DYLIB).unwrap();
+    assert_eq!(u32le(&out, at + 4), 48, "cmdsize: 24 + name rounded to 8");
+    assert_eq!(u32le(&out, at + 8), 24, "name offset");
+    let lib_at = cmd(&lib, LC_ID_DYLIB).unwrap();
+    assert_eq!(
+        &out[at + 16..at + 24],
+        &lib[lib_at + 16..lib_at + 24],
+        "versions kept"
+    );
+    assert!(report.changes.iter().any(|c| c.pass == "macho.install-name"
+        && c.what == "install name /Users/al/libfix.dylib -> @rpath/libfix.dylib"));
+    object::File::parse(&*out).unwrap();
+    // A second run finds nothing left to do.
+    let (_, again) = strip_with(&out, &only(&["macho.install-name"]));
+    assert!(!again.changed());
+
+    // Off: reported as kept.
+    let mut c = preset(Preset::Default);
+    c.disable("macho.install-name").unwrap();
+    let (out, report) = strip_with(&lib, &c);
+    assert_eq!(id_name(&out), b"/Users/al/libfix.dylib");
+    assert!(
+        report
+            .residue
+            .iter()
+            .any(|r| r.what == "install name /Users/al/libfix.dylib"
+                && r.why.contains("enable macho.install-name"))
+    );
+}
+
+#[test]
+fn install_name_edge_cases() {
+    let lib = fixture("macho/libfix-x86_64.dylib");
+    let run = |name: &[u8]| {
+        let (out, report) = strip_with(
+            &rename_dylib(&lib, b"@rpath/libfix.dylib", name),
+            &only(&["macho.install-name"]),
+        );
+        (id_name(&out), report)
+    };
+    // Frameworks keep their bundle layout below the rpath.
+    let (name, _) = run(b"/Users/al/F.framework/F");
+    assert_eq!(name, b"@rpath/F.framework/F");
+    // System libraries and names already relative are left alone.
+    for keep in [&b"/usr/lib/libfix.dylib"[..], b"@loader_path/fix.dylib"] {
+        let (name, report) = run(keep);
+        assert_eq!(name, keep);
+        assert!(!report.changed());
+    }
+    // A short absolute name whose rewrite would not fit is skipped, not grown.
+    let (name, report) = run(b"/a/libfix.dylib");
+    assert_eq!(name, b"/a/libfix.dylib");
+    assert!(report.skipped.iter().any(
+        |s| s.pass == "macho.install-name" && s.reason.contains("longer than the load command")
+    ));
+}
+
+#[test]
+fn dependency_paths_are_rewritten_only_when_enabled() {
+    let input = rename_dylib(
+        &fixture("macho/hello-x86_64"),
+        b"@rpath/libfix.dylib",
+        b"/Users/al/libfix.dylib",
+    );
+    let before = dylibs(&input);
+    // Risky: off by default, and reported as kept.
+    let (out, report) = strip_with(&input, &preset(Preset::Default));
+    assert_eq!(dylibs(&out), before);
+    assert!(
+        report
+            .residue
+            .iter()
+            .any(|r| r.what == "dependency /Users/al/libfix.dylib")
+    );
+
+    // Only the home-directory dependency changes; libSystem stays.
+    let (out, _) = strip_with(&input, &only(&["macho.dylib-paths"]));
+    let after = dylibs(&out);
+    assert_eq!(after.len(), before.len());
+    for ((c0, n0), (c1, n1)) in before.iter().zip(&after) {
+        assert_eq!(c0, c1);
+        if n0.starts_with(b"/Users/") {
+            assert_eq!(n1, b"@rpath/libfix.dylib");
+        } else {
+            assert_eq!(n1, n0, "{}", String::from_utf8_lossy(n0));
+        }
+    }
+    object::File::parse(&*out).unwrap();
+
+    // loader-path: the libSystem command has room for the longer name, the libfix one has not
+    // and is skipped.
+    let system = before
+        .iter()
+        .find(|(_, n)| n.starts_with(b"/usr/lib/"))
+        .unwrap()
+        .1
+        .clone();
+    let mut c = only(&["macho.dylib-paths"]);
+    c.set_mode("macho.dylib-paths", "loader-path").unwrap();
+    let (out, report) = strip_with(
+        &rename_dylib(&input, &system, b"/Users/al/libSystem.B.dylib"),
+        &c,
+    );
+    let names: Vec<_> = dylibs(&out).into_iter().map(|(_, n)| n).collect();
+    assert!(names.contains(&b"@loader_path/libSystem.B.dylib".to_vec()));
+    assert!(names.contains(&b"/Users/al/libfix.dylib".to_vec()));
+    assert!(report.skipped.iter().any(|s| s.reason
+        == "dependency /Users/al/libfix.dylib: @loader_path/libfix.dylib is longer than the load command"));
+
+    // Two home-directory dependencies with the same file name: the second is skipped.
+    let twice = rename_dylib(&input, &system, b"/Users/al/x/libfix.dylib");
+    let (out, report) = strip_with(&twice, &only(&["macho.dylib-paths"]));
+    let names: Vec<_> = dylibs(&out).into_iter().map(|(_, n)| n).collect();
+    assert!(names.contains(&b"@rpath/libfix.dylib".to_vec()));
+    assert_eq!(
+        names.iter().filter(|n| n.starts_with(b"/Users/")).count(),
+        1
+    );
+    assert!(
+        report
+            .skipped
+            .iter()
+            .any(|s| s.reason.contains("is already loaded"))
+    );
 }
 
 #[test]

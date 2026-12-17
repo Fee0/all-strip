@@ -112,6 +112,8 @@ Passes also decline on their own when they would break the binary at hand. For e
 | `macho.code-signature` | risky | off | Remove LC_CODE_SIGNATURE and the signature (arm64 binaries will not run until re-signed). | Signing identifier, Team ID, certificate chain, entitlements |
 | `macho.adhoc-signature` | safe | on | Recompute the page hashes of an ad-hoc (linker) signature after other edits; other signatures are left invalid with a warning. | Nothing; keeps edited arm64 binaries launchable |
 | `macho.rpath` | risky | off | Remove absolute LC_RPATH entries, or all of them. Modes: `drop-absolute`, `remove` (default `drop-absolute`). | Build directories and user names in LC_RPATH |
+| `macho.install-name` | tooling | on | Rewrite an absolute LC_ID_DYLIB outside the system directories to @rpath/ plus the file name (programs linked later need a matching rpath). | Build directory and user name in a dylib's install name (copied into every program linked against it) |
+| `macho.dylib-paths` | risky | off | Rewrite dependency paths in a home directory to @rpath/ or @loader_path/ plus the file name (dyld then looks there instead). Modes: `rpath`, `loader-path` (default `rpath`). | Build directories and user names in the paths of linked dylibs |
 | `macho.exported-symbols` | risky | off | Remove external symbols from the symbol table of executables (dlsym from plugins may break). | Names of exported functions in executables |
 
 #### All formats
