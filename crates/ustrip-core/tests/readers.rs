@@ -18,31 +18,42 @@ use std::process::{Command, Stdio};
 use common::{configs, inputs};
 use sha2::{Digest, Sha256};
 
-/// Known complaints: the inputs they occur for, the tool, a part of the masked message, and why.
-const KNOWN: &[(&[&str], &str, &str, &str)] = &[
-    (
-        &[
+/// A complaint found so far: where it occurs, a part of the masked message, and why.
+struct Known {
+    inputs: &'static [&'static str],
+    /// The configs whose (distinct) outputs draw it.
+    configs: &'static [&'static str],
+    tool: &'static str,
+    part: &'static str,
+    why: &'static str,
+}
+
+const KNOWN: &[Known] = &[
+    Known {
+        inputs: &[
             "pe/standalone-i686.exe",
             "derived/pe-mingw+sig",
             "derived/pe-mingw+sig+overlay",
             "derived/pe-mingw+overlay+sig",
             "derived/pe-dll+sig",
         ],
-        "llvm-readobj",
-        "",
-        "bug: pe.coff-symbols removes the COFF string table, but kept sections with long names \
-         (`/4`: .eh_frame of i686 MinGW, and the debug sections zeroed in place in signed \
-         files) still refer to it, so llvm-readobj cannot read the file",
-    ),
-    (
-        &["elf/standalone-aarch64", "elf/standalone-ppc64be"],
-        "llvm-readobj",
-        "unable to get section index for symbol",
-        "bug: a removed section's STT_SECTION symbol stays in .symtab with st_shndx 0 \
-         (objcopy drops it); seen when .symtab is kept",
-    ),
-    (
-        &[
+        configs: &["default", "max", "pe.coff-symbols"],
+        tool: "llvm-readobj",
+        part: "Invalid data was encountered while parsing the file",
+        why: "bug: pe.coff-symbols removes the COFF string table, but kept sections with long \
+              names (`/4`: .eh_frame of i686 MinGW, debug sections zeroed in place) still refer \
+              to it, so llvm-readobj cannot read the file",
+    },
+    Known {
+        inputs: &["elf/standalone-aarch64", "elf/standalone-ppc64be"],
+        configs: &["elf.comment", "elf.debug"],
+        tool: "llvm-readobj",
+        part: "unable to get section index for symbol with st_shndx = # (SHN_UNDEF)",
+        why: "bug: a removed section's STT_SECTION symbol stays in a kept .symtab with \
+              st_shndx 0 (objcopy drops it)",
+    },
+    Known {
+        inputs: &[
             "elf/hello",
             "elf/exc",
             "elf/rhello",
@@ -50,11 +61,12 @@ const KNOWN: &[(&[&str], &str, &str, &str)] = &[
             "elf/standalone-static",
             "derived/elf-hello+overlay",
         ],
-        "eu-elflint",
-        "unknown object file note type",
-        "elf.gnu-property (risky, off by default) neutralises .note.gnu.property by setting its \
-         type to 0, which elflint does not know",
-    ),
+        configs: &["max", "elf.gnu-property"],
+        tool: "eu-elflint",
+        part: "unknown object file note type # with owner name 'GNU'",
+        why: "elf.gnu-property (risky, off by default) neutralises .note.gnu.property by setting \
+              its type to 0, which elflint does not know",
+    },
 ];
 
 struct Tool {
@@ -128,7 +140,7 @@ fn complaints(tool: &Tool, exe: &Path, file: &Path) -> BTreeSet<String> {
         })
         .map(|l| mask(&l.replace(&*file, "FILE")))
         .collect();
-    if !out.status.success() && !tool.stdout {
+    if !out.status.success() && !tool.stdout && set.is_empty() {
         set.insert(format!("exit status {:?}", out.status.code()));
     }
     set
@@ -171,7 +183,7 @@ fn readers_find_nothing_new() {
     std::fs::create_dir_all(&dir).unwrap();
     let configs = configs();
     let inputs = inputs();
-    let problems: Vec<(String, &str, String)> = std::thread::scope(|s| {
+    let found: Vec<(String, &str, &str, String)> = std::thread::scope(|s| {
         let handles: Vec<_> = inputs
             .iter()
             .enumerate()
@@ -201,8 +213,7 @@ fn readers_find_nothing_new() {
                                 continue;
                             }
                             for c in complaints(tool, exe, &dst).difference(before) {
-                                let input = name.clone();
-                                problems.push((input, tool.name, format!("[{cname}] {c}")));
+                                problems.push((name.clone(), cname.as_str(), tool.name, c.clone()));
                             }
                         }
                         let _ = std::fs::remove_file(&dst);
@@ -218,25 +229,30 @@ fn readers_find_nothing_new() {
     });
     let _ = std::fs::remove_dir_all(&dir);
     let mut used = vec![false; KNOWN.len()];
-    let problems: Vec<String> = problems
+    let mut problems: Vec<String> = found
         .into_iter()
-        .filter(|(input, tool, msg)| {
-            let k = KNOWN.iter().position(|(inputs, t, part, _)| {
-                inputs.contains(&input.as_str()) && t == tool && msg.contains(part)
+        .filter(|(input, config, tool, msg)| {
+            let k = KNOWN.iter().position(|k| {
+                k.inputs.contains(&input.as_str())
+                    && k.configs.contains(config)
+                    && k.tool == *tool
+                    && msg.contains(k.part)
             });
             if let Some(k) = k {
                 used[k] = true;
             }
             k.is_none()
         })
-        .map(|(input, tool, msg)| format!("{input} {tool}: {msg}"))
+        .map(|(input, config, tool, msg)| format!("{input} [{config}] {tool}: {msg}"))
         .collect();
-    for (k, (_, tool, part, why)) in KNOWN.iter().enumerate() {
-        assert!(used[k], "stale KNOWN entry ({tool}, {part:?}): {why}");
+    for (k, known) in KNOWN.iter().enumerate() {
+        if !used[k] {
+            problems.push(format!("stale KNOWN entry ({}): {}", known.tool, known.why));
+        }
     }
     assert!(
         problems.is_empty(),
-        "{} new complaints:\n{}",
+        "{} problems:\n{}",
         problems.len(),
         problems
             .iter()
