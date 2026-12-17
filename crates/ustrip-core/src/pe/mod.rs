@@ -17,11 +17,25 @@ use parse::{
 
 use crate::bytes::{Endian, span};
 use crate::ctx::Ctx;
+use crate::env::Env;
 use crate::error::Result;
 use crate::pass::PassId;
 use crate::patcher::Patcher;
 use crate::pipeline::Container;
 use crate::toolchain::Toolchain;
+
+/// The environment the optional header's subsystem names (values from the PE format spec).
+fn subsystem_env(data: &[u8], pe: &Pe) -> Env {
+    match Endian::Little.u16(data, pe.opt + parse::opt_hdr::SUBSYSTEM) {
+        Ok(2 | 3) => Env::Windows,
+        Ok(1) => Env::WindowsNative,
+        Ok(9) => Env::WindowsCe,
+        Ok(10..=13) => Env::Efi,
+        Ok(14) => Env::Xbox,
+        Ok(16) => Env::WindowsBoot,
+        _ => Env::Unknown,
+    }
+}
 
 /// A PE executable or DLL being stripped.
 pub(crate) struct Image {
@@ -31,6 +45,7 @@ pub(crate) struct Image {
     original_checksum: u32,
     /// The Rich header, between the DOS stub and the PE header.
     rich: Option<Range<usize>>,
+    env: Env,
 }
 
 impl Container for Image {
@@ -38,6 +53,7 @@ impl Container for Image {
         let pe = Pe::parse(data)?;
         Ok(Image {
             original_checksum: pe.checksum,
+            env: subsystem_env(data, &pe),
             pe,
             rich: None,
         })
@@ -52,6 +68,7 @@ impl Container for Image {
     }
 
     fn inspect(&mut self, p: &Patcher, ctx: &mut Ctx) {
+        ctx.set_env(self.env);
         self.rich = header::rich_range(&self.pe, p);
         if self.rich.is_some() {
             ctx.toolchain(Toolchain::Msvc);

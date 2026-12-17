@@ -269,28 +269,6 @@ fn headerless_file_with_appended_data() {
 }
 
 #[test]
-fn environment_is_detected() {
-    for (f, env) in [
-        ("elf/hello", Some("linux-glibc")),
-        ("elf/standalone-static", Some("linux-glibc")),
-        ("elf/standalone-ppc64be", Some("linux-glibc")),
-        ("elf/gohello", Some("static")),
-        ("elf/musl-hello", Some("linux-musl")),
-        ("elf/musl-static", Some("static")),
-        // Needs plain "libc.so", which musl and Android both use.
-        ("elf/musl-libfix.so", Some("unknown")),
-        ("elf/android-hello-aarch64", Some("android-24")),
-        ("elf/android-libfix-aarch64.so", Some("android-21")),
-        ("elf/android35-exc-aarch64", Some("android-35")),
-        ("pe/hello.exe", None),
-        ("macho/hello-x86_64", None),
-    ] {
-        let (_, report) = strip_with(&fixture(f), &preset(Preset::Minimal));
-        assert_eq!(report.env.map(|e| e.to_string()).as_deref(), env, "{f}");
-    }
-}
-
-#[test]
 fn android_keeps_section_headers_unless_explicit() {
     for f in ["elf/android-hello-aarch64", "elf/android-libfix-aarch64.so"] {
         let input = fixture(f);

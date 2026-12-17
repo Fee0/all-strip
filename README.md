@@ -177,7 +177,8 @@ Object files, core dumps and static archives are rejected.
 - On Android, `elf.section-headers` declines: bionic's linker refuses libraries without section headers and reads them when it starts a program itself. `elf.dynstr-slack` knows Android's packed relocation tags (`DT_ANDROID_RELA` and others), which mean nothing elsewhere.
 - Every changed Android output gets the checks of bionic's linker that an edit can affect: the section header entry size, a non-zero `e_shstrndx`, and a `.dynamic` section header that matches `PT_DYNAMIC` and links to a string table the file holds. An output fails only if its input passed; an input that already fails gets a warning. Nothing has been run on an Android device; the tests check instead that everything bionic links with is unchanged.
 - musl: no pass needed an exception, and the musl fixtures run unchanged after stripping in the Linux suite (`test-linux.sh` installs musl's loader, so it needs network access).
-- PE and Mach-O have no environment detection yet.
+- PE: from the subsystem field. The values are `windows` (GUI and console), `windows-native` (drivers and native programs), `windows-boot`, `efi`, `windows-ce`, `xbox` and `unknown`.
+- Mach-O: from `LC_BUILD_VERSION` or the older `LC_VERSION_MIN_*` commands, with the minimum OS version: `macos-14.0`, `ios-17.4`, `ios-simulator-17.0`, `maccatalyst-14.0`, and likewise for tvOS, watchOS, visionOS, bridgeOS and DriverKit. The slices of a fat file are merged: the same platform keeps the lowest minimum version, different platforms give `unknown`.
 
 ## Development
 

@@ -58,6 +58,10 @@ pub const LC_SOURCE_VERSION: u32 = 0x2a;
 pub const LC_DYLIB_CODE_SIGN_DRS: u32 = 0x2b;
 pub const LC_LINKER_OPTIMIZATION_HINT: u32 = 0x2e;
 pub const LC_BUILD_VERSION: u32 = 0x32;
+pub const LC_VERSION_MIN_MACOSX: u32 = 0x24;
+pub const LC_VERSION_MIN_IPHONEOS: u32 = 0x25;
+pub const LC_VERSION_MIN_TVOS: u32 = 0x2f;
+pub const LC_VERSION_MIN_WATCHOS: u32 = 0x30;
 pub const LC_DYLD_EXPORTS_TRIE: u32 = 0x33 | LC_REQ_DYLD;
 pub const LC_DYLD_CHAINED_FIXUPS: u32 = 0x34 | LC_REQ_DYLD;
 

@@ -31,6 +31,7 @@ pub mod opt_hdr {
     pub const SIZE_OF_IMAGE: usize = 56;
     pub const SIZE_OF_HEADERS: usize = 60;
     pub const CHECKSUM: usize = 64;
+    pub const SUBSYSTEM: usize = 68;
     pub const DLL_CHARACTERISTICS: usize = 70;
     pub const NUMBER_OF_RVA_AND_SIZES_PE32: usize = 92;
     pub const NUMBER_OF_RVA_AND_SIZES_PE32PLUS: usize = 108;

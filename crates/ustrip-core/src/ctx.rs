@@ -102,9 +102,12 @@ impl<'a> Ctx<'a> {
         self.residue(what, why);
     }
 
-    /// Records the environment the file is built for.
+    /// Records the environment the file is built for; the slices of a fat file are merged.
     pub fn set_env(&mut self, env: Env) {
-        self.report.env = Some(env);
+        self.report.env = Some(match self.report.env {
+            Some(e) => e.merge(env),
+            None => env,
+        });
     }
 
     pub fn warn(&mut self, msg: impl Into<String>) {

@@ -61,7 +61,7 @@ Each entry has either a `report` or an `error`.
 |---|---|---|
 | `format` | string | `elf`, `pe`, `macho` or `macho-fat`. |
 | `kind` | string | Short human-readable description, such as `PE32+ x86_64 DLL` or `Mach-O universal (x86_64, arm64)`. |
-| `env` | string, optional | The loader the file is built for, detected from the file: `linux-glibc`, `linux-musl`, `android` or `android-<api>`, `freebsd`, `static` (no dynamic loader) or `unknown`. ELF only for now; absent for other formats. |
+| `env` | string, optional | The environment the file is built for, detected from the file. ELF: `linux-glibc`, `linux-musl`, `android` or `android-<api>`, `freebsd`, `static` (no dynamic loader). PE, by subsystem: `windows` (GUI or console), `windows-native` (drivers), `windows-boot`, `efi`, `windows-ce`, `xbox`. Mach-O: the platform and minimum OS version, such as `macos-14.0`, `ios-17.4`, `ios-simulator-17.0`, `maccatalyst-14.0`, `tvos`, `watchos`, `visionos`, `driverkit`; a fat file whose slices name different platforms is `unknown`. Any format: `unknown` when the file does not tell. |
 | `toolchains` | array of strings | Toolchains and runtimes recognised in the input: `rust`, `go`, `msvc`, `mingw`, `dotnet`, `swift`, `objc`, `pyinstaller`. |
 | `input_size` | integer | Bytes. |
 | `output_size` | integer | Bytes. Equals `input_size` when only in-place edits were made. |

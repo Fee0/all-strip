@@ -5,6 +5,7 @@
 //! signature at its end is removed. Fat files are processed slice by slice at fixed offsets.
 
 mod commands;
+mod env;
 mod fat;
 mod linkedit;
 pub(crate) mod parse;
@@ -23,6 +24,7 @@ use parse::{
 
 use crate::bytes::Endian;
 use crate::ctx::Ctx;
+use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::patcher::Patcher;
 use crate::pipeline::Container;
@@ -38,6 +40,7 @@ pub(crate) struct Image {
     /// Segments as parsed from the input.
     segs: Vec<Segment>,
     signature: Option<sig::Signature>,
+    env: Env,
 }
 
 impl Container for Image {
@@ -55,7 +58,13 @@ impl Container for Image {
             let r = m.linkedit_data(i);
             sig::parse(data, r.start, r.len())
         });
-        Ok(Image { m, segs, signature })
+        let env = env::detect(&m);
+        Ok(Image {
+            m,
+            segs,
+            signature,
+            env,
+        })
     }
 
     fn endian(&self) -> Endian {
@@ -67,6 +76,7 @@ impl Container for Image {
     }
 
     fn inspect(&mut self, _: &Patcher, ctx: &mut Ctx) {
+        ctx.set_env(self.env);
         for s in self.segs.iter().flat_map(|s| s.sections.iter()) {
             if s.sectname.starts_with(b"__swift5") {
                 ctx.toolchain(Toolchain::Swift);

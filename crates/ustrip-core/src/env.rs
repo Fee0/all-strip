@@ -1,4 +1,5 @@
-//! The runtime environment a binary is built for: which loader and C library will run it.
+//! The runtime environment a binary is built for: which loader and C library will run it, which
+//! Apple platform, or which Windows subsystem.
 //!
 //! Most passes touch only data no loader reads, and those are safe everywhere. The few that
 //! touch what a loader reads or checks consult the environment, detected from the file itself,
@@ -23,6 +24,22 @@ pub enum Env {
     /// An executable linked statically, naming no C library (Go, static musl): the kernel loads
     /// it alone, with no dynamic loader involved.
     Static,
+    /// An Apple platform, from `LC_BUILD_VERSION` or `LC_VERSION_MIN_*`. `min` is the minimum
+    /// OS version, encoded as major << 16 | minor << 8 | patch (0 when the file gives none).
+    Apple {
+        platform: ApplePlatform,
+        min: u32,
+    },
+    /// Windows in user mode: the GUI and console subsystems (no different for a DLL).
+    Windows,
+    /// Windows' native subsystem: kernel-mode drivers and native programs such as smss.exe.
+    WindowsNative,
+    /// The Windows boot environment (boot applications such as winload).
+    WindowsBoot,
+    /// UEFI firmware: applications, boot service and runtime drivers, option ROMs.
+    Efi,
+    WindowsCe,
+    Xbox,
     /// Nothing in the file tells which loader runs it.
     Unknown,
 }
@@ -30,6 +47,84 @@ pub enum Env {
 impl Env {
     pub fn is_android(self) -> bool {
         matches!(self, Env::Android { .. })
+    }
+
+    /// The environment of a file whose images say `self` and `other` (the slices of a fat
+    /// Mach-O file): the same platform with the lower minimum version, or unknown.
+    pub(crate) fn merge(self, other: Env) -> Env {
+        match (self, other) {
+            _ if self == other => self,
+            (
+                Env::Apple {
+                    platform: a,
+                    min: x,
+                },
+                Env::Apple {
+                    platform: b,
+                    min: y,
+                },
+            ) if a == b => Env::Apple {
+                platform: a,
+                min: x.min(y),
+            },
+            _ => Env::Unknown,
+        }
+    }
+}
+
+/// Apple platforms by their `LC_BUILD_VERSION` id (LLVM `BinaryFormat/MachO.def`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApplePlatform {
+    MacOs,
+    Ios,
+    TvOs,
+    WatchOs,
+    BridgeOs,
+    MacCatalyst,
+    IosSimulator,
+    TvOsSimulator,
+    WatchOsSimulator,
+    DriverKit,
+    VisionOs,
+    VisionOsSimulator,
+}
+
+impl ApplePlatform {
+    pub(crate) fn from_id(id: u32) -> Option<ApplePlatform> {
+        use ApplePlatform::*;
+        Some(match id {
+            1 => MacOs,
+            2 => Ios,
+            3 => TvOs,
+            4 => WatchOs,
+            5 => BridgeOs,
+            6 => MacCatalyst,
+            7 => IosSimulator,
+            8 => TvOsSimulator,
+            9 => WatchOsSimulator,
+            10 => DriverKit,
+            11 => VisionOs,
+            12 => VisionOsSimulator,
+            _ => return None,
+        })
+    }
+
+    fn name(self) -> &'static str {
+        use ApplePlatform::*;
+        match self {
+            MacOs => "macos",
+            Ios => "ios",
+            TvOs => "tvos",
+            WatchOs => "watchos",
+            BridgeOs => "bridgeos",
+            MacCatalyst => "maccatalyst",
+            IosSimulator => "ios-simulator",
+            TvOsSimulator => "tvos-simulator",
+            WatchOsSimulator => "watchos-simulator",
+            DriverKit => "driverkit",
+            VisionOs => "visionos",
+            VisionOsSimulator => "visionos-simulator",
+        }
     }
 }
 
@@ -42,6 +137,21 @@ impl fmt::Display for Env {
             Env::Android { api: None } => f.write_str("android"),
             Env::FreeBsd => f.write_str("freebsd"),
             Env::Static => f.write_str("static"),
+            Env::Apple { platform, min: 0 } => f.write_str(platform.name()),
+            Env::Apple { platform, min } => {
+                let (major, minor, patch) = (min >> 16, min >> 8 & 0xff, min & 0xff);
+                write!(f, "{}-{major}.{minor}", platform.name())?;
+                if patch != 0 {
+                    write!(f, ".{patch}")?;
+                }
+                Ok(())
+            }
+            Env::Windows => f.write_str("windows"),
+            Env::WindowsNative => f.write_str("windows-native"),
+            Env::WindowsBoot => f.write_str("windows-boot"),
+            Env::Efi => f.write_str("efi"),
+            Env::WindowsCe => f.write_str("windows-ce"),
+            Env::Xbox => f.write_str("xbox"),
             Env::Unknown => f.write_str("unknown"),
         }
     }

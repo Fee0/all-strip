@@ -186,3 +186,27 @@ pub fn sign(d: &[u8]) -> Vec<u8> {
     set_u32le(&mut out, opt + 64, sum);
     out
 }
+
+/// A copy of a thin little-endian 64-bit Mach-O file whose LC_BUILD_VERSION names another
+/// platform (by its id) and minimum OS version.
+pub fn set_platform(d: &[u8], platform: u32, minos: u32) -> Vec<u8> {
+    let mut out = d.to_vec();
+    let mut at = 32;
+    for _ in 0..u32le(d, 16) {
+        if u32le(d, at) == 0x32 {
+            set_u32le(&mut out, at + 8, platform);
+            set_u32le(&mut out, at + 12, minos);
+            return out;
+        }
+        at += u32le(d, at + 4) as usize;
+    }
+    panic!("no LC_BUILD_VERSION");
+}
+
+/// A copy of a PE file with another subsystem in its optional header.
+pub fn set_subsystem(d: &[u8], subsystem: u16) -> Vec<u8> {
+    let mut out = d.to_vec();
+    let at = opt_header(d).0 + 68;
+    out[at..at + 2].copy_from_slice(&subsystem.to_le_bytes());
+    out
+}
