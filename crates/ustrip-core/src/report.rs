@@ -3,6 +3,7 @@
 use serde::Serialize;
 
 use crate::detect::Format;
+use crate::env::Env;
 use crate::pass::PassId;
 use crate::toolchain::Toolchain;
 
@@ -37,6 +38,10 @@ pub struct Report {
     pub format: Format,
     /// Short description such as `ELF64 x86_64 shared library`.
     pub kind: String,
+    /// The loader and C library the file is built for (ELF only so far): `linux-glibc`,
+    /// `linux-musl`, `android` or `android-<api>`, `freebsd`, `static` or `unknown`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env: Option<Env>,
     /// Toolchains and runtimes recognised in the input (`rust`, `go`, `msvc`, ...).
     pub toolchains: Vec<Toolchain>,
     pub input_size: usize,
@@ -53,6 +58,7 @@ impl Report {
         Report {
             format,
             kind: String::new(),
+            env: None,
             toolchains: Vec::new(),
             input_size,
             output_size: 0,

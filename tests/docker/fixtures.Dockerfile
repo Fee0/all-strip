@@ -23,3 +23,11 @@ RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-to
 # The fixtures are built by a user called alice so that they contain realistic home-directory
 # paths (/home/alice/..., /Users/alice/...) for the scrubbing passes to find.
 RUN useradd -m alice && mkdir -p /Users && ln -s /home/alice /Users/alice
+
+# Android and musl fixtures: the NDK's clang links against bionic, musl-gcc against musl.
+ARG NDK_VERSION=r27c
+RUN apt-get update && apt-get install -y --no-install-recommends musl-tools unzip \
+    && rm -rf /var/lib/apt/lists/* \
+    && curl -fsSL -o /tmp/ndk.zip "https://dl.google.com/android/repository/android-ndk-${NDK_VERSION}-linux.zip" \
+    && unzip -q /tmp/ndk.zip -d /opt && rm /tmp/ndk.zip \
+    && ln -s "/opt/android-ndk-${NDK_VERSION}" /opt/android-ndk

@@ -1,9 +1,12 @@
 //! ELF passes.
 
 mod dynamic;
+mod env;
 mod notes;
 pub(crate) mod parse;
 mod sections;
+
+pub(crate) use env::check_bionic;
 
 use std::ops::Range;
 
@@ -14,6 +17,7 @@ use parse::{
 
 use crate::bytes::Endian;
 use crate::ctx::Ctx;
+use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::patcher::Patcher;
 use crate::pipeline::Container;
@@ -24,6 +28,8 @@ pub(crate) struct Image {
     elf: Elf,
     /// The build-id descriptor, when `elf.build-id` derives it from the final output.
     build_id: Option<Range<usize>>,
+    /// The loader that runs the file, detected in `inspect`.
+    env: Env,
 }
 
 impl Container for Image {
@@ -38,6 +44,7 @@ impl Container for Image {
         Ok(Image {
             elf,
             build_id: None,
+            env: Env::Unknown,
         })
     }
 
@@ -49,7 +56,9 @@ impl Container for Image {
         self.elf.describe()
     }
 
-    fn inspect(&mut self, _: &Patcher, ctx: &mut Ctx) {
+    fn inspect(&mut self, p: &Patcher, ctx: &mut Ctx) {
+        self.env = env::detect(&self.elf, p);
+        ctx.set_env(self.env);
         if self.elf.shdrs.iter().any(|s| s.name == b".rustc") {
             ctx.toolchain(Toolchain::Rust);
             ctx.residue(
@@ -72,7 +81,13 @@ impl Container for Image {
 
     /// Unloaded sections, the section header table and appended data.
     fn rebuild(&mut self, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
-        sections::SectionPlan::new(&self.elf, p.len(), ctx.cfg).apply(&self.elf, p, ctx)
+        let plan = sections::SectionPlan::new(&self.elf, p.len(), ctx.cfg, self.env);
+        if plan.drops_headers() && self.env.is_android() {
+            ctx.warn(
+                "Android's linker refuses to load a library without section headers (\"has no section headers\"), and reads them when it starts a program itself (linker64 <program>)",
+            );
+        }
+        plan.apply(&self.elf, p, ctx)
     }
 
     fn finalize(&mut self, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {

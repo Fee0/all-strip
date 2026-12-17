@@ -267,3 +267,73 @@ fn headerless_file_with_appended_data() {
     let (out, _) = strip_with(&input, &preset(Preset::Max));
     assert!(!contains(&out, b"APPENDED"));
 }
+
+#[test]
+fn environment_is_detected() {
+    for (f, env) in [
+        ("elf/hello", Some("linux-glibc")),
+        ("elf/standalone-static", Some("linux-glibc")),
+        ("elf/standalone-ppc64be", Some("linux-glibc")),
+        ("elf/gohello", Some("static")),
+        ("elf/musl-hello", Some("linux-musl")),
+        ("elf/musl-static", Some("static")),
+        // Needs plain "libc.so", which musl and Android both use.
+        ("elf/musl-libfix.so", Some("unknown")),
+        ("elf/android-hello-aarch64", Some("android-24")),
+        ("elf/android-libfix-aarch64.so", Some("android-21")),
+        ("pe/hello.exe", None),
+        ("macho/hello-x86_64", None),
+    ] {
+        let (_, report) = strip_with(&fixture(f), &preset(Preset::Minimal));
+        assert_eq!(report.env.map(|e| e.to_string()).as_deref(), env, "{f}");
+    }
+}
+
+#[test]
+fn android_keeps_section_headers_unless_explicit() {
+    for f in ["elf/android-hello-aarch64", "elf/android-libfix-aarch64.so"] {
+        let input = fixture(f);
+        // Even max keeps them; the output passes the checks bionic's linker makes.
+        let (out, report) = strip_with(&input, &preset(Preset::Max));
+        assert!(shoff_shnum(&out).1 > 0, "{f}");
+        assert!(
+            report
+                .skipped
+                .iter()
+                .any(|s| s.pass == "elf.section-headers" && s.reason.starts_with("Android")),
+            "{f}: {:?}",
+            report.skipped
+        );
+        assert!(report.changes.iter().any(|c| c.pass == "elf.debug"), "{f}");
+        // Enabled by name they go, with a warning.
+        let (out, report) = strip_with(&input, &only(&["elf.section-headers"]));
+        assert_eq!(shoff_shnum(&out).1, 0, "{f}");
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("Android's linker")),
+            "{f}: {:?}",
+            report.warnings
+        );
+    }
+}
+
+/// An Android library whose .dynamic section header no longer matches PT_DYNAMIC is refused,
+/// as bionic's linker refuses it (API level 26 and later).
+#[test]
+fn android_output_is_checked_like_bionic_does() {
+    let mut input = fixture("elf/android-libfix-aarch64.so");
+    let (shoff, shnum) = shoff_shnum(&input);
+    let dynamic = (0..shnum as usize)
+        .map(|i| shoff as usize + 64 * i)
+        .find(|&at| u32le(&input, at + 4) == 6)
+        .expect("no .dynamic section header");
+    let off = u64le(&input, dynamic + 24);
+    input[dynamic + 24..dynamic + 32].copy_from_slice(&(off + 8).to_le_bytes());
+    let err = ustrip_core::strip(&input, &preset(Preset::Default)).unwrap_err();
+    assert!(
+        err.to_string().contains("Android's linker would refuse"),
+        "{err}"
+    );
+}

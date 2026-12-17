@@ -3,6 +3,7 @@
 use std::ops::Range;
 
 use super::parse::{EM_AARCH64, EM_MIPS, EM_PPC, EM_PPC64, Elf, PT_DYNAMIC, SHT_DYNSYM};
+use crate::bytes::cstr;
 use crate::ctx::Ctx;
 use crate::error::Result;
 use crate::pass::{ElfRpathMode, PassId};
@@ -74,6 +75,21 @@ struct Dynamic {
 /// File range of the dynamic string table (DT_STRTAB, DT_STRSZ), if any.
 pub(super) fn dynstr_range(elf: &Elf, p: &Patcher) -> Option<Range<usize>> {
     read_dynamic(elf, p).ok().flatten().map(|d| d.strtab)
+}
+
+/// The DT_NEEDED library names, in order (empty without a readable dynamic section).
+pub(super) fn needed(elf: &Elf, p: &Patcher) -> Vec<Vec<u8>> {
+    let Ok(Some(d)) = read_dynamic(elf, p) else {
+        return Vec::new();
+    };
+    d.entries
+        .iter()
+        .filter(|e| e.0 == DT_NEEDED)
+        .filter_map(|e| {
+            let at = d.strtab.start.checked_add(usize::try_from(e.1).ok()?)?;
+            cstr(p.bytes(), at, d.strtab.end).map(<[u8]>::to_vec)
+        })
+        .collect()
 }
 
 fn read_dynamic(elf: &Elf, p: &Patcher) -> Result<Option<Dynamic>> {

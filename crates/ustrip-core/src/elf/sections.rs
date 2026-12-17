@@ -15,6 +15,7 @@ use super::parse::{
 use crate::bytes::align_up;
 use crate::config::Config;
 use crate::ctx::Ctx;
+use crate::env::Env;
 use crate::error::{Result, malformed};
 use crate::pass::PassId;
 use crate::patcher::Patcher;
@@ -110,7 +111,7 @@ struct Rebuild {
 }
 
 impl SectionPlan {
-    pub(super) fn new(elf: &Elf, len: usize, cfg: &Config) -> SectionPlan {
+    pub(super) fn new(elf: &Elf, len: usize, cfg: &Config, env: Env) -> SectionPlan {
         let image_end = elf.image_end() as usize;
         let n = elf.shdrs.len();
         let has_headers = n > 0;
@@ -223,7 +224,12 @@ impl SectionPlan {
         let mut drop_headers = false;
         if cfg.on(PassId::ElfSectionHeaders) {
             let explicit = cfg.explicit(PassId::ElfSectionHeaders);
-            if elf.is_library() && !explicit {
+            if env.is_android() && !explicit {
+                skips.push((
+                    PassId::ElfSectionHeaders,
+                    "Android: bionic's linker refuses libraries without section headers, and reads them when it starts a program itself (enable the pass explicitly to remove them)".into(),
+                ));
+            } else if elf.is_library() && !explicit {
                 skips.push((
                     PassId::ElfSectionHeaders,
                     "shared library: linkers need its section headers (enable the pass explicitly to remove them)".into(),
@@ -321,6 +327,11 @@ impl SectionPlan {
                 drop_trailing,
             }),
         )
+    }
+
+    /// Whether the plan removes the section header table.
+    pub(super) fn drops_headers(&self) -> bool {
+        matches!(&self.action, Action::Rebuild(r) if r.drop_headers)
     }
 
     /// Carries out the plan. Returns the end of the preserved prefix.
@@ -590,6 +601,7 @@ impl Rebuild {
 mod tests {
     use super::{Action, SectionPlan, classify};
     use crate::config::{Config, Preset};
+    use crate::env::Env;
     use crate::elf::parse::Elf;
     use crate::pass::PassId;
 
@@ -606,7 +618,12 @@ mod tests {
         let mut data = fixture("elf/hello");
         data.extend_from_slice(b"PAYLOAD");
         let elf = Elf::parse(&data).unwrap();
-        let plan = SectionPlan::new(&elf, data.len(), &Config::preset(Preset::Default));
+        let plan = SectionPlan::new(
+            &elf,
+            data.len(),
+            &Config::preset(Preset::Default),
+            Env::Unknown,
+        );
         assert!(matches!(&plan.action, Action::ZeroInPlace(s) if !s.is_empty()));
         assert!(
             plan.skips
@@ -616,7 +633,7 @@ mod tests {
 
         let mut cfg = Config::preset(Preset::Default);
         cfg.enable("elf.trailing-data").unwrap();
-        let plan = SectionPlan::new(&elf, data.len(), &cfg);
+        let plan = SectionPlan::new(&elf, data.len(), &cfg, Env::Unknown);
         let Action::Rebuild(r) = &plan.action else {
             panic!("expected a rebuild: {plan:?}")
         };

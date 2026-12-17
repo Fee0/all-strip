@@ -1,7 +1,7 @@
 # Test fixtures. Built by tests/fixtures/build.sh (Docker) and tests/fixtures/build-msvc.ps1.
 # Columns: path  host  [dependency...]
-#   host: the platform that can run the fixture (linux-x86_64, windows-x86_64, macos-x86_64,
-#         macos-aarch64), or `lib` for libraries that are only loaded by other fixtures, or
+#   host: the platform that can run the fixture (linux-x86_64, linux-x86_64-musl (needs musl's
+#         loader installed), windows-x86_64, macos-x86_64, macos-aarch64), or `lib` for libraries that are only loaded by other fixtures, or
 #         `none` for fixtures that are only checked structurally.
 #   dependencies are stripped with the same settings and copied next to the fixture before it runs.
 elf/hello                  linux-x86_64   elf/libfix.so
@@ -17,6 +17,11 @@ elf/libinterp.so           none
 elf/librdylib.so           none
 elf/rpath-merge            linux-x86_64   elf/libinit.so
 elf/libinit.so             lib
+elf/musl-hello             linux-x86_64-musl elf/musl-libfix.so=libfix.so
+elf/musl-libfix.so         lib
+elf/musl-static            linux-x86_64
+elf/android-hello-aarch64  none
+elf/android-libfix-aarch64.so none
 pe/hello.exe               windows-x86_64 pe/fix.dll
 pe/fix.dll                 lib
 pe/exc.exe                 windows-x86_64

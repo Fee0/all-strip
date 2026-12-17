@@ -1,6 +1,7 @@
 //! Per-run context handed to passes: configuration lookups and report recording.
 
 use crate::config::Config;
+use crate::env::Env;
 use crate::pass::{Mode, PassId};
 use crate::report::{Change, Report, Residue, Skip};
 use crate::toolchain::Toolchain;
@@ -99,6 +100,11 @@ impl<'a> Ctx<'a> {
             None => format!("kept (enable {pass})"),
         };
         self.residue(what, why);
+    }
+
+    /// Records the environment the file is built for.
+    pub fn set_env(&mut self, env: Env) {
+        self.report.env = Some(env);
     }
 
     pub fn warn(&mut self, msg: impl Into<String>) {

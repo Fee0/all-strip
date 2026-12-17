@@ -1,8 +1,10 @@
 #!/bin/sh
 # Builds the ustrip test fixtures. Runs inside the ustrip-fixtures image as user alice:
-#   docker run --rm -u alice -v "$PWD/tests/fixtures:/fixtures" ustrip-fixtures sh /fixtures/build.sh
-# Outputs go to tests/fixtures/bin/{elf,pe,macho}.
+#   docker run --rm -u alice -v "$PWD/tests/fixtures:/fixtures" ustrip-fixtures sh /fixtures/build.sh [section...]
+# Sections: elf pe macho android musl (default: all). Outputs go to tests/fixtures/bin/{elf,pe,macho}.
 set -eu
+SECTIONS=${*:-elf pe macho android musl}
+want() { case " $SECTIONS " in *" $1 "*) return 0;; *) return 1;; esac; }
 
 W=/home/alice/work
 M=/Users/alice/work          # same directory, macOS-style path for Mach-O builds
@@ -12,6 +14,7 @@ mkdir -p "$O/elf" "$O/pe" "$O/macho" "$W/lib"
 export HOME=/home/alice GOFLAGS=-buildvcs=false GOCACHE=/home/alice/.cache/go GOTOOLCHAIN=local
 S="$W/src"
 
+if want elf; then
 echo "== ELF"
 gcc -O1 -g -fPIC -shared -Wl,--build-id -o "$O/elf/libfix.so" "$S/lib.c"
 cp "$O/elf/libfix.so" "$W/lib/"
@@ -34,6 +37,9 @@ gcc -O1 -o "$O/elf/rpath-merge" "$S/rpath-merge.c" -L"$O/elf" -linit \
     -Wl,--disable-new-dtags -Wl,-rpath,'$ORIGIN':/home/alice/work/init
 (cd "$S/gohello" && go build -o "$O/elf/gohello" .)
 
+fi
+
+if want pe; then
 echo "== PE"
 x86_64-w64-mingw32-gcc -O1 -g -shared -o "$O/pe/fix.dll" "$S/lib.c" -Wl,--out-implib,"$W/lib/libfix.dll.a"
 x86_64-w64-mingw32-gcc -O1 -g -o "$O/pe/hello.exe" "$S/hello.c" -L"$W/lib" -lfix
@@ -54,6 +60,9 @@ cp "$W/signed.exe" "$O/pe/standalone-signed.exe"
 cp "$O/pe/standalone-stripped.exe" "$O/pe/standalone-overlay.exe"
 printf 'OVERLAY-PAYLOAD-alice-0123456789' >> "$O/pe/standalone-overlay.exe"
 
+fi
+
+if want macho; then
 echo "== Mach-O"
 cd "$M"
 for arch in x86_64 aarch64; do
@@ -70,6 +79,30 @@ LIPO=$(command -v llvm-lipo || ls /usr/lib/llvm-*/bin/llvm-lipo | head -n1)
     "$(zig cc -target aarch64-macos -O1 -o "$W/sa-aarch64" "$M/src/standalone.c" && echo "$W/sa-aarch64")"
 (cd "$M/src/gohello" && GOOS=darwin GOARCH=arm64 go build -o "$O/macho/gohello-arm64" .)
 (cd "$M/src/gohello" && GOOS=darwin GOARCH=amd64 go build -ldflags=-w -o "$O/macho/gohello-x86_64" .)
+fi
+
+if want android; then
+echo "== Android (NDK, bionic)"
+# Built for arm64, the main Android ABI; nothing here can run them, so they are checked
+# structurally. The library targets an older API level than the program.
+NDK_BIN=/opt/android-ndk/toolchains/llvm/prebuilt/linux-x86_64/bin
+mkdir -p "$W/android"
+"$NDK_BIN/aarch64-linux-android21-clang" -O1 -g -fPIC -shared -Wl,-soname,libfix.so \
+    -o "$O/elf/android-libfix-aarch64.so" "$S/lib.c"
+cp "$O/elf/android-libfix-aarch64.so" "$W/android/libfix.so"
+"$NDK_BIN/aarch64-linux-android24-clang" -O1 -g -o "$O/elf/android-hello-aarch64" "$S/hello.c" \
+    -L"$W/android" -lfix -Wl,-rpath,/home/alice/work/android
+fi
+
+if want musl; then
+echo "== musl"
+mkdir -p "$W/musl"
+musl-gcc -O1 -g -fPIC -shared -Wl,-soname,libfix.so -o "$O/elf/musl-libfix.so" "$S/lib.c"
+cp "$O/elf/musl-libfix.so" "$W/musl/libfix.so"
+musl-gcc -O1 -g -o "$O/elf/musl-hello" "$S/hello.c" -L"$W/musl" -lfix \
+    -Wl,-rpath,'$ORIGIN':/home/alice/work/musl
+musl-gcc -O1 -g -static -o "$O/elf/musl-static" "$S/standalone.c"
+fi
 
 rm -rf "$W"
 echo "== done"

@@ -14,6 +14,7 @@
       "report": {
         "format": "elf",
         "kind": "ELF64 x86_64 executable",
+        "env": "linux-glibc",
         "toolchains": ["rust"],
         "input_size": 3866520,
         "output_size": 433352,
@@ -60,6 +61,7 @@ Each entry has either a `report` or an `error`.
 |---|---|---|
 | `format` | string | `elf`, `pe`, `macho` or `macho-fat`. |
 | `kind` | string | Short human-readable description, such as `PE32+ x86_64 DLL` or `Mach-O universal (x86_64, arm64)`. |
+| `env` | string, optional | The loader the file is built for, detected from the file: `linux-glibc`, `linux-musl`, `android` or `android-<api>`, `freebsd`, `static` (no dynamic loader) or `unknown`. ELF only for now; absent for other formats. |
 | `toolchains` | array of strings | Toolchains and runtimes recognised in the input: `rust`, `go`, `msvc`, `mingw`, `dotnet`, `swift`, `objc`, `pyinstaller`. |
 | `input_size` | integer | Bytes. |
 | `output_size` | integer | Bytes. Equals `input_size` when only in-place edits were made. |

@@ -82,7 +82,8 @@ pub fn print_text(path: &Path, r: &Report, dry_run: bool) {
         let names: Vec<&str> = r.toolchains.iter().map(|t| t.as_str()).collect();
         format!(", toolchains: {}", names.join(", "))
     };
-    println!("{}: {}{}", path.display(), r.kind, toolchains);
+    let env = r.env.map(|e| format!(", for {e}")).unwrap_or_default();
+    println!("{}: {}{}{}", path.display(), r.kind, env, toolchains);
     let verb = if dry_run { "would " } else { "" };
     for c in &r.changes {
         println!(

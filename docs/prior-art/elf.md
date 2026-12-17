@@ -78,3 +78,13 @@ Sources read before implementing (December 2026):
 **How sstrip does it:** it drops anything after the image implicitly.
 
 **What ustrip does:** this is a separate, risky pass. It removes only bytes that no segment, section or section header table covers.
+
+## Target environments (Android, musl)
+
+Sources read (December 2026): bionic's `android-changes-for-ndk-developers.md`, `linker/linker_phdr.cpp` (`ElfReader::VerifyElfHeader`, `ReadSectionHeaders`, `ReadDynamicSection`) and `linker/linker_main.cpp`.
+
+- **Section headers on Android:** "Missing Section Headers (Enforced for API level >= 24)". In the current code `ReadSectionHeaders` fails with "has no section headers" whatever the target API level, and from API 26 `VerifyElfHeader` also rejects a wrong `e_shentsize` or a zero `e_shstrndx`. `ReadDynamicSection` finds `.dynamic` through the section headers and, from API 26, requires its offset and size to match `PT_DYNAMIC` and its link to be a string table.
+- **Which files that covers:** `ElfReader` reads every library the linker loads. The kernel maps a program started normally, and the linker then takes its program headers from the auxiliary vector, so the section headers of a program are only read when it is started through the linker (`linker64 <program>`). ustrip keeps them on both, unless the pass is named explicitly, and then warns.
+- **Detection:** the NDK's crt objects add `.note.android.ident` (name `Android`, type 1, API level in the descriptor) to programs and libraries; the interpreter `/system/bin/linker64` identifies programs without it. A library that needs only `libc.so` can be for musl or for Android and is reported as `unknown`.
+- **musl:** its loader reads neither section headers nor `.note.ABI-tag`, and supports `$ORIGIN`; no pass needs an exception. The musl fixtures run in the Linux suite.
+- **What general tools do:** GNU strip, llvm-objcopy, sstrip and patchelf know file formats and CPUs, not loaders. Android's guidance is to drop build steps that strip section headers; the environment knowledge lives in the build systems (Soong, `dh_strip`, `find-debuginfo`) that choose the flags.

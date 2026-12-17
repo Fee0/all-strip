@@ -69,6 +69,9 @@ fn host_can_run(host: &str) -> bool {
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
     match host {
         "linux-x86_64" => os == "linux" && arch == "x86_64",
+        "linux-x86_64-musl" => {
+            os == "linux" && arch == "x86_64" && Path::new("/lib/ld-musl-x86_64.so.1").exists()
+        }
         "windows-x86_64" => os == "windows" && arch == "x86_64",
         "macos-x86_64" | "macos-any" => os == "macos",
         "macos-aarch64" => os == "macos" && arch == "aarch64",

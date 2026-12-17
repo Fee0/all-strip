@@ -17,6 +17,7 @@ mod config;
 mod ctx;
 mod detect;
 mod elf;
+mod env;
 mod error;
 mod go;
 mod hash;
@@ -32,6 +33,7 @@ mod validate;
 
 pub use config::{Config, Preset, ScrubPath};
 pub use detect::{Format, detect};
+pub use env::Env;
 pub use error::{Error, Result};
 pub use pass::{PASSES, PassId, PassInfo, Risk, Target};
 pub use report::{Change, Report, Residue, Skip};
@@ -64,6 +66,9 @@ pub fn strip(input: &[u8], config: &Config) -> Result<(Vec<u8>, Report)> {
     if report.changed() && config.validates() {
         validate::check_preserved(input, p.bytes(), preserved, p.allowed())?;
         validate::check_parses(p.bytes(), format)?;
+        if report.env.is_some_and(Env::is_android) {
+            elf::check_bionic(p.bytes())?;
+        }
     }
     let out = if report.changed() {
         p.into_bytes()
