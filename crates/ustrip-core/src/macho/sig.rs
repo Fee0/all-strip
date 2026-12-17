@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256, Sha384};
 use super::parse::{LC_CODE_SIGNATURE, MachO, Segment};
 use crate::bytes::{Endian, align_up};
 use crate::ctx::Ctx;
+use crate::env::Env;
 use crate::error::{Error, Result, malformed};
 use crate::pass::PassId;
 use crate::patcher::Patcher;
@@ -153,19 +154,27 @@ pub(super) fn remove(
     p: &mut Patcher,
     ctx: &mut Ctx,
     segs: &[Segment],
+    env: Env,
 ) -> Result<Option<usize>> {
     let mut truncate_at = None;
     let mut remove_sig = ctx.on(PassId::MachoCodeSignature);
-    if remove_sig
-        && m.needs_signature()
-        && !ctx.explicit(PassId::MachoCodeSignature)
-        && m.find(LC_CODE_SIGNATURE).is_some()
-    {
-        ctx.skip(
-            PassId::MachoCodeSignature,
-            "arm64 code must be signed to run; enable the pass explicitly and re-sign afterwards",
-        );
-        remove_sig = false;
+    let required = match env.apple_device() {
+        Some(device) => Some(format!(
+            "{} runs only code signed with an Apple-issued certificate",
+            device.marketing_name()
+        )),
+        None => m
+            .needs_signature()
+            .then(|| "arm64 code must be signed to run".to_string()),
+    };
+    if let (true, Some(why)) = (remove_sig, required) {
+        if !ctx.explicit(PassId::MachoCodeSignature) && m.find(LC_CODE_SIGNATURE).is_some() {
+            ctx.skip(
+                PassId::MachoCodeSignature,
+                format!("{why}; enable the pass explicitly and re-sign afterwards"),
+            );
+            remove_sig = false;
+        }
     }
     if let (true, Some(i)) = (remove_sig, m.find(LC_CODE_SIGNATURE)) {
         let sig = m.linkedit_data(i);
@@ -202,7 +211,7 @@ pub(super) fn remove(
 
 /// For a signature still in the output: refreshes an ad-hoc one when anything `changed`, or
 /// warns that it is stale, and reports the signing identifier as residue.
-pub(super) fn after_edits(p: &mut Patcher, ctx: &mut Ctx, s: &Signature, changed: bool) {
+pub(super) fn after_edits(p: &mut Patcher, ctx: &mut Ctx, s: &Signature, changed: bool, env: Env) {
     // The signature never moves, so the parsed code directory offsets are still valid.
     if changed {
         if s.adhoc && ctx.on(PassId::MachoAdhocSignature) {
@@ -218,6 +227,11 @@ pub(super) fn after_edits(p: &mut Patcher, ctx: &mut Ctx, s: &Signature, changed
             }
         } else if s.adhoc {
             ctx.warn("the ad-hoc code signature is now invalid; re-sign with `codesign -s - -f` (arm64 will not run it otherwise)");
+        } else if let Some(device) = env.apple_device() {
+            ctx.warn(format!(
+                "the code signature is now invalid; {} will not run the file until it is re-signed with an Apple-issued certificate",
+                device.marketing_name()
+            ));
         } else {
             ctx.warn(
                 "the code signature is now invalid; re-sign the binary before distributing it",

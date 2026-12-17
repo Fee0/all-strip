@@ -179,6 +179,8 @@ Object files, core dumps and static archives are rejected.
 - musl: no pass needed an exception, and the musl fixtures run unchanged after stripping in the Linux suite (`test-linux.sh` installs musl's loader, so it needs network access).
 - PE: from the subsystem field. The values are `windows` (GUI and console), `windows-native` (drivers and native programs), `windows-boot`, `efi`, `windows-ce`, `xbox` and `unknown`.
 - Mach-O: from `LC_BUILD_VERSION` or the older `LC_VERSION_MIN_*` commands, with the minimum OS version: `macos-14.0`, `ios-17.4`, `ios-simulator-17.0`, `maccatalyst-14.0`, and likewise for tvOS, watchOS, visionOS, bridgeOS and DriverKit. The slices of a fat file are merged: the same platform keeps the lowest minimum version, different platforms give `unknown`.
+- Apple's device platforms (iOS, tvOS, watchOS, visionOS) run only code signed with an Apple-issued certificate, so `macho.code-signature` declines there on every architecture, not only arm64, and a stale signature gets a warning naming the platform.
+- Windows loads only signed drivers, Secure Boot starts only signed UEFI images, and images marked `FORCE_INTEGRITY` load only with a valid signature: for these, a stale or removed Authenticode signature gets a warning that says so. On a driver, turning off `pe.checksum` gets a warning too, since Windows checks the checksum of drivers when it loads them. No PE pass declines: there is nothing to refresh, and a changed image's signature is invalid whether it is kept or not.
 
 ## Development
 

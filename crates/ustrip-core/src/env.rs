@@ -49,6 +49,14 @@ impl Env {
         matches!(self, Env::Android { .. })
     }
 
+    /// The Apple device platform the file is built for, if it is built for one.
+    pub fn apple_device(self) -> Option<ApplePlatform> {
+        match self {
+            Env::Apple { platform, .. } if platform.is_device() => Some(platform),
+            _ => None,
+        }
+    }
+
     /// The environment of a file whose images say `self` and `other` (the slices of a fat
     /// Mach-O file): the same platform with the lower minimum version, or unknown.
     pub(crate) fn merge(self, other: Env) -> Env {
@@ -107,6 +115,33 @@ impl ApplePlatform {
             12 => VisionOsSimulator,
             _ => return None,
         })
+    }
+
+    /// A device platform: it runs only code signed with an Apple-issued certificate (Apple
+    /// Platform Security, "App code signing process in iOS, iPadOS, tvOS, watchOS and visionOS").
+    /// Simulators and Mac Catalyst run on macOS.
+    pub fn is_device(self) -> bool {
+        use ApplePlatform::*;
+        matches!(self, Ios | TvOs | WatchOs | BridgeOs | VisionOs)
+    }
+
+    /// The name Apple gives it.
+    pub fn marketing_name(self) -> &'static str {
+        use ApplePlatform::*;
+        match self {
+            MacOs => "macOS",
+            Ios => "iOS",
+            TvOs => "tvOS",
+            WatchOs => "watchOS",
+            BridgeOs => "bridgeOS",
+            MacCatalyst => "Mac Catalyst",
+            IosSimulator => "the iOS Simulator",
+            TvOsSimulator => "the tvOS Simulator",
+            WatchOsSimulator => "the watchOS Simulator",
+            DriverKit => "DriverKit",
+            VisionOs => "visionOS",
+            VisionOsSimulator => "the visionOS Simulator",
+        }
     }
 
     fn name(self) -> &'static str {

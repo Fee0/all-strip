@@ -7,6 +7,7 @@ Sources read before implementing (December 2026):
 - **ducible:** `src/ducible/patch_image.cpp` (jasonwhite/ducible, archived 2023).
 - **osslsigncode:** `pe.c` (mtrojnar/osslsigncode master), signature removal.
 - **Research notes:** for the Rich header (bytepointer, VB2019 paper), msvcpp-normalize-pe and the PE format specification.
+- **Target environments:** the PE format specification (MicrosoftDocs `pe-format.md`: subsystem values, `CheckSum`, `FORCE_INTEGRITY`), Microsoft's kernel-mode code signing policy, LLVM `BinaryFormat/COFF.h`, and EDK2's `BasePeCoffLib/BasePeCoff.c` and `DxeImageVerificationLib.c` (December 2026).
 
 ## Rich header (`pe.rich-header`)
 
@@ -118,3 +119,15 @@ ustrip moves DLLs to MSVC's default base: `0x180000000` for PE32+, `0x10000000` 
 - DLLs that import `cygwin1.dll` or `msys-2.0.dll`, because fork() relies on their distinct bases, which is why Cygwin ships `rebaseall`.
 
 Images with stripped relocations or other relocation kinds are always left alone.
+
+## Target environments (subsystems)
+
+**Detection:** the optional header's subsystem field. GUI (2) and console (3) are one environment, `windows`: the difference means nothing to the loader, and for a DLL nothing at all. Native (1) is `windows-native`, EFI applications, drivers and ROMs (10 to 13) are `efi`, and the boot application (16), Windows CE (9) and Xbox (14) have their own values. OS/2, POSIX and the rest are `unknown`.
+
+**What depends on it:** only signatures and the checksum. No pass declines.
+
+- **Drivers:** the specification says the checksum of all drivers is checked when they load. When `pe.checksum` is off and a changed driver had a non-zero checksum, ustrip warns. Windows loads only signed kernel-mode drivers (Microsoft's code signing policy), so a stale or removed signature gets a warning that says so.
+- **`FORCE_INTEGRITY`** (DllCharacteristics 0x80, "Code Integrity checks are enforced"): the same warning on any subsystem.
+- **UEFI:** EDK2's loader reads neither the checksum nor anything ustrip zeroes. It skips a debug directory whose RVA is 0 and reads only CodeView entries. With Secure Boot on, `DxeImageVerificationLib` refuses an image whose signature fails, so the warning names Secure Boot.
+- **Declining is no help:** a changed image's signature is invalid whether it is kept or removed, and unlike Mach-O's ad-hoc signatures there is nothing ustrip can refresh. So `pe.authenticode` warns rather than declines.
+- **Not checked:** the .NET strong-name hash, and whether native programs other than drivers (smss.exe) are verified the same way. None of this was run on Windows in kernel mode or under UEFI.

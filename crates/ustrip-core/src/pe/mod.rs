@@ -11,8 +11,8 @@ mod timestamps;
 use std::ops::Range;
 
 use parse::{
-    DIR_CLR, Pe, SCN_CNT_INITIALIZED_DATA, SCN_MEM_DISCARDABLE, SCN_MEM_EXECUTE, SCN_MEM_WRITE,
-    checksum,
+    DIR_CLR, DLL_FORCE_INTEGRITY, Pe, SCN_CNT_INITIALIZED_DATA, SCN_MEM_DISCARDABLE,
+    SCN_MEM_EXECUTE, SCN_MEM_WRITE, checksum,
 };
 
 use crate::bytes::{Endian, span};
@@ -46,6 +46,26 @@ pub(crate) struct Image {
     /// The Rich header, between the DOS stub and the PE header.
     rich: Option<Range<usize>>,
     env: Env,
+    /// The input carries an Authenticode signature.
+    signed: bool,
+    /// `IMAGE_DLLCHARACTERISTICS_FORCE_INTEGRITY`: Windows loads the image only with a valid
+    /// signature (PE format spec: "Code Integrity checks are enforced").
+    force_integrity: bool,
+}
+
+impl Image {
+    /// Why the image does not load without a valid signature, if it does not.
+    fn signature_required(&self) -> Option<&'static str> {
+        if self.force_integrity {
+            Some("Windows loads this image only with a valid signature (FORCE_INTEGRITY)")
+        } else if self.env == Env::WindowsNative {
+            Some("Windows loads kernel-mode drivers only when they are signed")
+        } else if self.env == Env::Efi {
+            Some("with Secure Boot on, the firmware starts it only with a valid signature")
+        } else {
+            None
+        }
+    }
 }
 
 impl Container for Image {
@@ -54,6 +74,10 @@ impl Container for Image {
         Ok(Image {
             original_checksum: pe.checksum,
             env: subsystem_env(data, &pe),
+            signed: pe.cert(data).is_some(),
+            force_integrity: Endian::Little
+                .u16(data, pe.opt + parse::opt_hdr::DLL_CHARACTERISTICS)
+                .is_ok_and(|c| c & DLL_FORCE_INTEGRITY != 0),
             pe,
             rich: None,
         })
@@ -134,10 +158,28 @@ impl Container for Image {
             let n = p.overwrite(pe.checksum_at(), &sum.to_le_bytes())?;
             ctx.change(PassId::PeChecksum, "checksum recomputed", n);
         }
-        if pe.cert(p.bytes()).is_some() && ctx.changed() {
-            ctx.warn(
-                "the Authenticode signature is now invalid (enable pe.authenticode to remove it)",
-            );
+        // The PE format spec: the checksum of every driver is checked at load time.
+        if self.env == Env::WindowsNative
+            && !ctx.on(PassId::PeChecksum)
+            && self.original_checksum != 0
+            && ctx.changed()
+        {
+            ctx.warn("the checksum is now wrong, and Windows checks it when it loads a driver (enable pe.checksum)");
+        }
+        let still_signed = pe.cert(p.bytes()).is_some();
+        if self.signed && (ctx.changed() || !still_signed) {
+            match self.signature_required() {
+                Some(why) if still_signed => ctx.warn(format!(
+                    "the Authenticode signature is now invalid, and {why}; re-sign the file"
+                )),
+                Some(why) => ctx.warn(format!(
+                    "the Authenticode signature was removed, and {why}; re-sign the file"
+                )),
+                None if still_signed => ctx.warn(
+                    "the Authenticode signature is now invalid (enable pe.authenticode to remove it)",
+                ),
+                None => {}
+            }
         }
         Ok(())
     }

@@ -223,3 +223,51 @@ fn overlay_keeps_its_offset() {
         );
     }
 }
+
+/// Drivers, UEFI images under Secure Boot and images marked FORCE_INTEGRITY load only with a
+/// valid signature, and Windows checks the checksum of drivers.
+#[test]
+fn images_that_need_a_valid_signature() {
+    let signed = fixture("pe/standalone-signed.exe");
+    let warnings = |d: &[u8], cfg: &ustrip_core::Config| strip_with(d, cfg).1.warnings;
+    let has = |w: &[String], s: &str| assert!(w.iter().any(|w| w.contains(s)), "{s}: {w:?}");
+
+    has(
+        &warnings(&signed, &preset(Preset::Default)),
+        "enable pe.authenticode to remove it",
+    );
+    assert!(warnings(&signed, &only(&["pe.authenticode"])).is_empty());
+
+    let driver = set_subsystem(&signed, 1);
+    has(
+        &warnings(&driver, &preset(Preset::Default)),
+        "is now invalid, and Windows loads kernel-mode drivers only when they are signed",
+    );
+    has(
+        &warnings(&driver, &only(&["pe.authenticode"])),
+        "was removed, and Windows loads kernel-mode drivers only when they are signed",
+    );
+    let mut no_checksum = preset(Preset::Default);
+    no_checksum.disable("pe.checksum").unwrap();
+    has(
+        &warnings(&driver, &no_checksum),
+        "Windows checks it when it loads a driver",
+    );
+    assert!(
+        !warnings(&driver, &preset(Preset::Default))
+            .iter()
+            .any(|w| w.contains("checksum"))
+    );
+
+    has(
+        &warnings(&set_subsystem(&signed, 10), &preset(Preset::Default)),
+        "with Secure Boot on",
+    );
+
+    let mut integrity = signed.clone();
+    integrity[opt_header(&signed).0 + 70] |= 0x80;
+    has(
+        &warnings(&integrity, &preset(Preset::Default)),
+        "(FORCE_INTEGRITY)",
+    );
+}

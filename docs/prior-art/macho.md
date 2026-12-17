@@ -7,6 +7,8 @@ Sources read before implementing (December 2026):
 
 - **Install names:** dyld4 `Loader.cpp` (`getLoader`), `JustInTimeLoader.cpp` (`make`, `matchesPath`) and dyld-852 `ImageLoader.cpp`; cctools `misc/install_name_tool.c` (`update_load_commands`), llvm-objcopy's install-name handling in `MachOObjcopy.cpp` (`processLoadCommands`, `updateLoadCommandPayloadString`), and arwen's `arwen-macho` `patcher.rs` and `commands.rs` (December 2026).
 
+- **Platforms:** LLVM `BinaryFormat/MachO.def` (platform ids, `LC_VERSION_MIN_*`), and Apple Platform Security, "App code signing process in iOS, iPadOS, tvOS, watchOS and visionOS" (December 2026).
+
 Not reviewed: LIEF.
 
 ## Symbols (`macho.stabs`, `macho.local-symbols`, `macho.exported-symbols`)
@@ -60,3 +62,13 @@ Not reviewed: LIEF.
 ## Fat files
 
 Each slice is processed as a thin image at its existing offset. If a slice shrinks (signature removal), `fat_arch.size` is updated and the freed bytes are zeroed; no slice moves.
+
+## Target environments (platforms)
+
+**Detection:** the platform and minimum OS version from `LC_BUILD_VERSION`, or else from `LC_VERSION_MIN_MACOSX`, `_IPHONEOS`, `_TVOS` or `_WATCHOS`. A zippered library has a second `LC_BUILD_VERSION` for Mac Catalyst and is reported as macOS. The slices of a fat file are merged: the same platform keeps the lowest minimum version, and different platforms give `unknown`.
+
+**What depends on it:** only the code signature.
+
+- **Device platforms** (iOS, tvOS, watchOS, visionOS, bridgeOS): Apple's Platform Security guide says they "require that all executable code be signed using an Apple-issued certificate". So `macho.code-signature` declines on every architecture there, not only arm64, unless enabled by name. A real signature that is now stale gets a warning naming the platform and the certificate it needs.
+- **macOS, Mac Catalyst and the simulators** run on macOS and keep the existing rule: arm64 needs a signature, and an ad-hoc one is refreshed.
+- **Not verified:** whether those devices reject ad-hoc signatures outright, what the simulators require, and DriverKit. No sourced page answered these, so ustrip refreshes ad-hoc signatures everywhere, as before. Nothing was run on a device; the platforms are tested on fixtures with the platform field patched.

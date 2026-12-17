@@ -42,6 +42,7 @@ pub const FILE_RELOCS_STRIPPED: u16 = 0x0001;
 pub const FILE_DLL: u16 = 0x2000;
 /// Optional-header DLL characteristics.
 pub const DLL_DYNAMIC_BASE: u16 = 0x0040;
+pub const DLL_FORCE_INTEGRITY: u16 = 0x0080;
 
 pub const DIR_EXPORT: usize = 0;
 pub const DIR_RESOURCE: usize = 2;

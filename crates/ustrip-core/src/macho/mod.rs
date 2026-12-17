@@ -106,7 +106,7 @@ impl Container for Image {
         linkedit::drop_tables(m, p, ctx)?;
         uuid::set(m, ctx);
         commands::edit(m, ctx);
-        let truncate_at = sig::remove(m, p, ctx, &self.segs)?;
+        let truncate_at = sig::remove(m, p, ctx, &self.segs, self.env)?;
         commands::write_back(m, p, ctx, &self.segs)?;
         if let Some(at) = truncate_at {
             p.replace_tail(at, &[]);
@@ -121,7 +121,7 @@ impl Container for Image {
         uuid::replace_with_hash(m, p, ctx, sig_range.clone())?;
         if let (Some(s), Some(_)) = (&self.signature, &sig_range) {
             let changed = ctx.changed();
-            sig::after_edits(p, ctx, s, changed);
+            sig::after_edits(p, ctx, s, changed, self.env);
         }
         Ok(())
     }

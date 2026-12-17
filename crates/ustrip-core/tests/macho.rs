@@ -593,3 +593,57 @@ fn malformed_load_commands_are_errors() {
         assert!(ustrip_core::strip(&d, &preset(Preset::Max)).is_err());
     }
 }
+
+/// Apple's device platforms run only code signed with an Apple-issued certificate, on every
+/// architecture; macOS and the simulators run x86_64 code unsigned.
+#[test]
+fn apple_devices_need_signatures_on_every_architecture() {
+    let signed = [
+        "macho/hello-x86_64",
+        "macho/exc-x86_64",
+        "macho/gohello-x86_64",
+    ]
+    .into_iter()
+    .find_map(|f| codesign(&fixture(f)))
+    .expect("no x86_64 fixture has room for a signature");
+    let (out, _) = strip_with(&signed, &preset(Preset::Max));
+    assert!(cmd(&out, LC_CODE_SIGNATURE).is_none());
+    let (_, report) = strip_with(&signed, &preset(Preset::Default));
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("before distributing")),
+        "{:?}",
+        report.warnings
+    );
+
+    let ios = set_platform(&signed, 2, 0x0011_0000);
+    let (out, report) = strip_with(&ios, &preset(Preset::Max));
+    assert!(cmd(&out, LC_CODE_SIGNATURE).is_some());
+    assert!(
+        report
+            .skipped
+            .iter()
+            .any(|s| s.pass == "macho.code-signature"
+                && s.reason
+                    .starts_with("iOS runs only code signed with an Apple-issued certificate")),
+        "{:?}",
+        report.skipped
+    );
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("iOS will not run the file until it is re-signed")),
+        "{:?}",
+        report.warnings
+    );
+    // Enabled by name, it goes.
+    let (out, _) = strip_with(&ios, &only(&["macho.code-signature"]));
+    assert!(cmd(&out, LC_CODE_SIGNATURE).is_none());
+
+    let simulator = set_platform(&signed, 7, 0x0011_0000);
+    let (out, _) = strip_with(&simulator, &preset(Preset::Max));
+    assert!(cmd(&out, LC_CODE_SIGNATURE).is_none());
+}
