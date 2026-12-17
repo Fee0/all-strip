@@ -499,7 +499,7 @@ passes! {
         MachO,
         Risky,
         "signing identifier, Team ID, certificate chain, entitlements",
-        "remove LC_CODE_SIGNATURE and the signature (arm64 binaries will not run until re-signed)"
+        "remove LC_CODE_SIGNATURE and the signature (arm64 binaries, and any built for iOS, tvOS, watchOS or visionOS, will not run until re-signed)"
     ),
     MachoAdhocSignature: (
         "macho.adhoc-signature",

@@ -241,11 +241,11 @@ fn images_that_need_a_valid_signature() {
     let driver = set_subsystem(&signed, 1);
     has(
         &warnings(&driver, &preset(Preset::Default)),
-        "is now invalid, and Windows loads kernel-mode drivers only when they are signed",
+        "is now invalid, and if this is a kernel-mode driver, Windows loads it only when it is signed",
     );
     has(
         &warnings(&driver, &only(&["pe.authenticode"])),
-        "was removed, and Windows loads kernel-mode drivers only when they are signed",
+        "was removed, and if this is a kernel-mode driver, Windows loads it only when it is signed",
     );
     let mut no_checksum = preset(Preset::Default);
     no_checksum.disable("pe.checksum").unwrap();

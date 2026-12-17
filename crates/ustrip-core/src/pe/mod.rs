@@ -59,7 +59,7 @@ impl Image {
         if self.force_integrity {
             Some("Windows loads this image only with a valid signature (FORCE_INTEGRITY)")
         } else if self.env == Env::WindowsNative {
-            Some("Windows loads kernel-mode drivers only when they are signed")
+            Some("if this is a kernel-mode driver, Windows loads it only when it is signed")
         } else if self.env == Env::Efi {
             Some("with Secure Boot on, the firmware starts it only with a valid signature")
         } else {

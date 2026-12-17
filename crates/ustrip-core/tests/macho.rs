@@ -647,3 +647,32 @@ fn apple_devices_need_signatures_on_every_architecture() {
     let (out, _) = strip_with(&simulator, &preset(Preset::Max));
     assert!(cmd(&out, LC_CODE_SIGNATURE).is_none());
 }
+
+/// The realistic case: an arm64 file with the linker's ad-hoc signature, built for iOS.
+#[test]
+fn ios_arm64_with_an_adhoc_signature() {
+    let ios = set_platform(&fixture("macho/hello-aarch64"), 2, 0x0011_0000);
+    let (out, report) = strip_with(&ios, &preset(Preset::Max));
+    assert!(cmd(&out, LC_CODE_SIGNATURE).is_some());
+    assert!(
+        report
+            .skipped
+            .iter()
+            .any(|s| s.pass == "macho.code-signature" && s.reason.starts_with("iOS runs only")),
+        "{:?}",
+        report.skipped
+    );
+    // Without the refresh the advice is a real certificate, not `codesign -s -`.
+    let mut c = preset(Preset::Default);
+    c.disable("macho.adhoc-signature").unwrap();
+    let (_, report) = strip_with(&ios, &c);
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("Apple-issued certificate (iOS runs nothing else)")),
+        "{:?}",
+        report.warnings
+    );
+    assert!(!report.warnings.iter().any(|w| w.contains("codesign")));
+}

@@ -126,7 +126,7 @@ Images with stripped relocations or other relocation kinds are always left alone
 
 **What depends on it:** only signatures and the checksum. No pass declines.
 
-- **Drivers:** the specification says the checksum of all drivers is checked when they load. When `pe.checksum` is off and a changed driver had a non-zero checksum, ustrip warns. Windows loads only signed kernel-mode drivers (Microsoft's code signing policy), so a stale or removed signature gets a warning that says so.
+- **Drivers:** the specification says the checksum of all drivers is checked when they load. When `pe.checksum` is off and a changed driver had a non-zero checksum, ustrip warns. Windows 10 version 1607 and later loads only signed kernel-mode drivers (Microsoft's code signing policy; older versions require it on 64-bit only), so a stale or removed signature gets a warning that says so. The native subsystem also covers native programs such as smss.exe, so the warning says "if this is a kernel-mode driver".
 - **`FORCE_INTEGRITY`** (DllCharacteristics 0x80, "Code Integrity checks are enforced"): the same warning on any subsystem.
 - **UEFI:** EDK2's loader reads neither the checksum nor anything ustrip zeroes. It skips a debug directory whose RVA is 0 and reads only CodeView entries. With Secure Boot on, `DxeImageVerificationLib` refuses an image whose signature fails, so the warning names Secure Boot.
 - **Declining is no help:** a changed image's signature is invalid whether it is kept or removed, and unlike Mach-O's ad-hoc signatures there is nothing ustrip can refresh. So `pe.authenticode` warns rather than declines.

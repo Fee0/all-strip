@@ -213,6 +213,14 @@ pub(super) fn remove(
 /// warns that it is stale, and reports the signing identifier as residue.
 pub(super) fn after_edits(p: &mut Patcher, ctx: &mut Ctx, s: &Signature, changed: bool, env: Env) {
     // The signature never moves, so the parsed code directory offsets are still valid.
+    // A device runs no ad-hoc signature, so `codesign -s -` is no help there.
+    let resign = match env.apple_device() {
+        Some(device) => format!(
+            "re-sign with an Apple-issued certificate ({} runs nothing else)",
+            device.marketing_name()
+        ),
+        None => "re-sign with `codesign -s - -f`".to_string(),
+    };
     if changed {
         if s.adhoc && ctx.on(PassId::MachoAdhocSignature) {
             match rehash(p, s) {
@@ -222,11 +230,17 @@ pub(super) fn after_edits(p: &mut Patcher, ctx: &mut Ctx, s: &Signature, changed
                     n,
                 ),
                 Err(e) => ctx.warn(format!(
-                    "the ad-hoc code signature could not be refreshed ({e}); re-sign with `codesign -s - -f`"
+                    "the ad-hoc code signature could not be refreshed ({e}); {resign}"
                 )),
             }
+        } else if s.adhoc && env.apple_device().is_some() {
+            ctx.warn(format!(
+                "the ad-hoc code signature is now invalid; {resign}"
+            ));
         } else if s.adhoc {
-            ctx.warn("the ad-hoc code signature is now invalid; re-sign with `codesign -s - -f` (arm64 will not run it otherwise)");
+            ctx.warn(format!(
+                "the ad-hoc code signature is now invalid; {resign} (arm64 will not run it otherwise)"
+            ));
         } else if let Some(device) = env.apple_device() {
             ctx.warn(format!(
                 "the code signature is now invalid; {} will not run the file until it is re-signed with an Apple-issued certificate",
