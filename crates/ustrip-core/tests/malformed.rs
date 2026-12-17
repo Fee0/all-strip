@@ -80,10 +80,14 @@ fn pe_fields(d: &[u8]) -> Vec<Field> {
     let opt = coff + 20;
     let table = opt + h.get(coff + 16, 2) as usize;
     let dirs = opt + if h.get(opt, 2) == 0x20b { 112 } else { 96 };
+    // The certificate table, the debug directory size, and the COFF symbol table pointer and
+    // count.
     let mut v = vec![
         (dirs + 4 * 8, 4),
         (dirs + 4 * 8 + 4, 4),
         (dirs + 6 * 8 + 4, 4),
+        (coff + 8, 4),
+        (coff + 12, 4),
     ];
     for i in 0..nsect {
         v.push((table + 40 * i + 16, 4));

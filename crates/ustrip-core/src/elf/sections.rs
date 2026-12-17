@@ -15,7 +15,7 @@ use super::parse::{
 use crate::bytes::align_up;
 use crate::config::Config;
 use crate::ctx::Ctx;
-use crate::error::Result;
+use crate::error::{Result, malformed};
 use crate::pass::PassId;
 use crate::patcher::Patcher;
 
@@ -445,6 +445,16 @@ impl Rebuild {
                 let at = align_up(pos(&tail), align);
                 tail.resize((at - fixed_end as u64) as usize, 0);
                 placed[i] = Some(at);
+                // A moved section keeps its size field, so all of its data must be there.
+                if s.data.len() as u64 != s.size {
+                    return Err(malformed(
+                        "ELF",
+                        format!(
+                            "section {} extends past the end of the file",
+                            String::from_utf8_lossy(&s.name)
+                        ),
+                    ));
+                }
                 let start = tail.len();
                 tail.extend_from_slice(&src[s.data.clone()]);
                 if s.sh_type == SHT_SYMTAB && !identity {
