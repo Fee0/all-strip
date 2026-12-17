@@ -81,32 +81,21 @@ pub(crate) fn align_up(v: u64, a: u64) -> u64 {
     if a <= 1 { v } else { v.div_ceil(a) * a }
 }
 
-/// Finds all occurrences of `needle` in `hay`.
+/// Offsets of the non-overlapping occurrences of `needle` in `hay`, lazily, so a caller looking
+/// for the first match stops there.
+pub(crate) fn find_iter<'a>(hay: &'a [u8], needle: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
+    // memmem matches an empty needle at every offset; treat it as matching nowhere.
+    let hay = if needle.is_empty() { &hay[..0] } else { hay };
+    memchr::memmem::find_iter(hay, needle).filter(move |_| !needle.is_empty())
+}
+/// All non-overlapping occurrences of `needle` in `hay`.
 pub(crate) fn find_all(hay: &[u8], needle: &[u8]) -> Vec<usize> {
-    let mut out = Vec::new();
-    if needle.is_empty() || hay.len() < needle.len() {
-        return out;
-    }
-    let first = needle[0];
-    let mut i = 0;
-    while i + needle.len() <= hay.len() {
-        match hay[i..=hay.len() - needle.len()]
-            .iter()
-            .position(|&b| b == first)
-        {
-            None => break,
-            Some(p) => {
-                let at = i + p;
-                if &hay[at..at + needle.len()] == needle {
-                    out.push(at);
-                    i = at + needle.len();
-                } else {
-                    i = at + 1;
-                }
-            }
-        }
-    }
-    out
+    find_iter(hay, needle).collect()
+}
+
+/// Whether `needle` occurs in `hay`; stops at the first match.
+pub(crate) fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    find_iter(hay, needle).next().is_some()
 }
 
 /// Reads a NUL-terminated string starting at `off`, bounded by `end`.
@@ -130,6 +119,8 @@ mod tests {
         assert_eq!(find_all(b"abcabcab", b"abc"), vec![0, 3]);
         assert_eq!(find_all(b"aaaa", b"aa"), vec![0, 2]);
         assert!(find_all(b"ab", b"abc").is_empty());
+        assert!(find_all(b"ab", b"").is_empty());
+        assert!(contains(b"xxabc", b"abc") && !contains(b"xxab", b"abc"));
     }
 
     #[test]

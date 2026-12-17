@@ -294,10 +294,16 @@ fn zero_unused(
 ) -> Result<usize> {
     let mut n = 0;
     let end = limit.end.min(used.len());
-    for (i, &u) in used.iter().enumerate().take(end).skip(limit.start) {
-        if !u && p.bytes()[strtab.start + i] != 0 {
-            n += p.zero(strtab.start + i..strtab.start + i + 1)?;
+    let mut i = limit.start;
+    while i < end {
+        if used[i] {
+            i += 1;
+            continue;
         }
+        // One write per run of unreferenced bytes.
+        let run = used[i..end].iter().position(|&u| u).map_or(end, |k| i + k);
+        n += p.zero(strtab.start + i..strtab.start + run)?;
+        i = run;
     }
     Ok(n)
 }
@@ -320,14 +326,12 @@ fn rewrite_entries(elf: &Elf, p: &mut Patcher, dynm: &Dynamic, drop: &[usize]) -
         out.push((tag, val));
     }
     let mut changed = 0;
-    let half = dynm.entsize / 2;
     for slot in 0..dynm.capacity.min(dynm.entries.len() + 1) {
         let at = dynm.start + slot * dynm.entsize;
         let (tag, val) = out.get(slot).copied().unwrap_or((DT_NULL, 0));
         let mut bytes = Vec::with_capacity(dynm.entsize);
         p.endian().push_word(&mut bytes, tag, elf.wide);
         p.endian().push_word(&mut bytes, val, elf.wide);
-        debug_assert_eq!(bytes.len(), 2 * half);
         changed += p.overwrite(at, &bytes)?;
     }
     Ok(changed)

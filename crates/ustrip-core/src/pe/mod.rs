@@ -64,7 +64,7 @@ impl Container for Image {
             );
         }
         if self.pe.sections.iter().any(|s| s.name == b".CRT")
-            && !crate::bytes::find_all(p.bytes(), b"GCC: (").is_empty()
+            && crate::bytes::contains(p.bytes(), b"GCC: (")
         {
             ctx.toolchain(Toolchain::Mingw);
         }

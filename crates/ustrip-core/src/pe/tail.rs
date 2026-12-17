@@ -246,7 +246,7 @@ impl TailPlan {
         if self.keep_count < pe.sections.len() {
             remove_sections(pe, p, ctx, self.keep_count, kept_end)?;
         }
-        let mut out = p.bytes()[..kept_end].to_vec();
+        let mut out = Vec::new();
         for op in &layout.ops {
             match op {
                 Op::Copy(r) => out.extend_from_slice(&p.bytes()[r.clone()]),
@@ -270,7 +270,7 @@ impl TailPlan {
                 p.set_u32(dir_at, at as u32)?;
             }
         }
-        p.replace_tail(kept_end, &out[kept_end..]);
+        p.replace_tail(kept_end, &out);
         Ok(kept_end)
     }
 }

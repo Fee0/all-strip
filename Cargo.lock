@@ -403,6 +403,7 @@ name = "ustrip-core"
 version = "0.1.0"
 dependencies = [
  "getrandom",
+ "memchr",
  "object",
  "serde",
  "serde_json",

@@ -184,8 +184,8 @@ fn home_prefixes(p: &Patcher, ranges: &[Range<usize>]) -> Vec<(usize, usize, u8)
 }
 
 fn paths(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> {
-    let homes = home_prefixes(p, ranges);
     if !ctx.on(PassId::ScrubPaths) {
+        let homes = home_prefixes(p, ranges);
         if !homes.is_empty() {
             ctx.kept(
                 PassId::ScrubPaths,
@@ -197,7 +197,8 @@ fn paths(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> 
     }
     let (mut n, mut count) = (0, 0);
     // Explicit replacements first: they are usually longer and more specific.
-    for sp in ctx.cfg.scrub_paths().to_vec() {
+    let cfg = ctx.cfg;
+    for sp in cfg.scrub_paths() {
         let from = sp.from.as_bytes();
         let sep = if from.contains(&b'\\') && !from.contains(&b'/') {
             b'\\'

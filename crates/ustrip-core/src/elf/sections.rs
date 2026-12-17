@@ -416,12 +416,17 @@ impl Rebuild {
             }
         }
 
-        // Build the tail.
-        let src = p.bytes().to_vec();
+        // Build the tail. It is read straight from the patcher: everything it takes lies at or
+        // after `fixed_end`, and every header edit below lies before it.
+        let endian = p.endian();
+        let src = p.bytes();
         let mut tail: Vec<u8> = Vec::new();
-        let mut new_shdrs: Vec<Shdr> = Vec::new();
         let pos = |tail: &Vec<u8>| (fixed_end + tail.len()) as u64;
-        if !drop_headers {
+        let count = map.iter().flatten().count() as u64;
+        let str_idx = map.get(elf.shstrndx).copied().flatten().unwrap_or(0);
+        let headers = if drop_headers {
+            None
+        } else {
             let mut order: Vec<usize> = (1..n)
                 .filter(|&i| !remove[i] && i != elf.shstrndx)
                 .collect();
@@ -441,16 +446,15 @@ impl Rebuild {
                 tail.resize((at - fixed_end as u64) as usize, 0);
                 placed[i] = Some(at);
                 let r = s.file_range();
-                let mut bytes = src[r.start as usize..r.end as usize].to_vec();
+                let start = tail.len();
+                tail.extend_from_slice(&src[r.start as usize..r.end as usize]);
                 if s.sh_type == SHT_SYMTAB && !identity {
-                    for k in 0..(bytes.len() / ent) {
-                        let at = k * ent + shndx_at;
-                        let old = u32::from(p.endian().u16(&bytes, at)?);
-                        let new = remap(old);
-                        bytes[at..at + 2].copy_from_slice(&p.endian().bytes_u16(new as u16));
+                    for k in 0..((tail.len() - start) / ent) {
+                        let at = start + k * ent + shndx_at;
+                        let new = remap(u32::from(endian.u16(&tail, at)?));
+                        tail[at..at + 2].copy_from_slice(&endian.bytes_u16(new as u16));
                     }
                 }
-                tail.extend_from_slice(&bytes);
             }
             // .shstrtab with only the kept names.
             let mut strtab = vec![0u8];
@@ -463,18 +467,17 @@ impl Rebuild {
                 if name.is_empty() {
                     continue;
                 }
-                name_offs[i] =
-                    match crate::bytes::find_all(&strtab, &[name.as_slice(), b"\0"].concat())
-                        .first()
-                    {
-                        Some(&o) if o == 0 || strtab[o - 1] == 0 => o as u32,
-                        _ => {
-                            let o = strtab.len() as u32;
-                            strtab.extend_from_slice(name);
-                            strtab.push(0);
-                            o
-                        }
-                    };
+                let found =
+                    crate::bytes::find_iter(&strtab, &[name.as_slice(), b"\0"].concat()).next();
+                name_offs[i] = match found {
+                    Some(o) if o == 0 || strtab[o - 1] == 0 => o as u32,
+                    _ => {
+                        let o = strtab.len() as u32;
+                        strtab.extend_from_slice(name);
+                        strtab.push(0);
+                        o
+                    }
+                };
             }
             let strtab_at = pos(&tail);
             tail.extend_from_slice(&strtab);
@@ -486,16 +489,12 @@ impl Rebuild {
                 tail.resize((at - fixed_end as u64) as usize, 0);
                 at
             };
-            for i in 0..n {
-                if remove[i] {
-                    continue;
-                }
+            let mut table = Vec::with_capacity(table_len);
+            for i in (0..n).filter(|&i| !remove[i]) {
                 let mut s = elf.shdrs[i].clone();
                 s.name_off = name_offs[i];
                 if i == 0 {
                     // Extended numbering lives in section 0.
-                    let count = new_count(&remove);
-                    let str_idx = map.get(elf.shstrndx).copied().flatten().unwrap_or(0);
                     s.size = if count >= u64::from(SHN_LORESERVE) {
                         count
                     } else {
@@ -514,78 +513,68 @@ impl Rebuild {
                         s.info = remap(s.info);
                     }
                 }
-                new_shdrs.push(s);
+                table.extend_from_slice(&s.to_bytes(endian, elf.wide));
             }
-            let mut table = Vec::with_capacity(table_len);
-            for s in &new_shdrs {
-                table.extend_from_slice(&s.to_bytes(p.endian(), elf.wide));
-            }
-            if table_in_image {
-                // Fewer entries in the same place; the freed slots are zeroed.
-                let at = elf.shoff as usize;
-                p.overwrite(at, &table)?;
-                p.zero(at + table.len()..at + table_len)?;
-            } else {
+            if !table_in_image {
                 tail.extend_from_slice(&table);
             }
-            // Header fields.
-            let h = elf.hdr();
-            let count = new_shdrs.len() as u64;
-            let str_idx = map.get(elf.shstrndx).copied().flatten().unwrap_or(0);
-            p.set_word(h.shoff, shoff, elf.wide)?;
-            p.set_u16(
-                h.shnum,
-                if count >= u64::from(SHN_LORESERVE) {
+            Some((shoff, table))
+        };
+        if !drop_trailing {
+            tail.extend_from_slice(&src[trailing.clone()]);
+        }
+
+        let h = elf.hdr();
+        match headers {
+            Some((shoff, table)) => {
+                if table_in_image {
+                    // Fewer entries in the same place; the freed slots are zeroed.
+                    let at = elf.shoff as usize;
+                    p.overwrite(at, &table)?;
+                    p.zero(at + table.len()..at + table_len)?;
+                }
+                p.set_word(h.shoff, shoff, elf.wide)?;
+                let shnum = if count >= u64::from(SHN_LORESERVE) {
                     0
                 } else {
                     count as u16
-                },
-            )?;
-            p.set_u16(
-                h.shstrndx,
-                if str_idx >= SHN_LORESERVE {
+                };
+                p.set_u16(h.shnum, shnum)?;
+                let shstrndx = if str_idx >= SHN_LORESERVE {
                     0xffff
                 } else {
                     str_idx as u16
-                },
-            )?;
-        } else {
-            let h = elf.hdr();
-            p.set_word(h.shoff, 0, elf.wide)?;
-            p.set_u16(h.shnum, 0)?;
-            p.set_u16(h.shstrndx, 0)?;
-            p.set_u16(h.shentsize, 0)?;
-            if table_in_image {
-                let at = elf.shoff as usize;
-                p.zero(at..at + table_len)?;
+                };
+                p.set_u16(h.shstrndx, shstrndx)?;
             }
-            ctx.change(
-                PassId::ElfSectionHeaders,
-                "removed the section header table and .shstrtab",
-                table_len,
-            );
-        }
-
-        if !trailing.is_empty() {
-            if drop_trailing {
+            None => {
+                p.set_word(h.shoff, 0, elf.wide)?;
+                p.set_u16(h.shnum, 0)?;
+                p.set_u16(h.shstrndx, 0)?;
+                p.set_u16(h.shentsize, 0)?;
+                if table_in_image {
+                    let at = elf.shoff as usize;
+                    p.zero(at..at + table_len)?;
+                }
                 ctx.change(
-                    PassId::ElfTrailingData,
-                    "removed data appended after the image",
-                    trailing.len(),
+                    PassId::ElfSectionHeaders,
+                    "removed the section header table and .shstrtab",
+                    table_len,
                 );
-            } else {
-                tail.extend_from_slice(&src[trailing.clone()]);
             }
+        }
+        if drop_trailing {
+            ctx.change(
+                PassId::ElfTrailingData,
+                "removed data appended after the image",
+                trailing.len(),
+            );
         }
 
         // The prefix comes from the patcher so it includes the recorded header edits.
         p.replace_tail(fixed_end, &tail);
         Ok(())
     }
-}
-
-fn new_count(remove: &[bool]) -> u64 {
-    remove.iter().filter(|&&r| !r).count() as u64
 }
 
 #[cfg(test)]

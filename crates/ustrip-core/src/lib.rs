@@ -61,6 +61,8 @@ pub fn strip(input: &[u8], config: &Config) -> Result<(Vec<u8>, Report)> {
     let out = if report.changed() {
         p.into_bytes()
     } else {
+        // Freed first: a third copy of the file is not needed.
+        drop(p);
         input.to_vec()
     };
     report.output_size = out.len();

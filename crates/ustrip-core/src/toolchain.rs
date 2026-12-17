@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 
-use crate::bytes::find_all;
+use crate::bytes::{Endian, contains, find_iter};
 use crate::ctx::Ctx;
 
 /// A toolchain or runtime recognised in the input.
@@ -56,11 +56,8 @@ const PYINSTALLER_COOKIE: &[u8] = b"MEI\x0c\x0b\x0a\x0b\x0e";
 /// A PyInstaller archive cookie with plausible fields (magic, archive length, TOC offset and
 /// length, Python version), all big-endian.
 fn pyinstaller_cookie(data: &[u8]) -> bool {
-    find_all(data, PYINSTALLER_COOKIE).into_iter().any(|at| {
-        let f = |k: usize| {
-            data.get(at + 8 + 4 * k..at + 12 + 4 * k)
-                .map(|b| u32::from_be_bytes(b.try_into().unwrap()))
-        };
+    find_iter(data, PYINSTALLER_COOKIE).any(|at| {
+        let f = |k: usize| Endian::Big.u32(data, at + 8 + 4 * k).ok();
         let (Some(len), Some(toc), Some(toc_len), Some(pyver)) = (f(0), f(1), f(2), f(3)) else {
             return false;
         };
@@ -71,7 +68,7 @@ fn pyinstaller_cookie(data: &[u8]) -> bool {
 
 /// Records toolchains and runtimes recognisable from the file contents.
 pub(crate) fn detect(data: &[u8], ctx: &mut Ctx) {
-    let has = |needle: &[u8]| !find_all(data, needle).is_empty();
+    let has = |needle: &[u8]| contains(data, needle);
     if has(b"/rustc/") || has(b"rustc version") || has(b"RUST_BACKTRACE") {
         ctx.toolchain(Toolchain::Rust);
     }

@@ -270,22 +270,18 @@ impl Pe {
 /// The PE checksum (RFC 1071 fold of 16-bit words plus the file length), computed with the
 /// checksum field treated as zero.
 pub fn checksum(d: &[u8], field_at: usize) -> u32 {
-    let mut sum: u64 = 0;
-    let mut i = 0;
-    while i < d.len() {
-        let lo = u64::from(d[i]);
-        let hi = if i + 1 < d.len() {
-            u64::from(d[i + 1])
-        } else {
-            0
-        };
-        if i < field_at || i >= field_at + 4 {
-            sum += lo | (hi << 8);
-            sum = (sum & 0xffff) + (sum >> 16);
-        }
-        i += 2;
+    let field = field_at..field_at.saturating_add(4);
+    // A u64 cannot overflow here; folding once at the end gives the same result as folding
+    // after every word.
+    let mut sum: u64 = d
+        .chunks(2)
+        .enumerate()
+        .filter(|(k, _)| !field.contains(&(2 * k)))
+        .map(|(_, w)| u64::from(w[0]) | (u64::from(w.get(1).copied().unwrap_or(0)) << 8))
+        .sum();
+    while sum > 0xffff {
+        sum = (sum & 0xffff) + (sum >> 16);
     }
-    sum = (sum & 0xffff) + (sum >> 16);
     (sum as u32).wrapping_add(d.len() as u32)
 }
 

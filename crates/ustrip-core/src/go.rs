@@ -3,7 +3,7 @@
 //! Every search checks structure around the magic bytes: tools that handle Go binaries (ustrip
 //! included, and the go command) carry the same magic bytes as constants.
 
-use crate::bytes::find_all;
+use crate::bytes::{Endian, find_all, find_iter};
 use crate::ctx::Ctx;
 use crate::error::Result;
 use crate::pass::PassId;
@@ -18,14 +18,13 @@ const GO_BUILDID_END: &[u8] = b"\"\n \xff";
 
 /// Offset of a real Go build-info header: 16-byte aligned, followed by a pointer size.
 fn buildinfo_header(data: &[u8]) -> Option<usize> {
-    find_all(data, GO_BUILDINFO)
-        .into_iter()
+    find_iter(data, GO_BUILDINFO)
         .find(|&at| at % 16 == 0 && matches!(data.get(at + GO_BUILDINFO.len()), Some(4 | 8)))
 }
 
 /// (offset, length) of the Go build ID string: `\xff Go build ID: "<id>"\n \xff`.
 fn buildid_span(data: &[u8]) -> Option<(usize, usize)> {
-    find_all(data, GO_BUILDID).into_iter().find_map(|at| {
+    find_iter(data, GO_BUILDID).find_map(|at| {
         let start = at + GO_BUILDID.len();
         let len = data[start..]
             .iter()
@@ -44,16 +43,10 @@ fn is_buildid_char(b: u8) -> bool {
 /// either byte order. On ELF the linker stores the ID only there, not in the text.
 fn note_ids(data: &[u8]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
-    for at in find_all(data, b"Go\0\0").into_iter().filter(|&at| at >= 12) {
-        for be in [false, true] {
-            let u = |o: usize| {
-                let b: [u8; 4] = data[o..o + 4].try_into().unwrap();
-                if be {
-                    u32::from_be_bytes(b)
-                } else {
-                    u32::from_le_bytes(b)
-                }
-            };
+    for at in find_iter(data, b"Go\0\0").filter(|&at| at >= 12) {
+        for e in [Endian::Little, Endian::Big] {
+            // In bounds: the three words lie in the 12 bytes before `at`.
+            let u = |o: usize| e.u32(data, o).unwrap_or(0);
             let (namesz, descsz, ty) = (u(at - 12), u(at - 8) as usize, u(at - 4));
             let desc = at + 4;
             if namesz == 4
@@ -131,7 +124,7 @@ fn buildinfo(p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
     for s in find_all(p.bytes(), MODINFO_START) {
         let body = s + MODINFO_START.len();
         let limit = (body + (1 << 20)).min(p.len());
-        if let Some(e) = find_all(&p.bytes()[body..limit], MODINFO_END).first() {
+        if let Some(e) = find_iter(&p.bytes()[body..limit], MODINFO_END).next() {
             let span = body..body + e;
             if is_modinfo(&p.bytes()[span.clone()]) {
                 spans.push(span);

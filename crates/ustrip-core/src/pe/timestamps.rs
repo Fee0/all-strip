@@ -37,17 +37,21 @@ pub(super) fn coff_timestamp(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<
 fn stamp_digest(pe: &Pe, data: &[u8]) -> [u8; 32] {
     let at = pe.coff_field(coff_hdr::TIME_DATE_STAMP);
     let mut exclude = vec![at..at + 4, pe.checksum_at()..pe.checksum_at() + 4];
-    let mut body = data.to_vec();
+    // The hashed body: the file without the certificate table, as (before, after) slices.
+    let (mut head, mut tail): (&[u8], &[u8]) = (data, &[]);
     if let Some((dir_at, off, size)) = pe.dir(data, DIR_SECURITY) {
         exclude.push(dir_at..dir_at + 8);
         let (start, end) = (off as usize, (off as usize + size as usize).min(data.len()));
         if start >= pe.image_end() && start <= end {
-            body = hash::trim_trailing_zeros(&data[..start]).to_vec();
-            body.extend_from_slice(&data[end..]);
+            (head, tail) = (hash::trim_trailing_zeros(&data[..start]), &data[end..]);
         }
     }
-    let body = hash::trim_trailing_zeros(&body);
-    hash::digest_excluding(body, &exclude)
+    // Trailing zeros of the whole body: the tail's, or the head's when the tail is all zeros.
+    tail = hash::trim_trailing_zeros(tail);
+    if tail.is_empty() {
+        head = hash::trim_trailing_zeros(head);
+    }
+    hash::digest_parts_excluding(&[head, tail], &exclude)
 }
 
 pub(super) fn dir_timestamps(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {

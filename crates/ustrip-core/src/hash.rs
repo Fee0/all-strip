@@ -7,9 +7,15 @@ use sha2::{Digest, Sha256};
 /// SHA-256 of `data` with the given ranges treated as zero bytes, so a field can be derived
 /// from the content that surrounds it.
 pub(crate) fn digest_excluding(data: &[u8], zeroed: &[Range<usize>]) -> [u8; 32] {
+    digest_parts_excluding(&[data], zeroed)
+}
+
+/// [`digest_excluding`] over the concatenation of `parts`, without copying them together.
+pub(crate) fn digest_parts_excluding(parts: &[&[u8]], zeroed: &[Range<usize>]) -> [u8; 32] {
+    let len: usize = parts.iter().map(|p| p.len()).sum();
     let mut ranges: Vec<Range<usize>> = zeroed
         .iter()
-        .map(|r| r.start.min(data.len())..r.end.min(data.len()))
+        .map(|r| r.start.min(len)..r.end.min(len))
         .filter(|r| r.start < r.end)
         .collect();
     ranges.sort_by_key(|r| r.start);
@@ -17,16 +23,32 @@ pub(crate) fn digest_excluding(data: &[u8], zeroed: &[Range<usize>]) -> [u8; 32]
     let mut pos = 0;
     for r in ranges {
         if r.start > pos {
-            h.update(&data[pos..r.start]);
+            update_range(&mut h, parts, pos..r.start);
         }
-        let from = r.start.max(pos);
-        if r.end > from {
-            h.update(vec![0u8; r.end - from]);
+        let mut zeros = r.end.saturating_sub(r.start.max(pos));
+        while zeros > 0 {
+            let n = zeros.min(ZEROS.len());
+            h.update(&ZEROS[..n]);
+            zeros -= n;
         }
         pos = pos.max(r.end);
     }
-    h.update(&data[pos..]);
+    update_range(&mut h, parts, pos..len);
     h.finalize().into()
+}
+
+static ZEROS: [u8; 4096] = [0; 4096];
+
+/// Feeds bytes `r` of the concatenation of `parts` to `h`.
+fn update_range(h: &mut Sha256, parts: &[&[u8]], r: Range<usize>) {
+    let mut base = 0;
+    for part in parts {
+        let (start, end) = (r.start.max(base), r.end.min(base + part.len()));
+        if start < end {
+            h.update(&part[start - base..end - base]);
+        }
+        base += part.len();
+    }
 }
 
 /// `data` without its trailing zero bytes (signing tools pad before appending a signature).
@@ -64,5 +86,12 @@ mod tests {
             digest_excluding(&a, &[2..4, 3..5]),
             digest_excluding(&[1, 2, 0, 0, 0, 6], &[])
         );
+        // Split anywhere, the parts hash like the whole.
+        for cut in 0..=a.len() {
+            assert_eq!(
+                digest_parts_excluding(&[&a[..cut], &a[cut..]], &[2..4]),
+                digest_excluding(&a, &[2..4])
+            );
+        }
     }
 }

@@ -75,9 +75,8 @@ fn uuid_digest(m: &MachO, data: &[u8], sig: Option<Range<usize>>) -> [u8; 32] {
             d[8..24].fill(0);
         }
         if Some(i) == linkedit {
-            let w = if m.wide { 8 } else { 4 };
             for f in [fs, vs] {
-                if let Some(b) = d.get_mut(f..f + w) {
+                if let Some(b) = d.get_mut(f..f + m.w()) {
                     b.fill(0);
                 }
             }
@@ -89,8 +88,7 @@ fn uuid_digest(m: &MachO, data: &[u8], sig: Option<Range<usize>>) -> [u8; 32] {
     let body = hash::trim_trailing_zeros(&data[body_start..body_end]);
     // A signature command added later takes room from the zero padding after the commands.
     let lead = body.iter().position(|&b| b != 0).unwrap_or(body.len());
-    norm.extend_from_slice(&body[lead..]);
-    hash::digest_excluding(&norm, &[])
+    hash::digest_parts_excluding(&[&norm, &body[lead..]], &[])
 }
 fn cmd_offset(m: &MachO, cmd: u32) -> Option<usize> {
     let mut at = m.hdr_size;
