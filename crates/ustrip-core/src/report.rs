@@ -2,14 +2,17 @@
 
 use serde::Serialize;
 
+use crate::detect::Format;
 use crate::pass::PassId;
+use crate::toolchain::Toolchain;
 
 /// One modification made by a pass.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct Change {
     pub pass: PassId,
     pub what: String,
-    /// Bytes removed or overwritten.
+    /// Size of the change: for a removed item its size, for an in-place edit the number of bytes
+    /// that differ. A rough measure for the report, not an exact byte diff.
     pub bytes: usize,
 }
 
@@ -28,14 +31,14 @@ pub struct Residue {
 }
 
 /// The result of one strip run.
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Report {
-    /// `elf`, `pe`, `macho` or `macho-fat`.
-    pub format: String,
+    /// Serialised as `elf`, `pe`, `macho` or `macho-fat`.
+    pub format: Format,
     /// Short description such as `ELF64 x86_64 shared library`.
     pub kind: String,
     /// Toolchains and runtimes recognised in the input (`rust`, `go`, `msvc`, ...).
-    pub toolchains: Vec<String>,
+    pub toolchains: Vec<Toolchain>,
     pub input_size: usize,
     pub output_size: usize,
     pub changes: Vec<Change>,
@@ -45,6 +48,21 @@ pub struct Report {
 }
 
 impl Report {
+    /// An empty report for an input of `input_size` bytes.
+    pub fn new(format: Format, input_size: usize) -> Self {
+        Report {
+            format,
+            kind: String::new(),
+            toolchains: Vec::new(),
+            input_size,
+            output_size: 0,
+            changes: Vec::new(),
+            skipped: Vec::new(),
+            residue: Vec::new(),
+            warnings: Vec::new(),
+        }
+    }
+
     /// Whether any pass changed the file.
     pub fn changed(&self) -> bool {
         !self.changes.is_empty()

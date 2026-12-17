@@ -3,6 +3,7 @@
 use crate::config::Config;
 use crate::pass::{Mode, PassId};
 use crate::report::{Change, Report, Residue, Skip};
+use crate::toolchain::Toolchain;
 
 pub(crate) struct Ctx<'a> {
     pub cfg: &'a Config,
@@ -12,10 +13,10 @@ pub(crate) struct Ctx<'a> {
 }
 
 impl<'a> Ctx<'a> {
-    pub fn new(cfg: &'a Config) -> Self {
+    pub fn new(cfg: &'a Config, report: Report) -> Self {
         Ctx {
             cfg,
-            report: Report::default(),
+            report,
             label: String::new(),
         }
     }
@@ -68,9 +69,9 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    pub fn toolchain(&mut self, name: &str) {
-        if !self.report.toolchains.iter().any(|t| t == name) {
-            self.report.toolchains.push(name.to_string());
+    pub fn toolchain(&mut self, t: Toolchain) {
+        if !self.report.toolchains.contains(&t) {
+            self.report.toolchains.push(t);
         }
     }
 

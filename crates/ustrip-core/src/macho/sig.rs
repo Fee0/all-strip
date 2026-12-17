@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256, Sha384};
 use super::parse::{LC_CODE_SIGNATURE, MachO, Segment};
 use crate::bytes::{Endian, align_up};
 use crate::ctx::Ctx;
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, malformed};
 use crate::pass::PassId;
 use crate::patcher::Patcher;
 
@@ -82,30 +82,47 @@ fn digest(ty: u8, data: &[u8]) -> Option<Vec<u8>> {
     })
 }
 
+/// Why an ad-hoc signature could not be refreshed.
+#[derive(Debug, thiserror::Error)]
+pub enum RehashError {
+    #[error("scatter vectors are not supported")]
+    Scatter,
+    #[error("the signed range overlaps the signature")]
+    Overlap,
+    #[error("code slot count does not match the code limit")]
+    SlotCount,
+    #[error("unknown hash type {0}")]
+    HashType(u8),
+    #[error("hash size larger than the digest")]
+    HashSize,
+    #[error(transparent)]
+    Read(#[from] Error),
+}
+
 /// Recomputes the code-slot hashes of every code directory. Returns the number of changed bytes,
-/// or an error message when a directory has a shape this does not handle.
-pub fn rehash(p: &mut Patcher, sig: &Signature) -> std::result::Result<usize, String> {
+/// or why a directory has a shape this does not handle.
+pub fn rehash(p: &mut Patcher, sig: &Signature) -> std::result::Result<usize, RehashError> {
     let mut changed = 0;
     for &cd in &sig.cds {
-        let r = |o: usize| BE.u32(p.bytes(), cd + o).map_err(|e| e.to_string());
+        let r = |o: usize| BE.u32(p.bytes(), cd + o);
         let version = r(8)?;
         let hash_offset = r(16)? as usize;
         let n_slots = r(28)? as usize;
         let mut limit = r(32)? as u64;
-        let hdr = p.get(cd + 36, 4).map_err(|e| e.to_string())?.to_vec();
+        let hdr = p.get(cd + 36, 4)?.to_vec();
         let (hash_size, hash_type, page_shift) = (hdr[0] as usize, hdr[1], hdr[3]);
         if version >= 0x20100 && r(44)? != 0 {
-            return Err("scatter vectors are not supported".into());
+            return Err(RehashError::Scatter);
         }
         if version >= 0x20300 {
-            let l64 = BE.u64(p.bytes(), cd + 56).map_err(|e| e.to_string())?;
+            let l64 = BE.u64(p.bytes(), cd + 56)?;
             if l64 != 0 {
                 limit = l64;
             }
         }
         let limit = limit as usize;
         if limit > sig.off {
-            return Err("the signed range overlaps the signature".into());
+            return Err(RehashError::Overlap);
         }
         let page = if page_shift == 0 {
             limit.max(1)
@@ -113,19 +130,17 @@ pub fn rehash(p: &mut Patcher, sig: &Signature) -> std::result::Result<usize, St
             1usize << page_shift.min(30)
         };
         if n_slots != limit.div_ceil(page) {
-            return Err("code slot count does not match the code limit".into());
+            return Err(RehashError::SlotCount);
         }
         for i in 0..n_slots {
             let start = i * page;
             let end = (start + page).min(limit);
             let h = digest(hash_type, &p.bytes()[start..end])
-                .ok_or(format!("unknown hash type {hash_type}"))?;
+                .ok_or(RehashError::HashType(hash_type))?;
             if h.len() < hash_size {
-                return Err("hash size larger than the digest".into());
+                return Err(RehashError::HashSize);
             }
-            changed += p
-                .overwrite(cd + hash_offset + i * hash_size, &h[..hash_size])
-                .map_err(|e| e.to_string())?;
+            changed += p.overwrite(cd + hash_offset + i * hash_size, &h[..hash_size])?;
         }
     }
     Ok(changed)
@@ -140,10 +155,9 @@ pub(super) fn remove(
     segs: &[Segment],
 ) -> Result<Option<usize>> {
     let mut truncate_at = None;
-    let arm64 = matches!(m.cputype, 0x0100_000c | 0x0200_000c);
     let mut remove_sig = ctx.on(PassId::MachoCodeSignature);
     if remove_sig
-        && arm64
+        && m.needs_signature()
         && !ctx.explicit(PassId::MachoCodeSignature)
         && m.find(LC_CODE_SIGNATURE).is_some()
     {
@@ -167,18 +181,11 @@ pub(super) fn remove(
             truncate_at = Some(o);
             if let Some(le) = segs.iter().find(|s| s.name == b"__LINKEDIT") {
                 let Some(filesize) = (o as u64).checked_sub(le.fileoff) else {
-                    return Err(Error::Validation(
-                        "code signature lies before __LINKEDIT".into(),
-                    ));
-                };
-                let page = if m.cputype == 0x0100_000c {
-                    0x4000
-                } else {
-                    0x1000
+                    return Err(malformed("Mach-O", "code signature lies before __LINKEDIT"));
                 };
                 let (fs, vs) = m.seg_size_fields();
                 m.set_word(le.cmd, fs, filesize);
-                m.set_word(le.cmd, vs, align_up(filesize, page));
+                m.set_word(le.cmd, vs, align_up(filesize, m.page_size()));
             }
         } else {
             p.zero(o..(o + s).min(p.len()))?;

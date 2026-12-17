@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use super::parse::Pe;
+use super::parse::{Pe, opt_hdr};
 use crate::ctx::Ctx;
 use crate::error::Result;
 use crate::pass::PassId;
@@ -51,11 +51,11 @@ pub(super) fn rich_and_stub(
 /// `pe.linker-version` and `pe.image-version`.
 pub(super) fn versions(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
     if ctx.on(PassId::PeLinkerVersion) {
-        let n = p.overwrite(pe.opt + 2, &[14, 0])?;
+        let n = p.overwrite(pe.opt_field(opt_hdr::LINKER_VERSION), &[14, 0])?;
         ctx.change(PassId::PeLinkerVersion, "linker version set to 14.0", n);
     }
     if ctx.on(PassId::PeImageVersion) {
-        let n = p.overwrite(pe.opt + 44, &[0; 4])?;
+        let n = p.overwrite(pe.opt_field(opt_hdr::IMAGE_VERSION), &[0; 4])?;
         ctx.change(PassId::PeImageVersion, "image version zeroed", n);
     }
     Ok(())

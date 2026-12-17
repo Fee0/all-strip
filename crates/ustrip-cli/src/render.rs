@@ -2,7 +2,50 @@
 
 use std::path::Path;
 
+use serde::Serialize;
 use ustrip_core::{PASSES, Report};
+
+/// The `--report json` document.
+#[derive(Serialize)]
+pub struct JsonDocument {
+    /// Version of this layout; bumped on incompatible changes.
+    pub schema: u32,
+    pub ustrip: &'static str,
+    pub files: Vec<FileEntry>,
+}
+
+/// The outcome for one input file.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum FileEntry {
+    Done {
+        file: String,
+        dry_run: bool,
+        /// Where the output went; none for a dry run or when nothing changed.
+        written: Option<String>,
+        report: Report,
+    },
+    Failed {
+        file: String,
+        error: String,
+    },
+}
+
+impl JsonDocument {
+    pub fn new(files: Vec<FileEntry>) -> Self {
+        JsonDocument {
+            schema: 1,
+            ustrip: env!("CARGO_PKG_VERSION"),
+            files,
+        }
+    }
+
+    /// Pretty JSON with object keys in sorted order, as earlier versions wrote it.
+    pub fn print(&self) {
+        let value = serde_json::to_value(self).expect("report serialises");
+        println!("{}", serde_json::to_string_pretty(&value).unwrap());
+    }
+}
 
 pub fn list_passes(json: bool) {
     if json {
@@ -36,7 +79,8 @@ pub fn print_text(path: &Path, r: &Report, dry_run: bool) {
     let toolchains = if r.toolchains.is_empty() {
         String::new()
     } else {
-        format!(", toolchains: {}", r.toolchains.join(", "))
+        let names: Vec<&str> = r.toolchains.iter().map(|t| t.as_str()).collect();
+        format!(", toolchains: {}", names.join(", "))
     };
     println!("{}: {}{}", path.display(), r.kind, toolchains);
     let verb = if dry_run { "would " } else { "" };

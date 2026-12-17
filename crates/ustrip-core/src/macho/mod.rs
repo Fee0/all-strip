@@ -22,6 +22,7 @@ use parse::{
 use crate::ctx::Ctx;
 use crate::error::{Error, Result};
 use crate::patcher::Patcher;
+use crate::toolchain::Toolchain;
 
 pub(crate) use fat::run as run_fat;
 
@@ -110,7 +111,7 @@ fn residue(m: &MachO, ctx: &mut Ctx) {
         .report
         .toolchains
         .iter()
-        .any(|t| t == "objc" || t == "swift")
+        .any(|t| matches!(t, Toolchain::Objc | Toolchain::Swift))
     {
         ctx.residue(
             "Objective-C and Swift metadata (class, selector and type names)",
@@ -123,11 +124,11 @@ fn residue(m: &MachO, ctx: &mut Ctx) {
 fn detect_toolchains(segs: &[Segment], p: &Patcher, ctx: &mut Ctx) {
     for s in segs.iter().flat_map(|s| s.sections.iter()) {
         if s.sectname.starts_with(b"__swift5") {
-            ctx.toolchain("swift");
+            ctx.toolchain(Toolchain::Swift);
         } else if s.sectname.starts_with(b"__objc_") {
-            ctx.toolchain("objc");
+            ctx.toolchain(Toolchain::Objc);
         } else if s.sectname == b"__go_buildinfo" {
-            ctx.toolchain("go");
+            ctx.toolchain(Toolchain::Go);
         }
     }
     crate::toolchain::detect(p.bytes(), ctx);

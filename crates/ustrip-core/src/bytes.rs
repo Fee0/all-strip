@@ -9,10 +9,7 @@ pub(crate) enum Endian {
 }
 
 pub(crate) fn oob(off: usize, len: usize, total: usize) -> Error {
-    Error::Malformed {
-        format: "binary",
-        msg: format!("read of {len} bytes at offset {off:#x} is past the end ({total:#x})"),
-    }
+    Error::OutOfBounds { off, len, total }
 }
 
 pub(crate) fn slice(data: &[u8], off: usize, len: usize) -> Result<&[u8]> {

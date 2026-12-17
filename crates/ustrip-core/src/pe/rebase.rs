@@ -1,14 +1,12 @@
 //! Rebasing MinGW DLLs whose image base GNU ld derived from the output path.
 
-use super::parse::{DIR_CLR, Pe};
+use super::parse::{DIR_CLR, DLL_DYNAMIC_BASE, FILE_RELOCS_STRIPPED, Pe, opt_hdr};
 use crate::ctx::Ctx;
 use crate::error::Result;
 use crate::pass::PassId;
 use crate::patcher::Patcher;
 
 const DIR_BASERELOC: usize = 5;
-const DLL_DYNAMIC_BASE: u16 = 0x40;
-const FILE_RELOCS_STRIPPED: u16 = 0x1;
 const REL_ABSOLUTE: u16 = 0;
 const REL_HIGHLOW: u16 = 3;
 const REL_DIR64: u16 = 10;
@@ -21,8 +19,7 @@ pub(super) fn image_base(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> 
     if !pe.is_dll() || pe.dir(p.bytes(), DIR_CLR).is_some() {
         return Ok(());
     }
-    let at = pe.opt + if pe.plus { 24 } else { 28 };
-    let width = if pe.plus { 8 } else { 4 };
+    let (at, width) = pe.image_base_at();
     let old = if pe.plus {
         u64::from_le_bytes(p.get(at, 8)?.try_into().unwrap())
     } else {
@@ -43,7 +40,7 @@ pub(super) fn image_base(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> 
         return Ok(());
     }
     let explicit = ctx.explicit(PassId::PeImageBase);
-    let dll_chars = p.u16(pe.opt + 70)?;
+    let dll_chars = p.u16(pe.opt_field(opt_hdr::DLL_CHARACTERISTICS))?;
     let decline = if pe.characteristics & FILE_RELOCS_STRIPPED != 0 {
         Some("relocations are stripped")
     } else if dll_chars & DLL_DYNAMIC_BASE == 0 && !explicit {

@@ -6,6 +6,40 @@ use crate::error::{Result, malformed};
 const F: &str = "PE";
 const LE: Endian = Endian::Little;
 
+/// Field offsets in the COFF file header.
+pub mod coff_hdr {
+    pub const NUMBER_OF_SECTIONS: usize = 2;
+    pub const TIME_DATE_STAMP: usize = 4;
+    pub const POINTER_TO_SYMBOL_TABLE: usize = 8;
+    pub const NUMBER_OF_SYMBOLS: usize = 12;
+    pub const SIZE_OF_OPTIONAL_HEADER: usize = 16;
+    pub const CHARACTERISTICS: usize = 18;
+    /// Size of the header; the optional header follows.
+    pub const SIZE: usize = 20;
+}
+
+/// Field offsets in the optional header (PE32 and PE32+ differ only where noted).
+pub mod opt_hdr {
+    pub const MAGIC: usize = 0;
+    pub const LINKER_VERSION: usize = 2;
+    pub const IMAGE_BASE_PE32PLUS: usize = 24;
+    pub const IMAGE_BASE_PE32: usize = 28;
+    pub const SECTION_ALIGNMENT: usize = 32;
+    pub const IMAGE_VERSION: usize = 44;
+    pub const SIZE_OF_IMAGE: usize = 56;
+    pub const SIZE_OF_HEADERS: usize = 60;
+    pub const CHECKSUM: usize = 64;
+    pub const DLL_CHARACTERISTICS: usize = 70;
+    pub const NUMBER_OF_RVA_AND_SIZES_PE32: usize = 92;
+    pub const NUMBER_OF_RVA_AND_SIZES_PE32PLUS: usize = 108;
+}
+
+/// COFF characteristics.
+pub const FILE_RELOCS_STRIPPED: u16 = 0x0001;
+pub const FILE_DLL: u16 = 0x2000;
+/// Optional-header DLL characteristics.
+pub const DLL_DYNAMIC_BASE: u16 = 0x0040;
+
 pub const DIR_EXPORT: usize = 0;
 pub const DIR_RESOURCE: usize = 2;
 pub const DIR_SECURITY: usize = 4;
@@ -72,13 +106,13 @@ impl Pe {
         }
         let coff = lfanew + 4;
         let machine = LE.u16(d, coff)?;
-        let nsections = LE.u16(d, coff + 2)? as usize;
-        let symtab_ptr = LE.u32(d, coff + 8)?;
-        let nsyms = LE.u32(d, coff + 12)?;
-        let opt_size = LE.u16(d, coff + 16)? as usize;
-        let characteristics = LE.u16(d, coff + 18)?;
-        let opt = coff + 20;
-        let plus = match LE.u16(d, opt)? {
+        let nsections = LE.u16(d, coff + coff_hdr::NUMBER_OF_SECTIONS)? as usize;
+        let symtab_ptr = LE.u32(d, coff + coff_hdr::POINTER_TO_SYMBOL_TABLE)?;
+        let nsyms = LE.u32(d, coff + coff_hdr::NUMBER_OF_SYMBOLS)?;
+        let opt_size = LE.u16(d, coff + coff_hdr::SIZE_OF_OPTIONAL_HEADER)? as usize;
+        let characteristics = LE.u16(d, coff + coff_hdr::CHARACTERISTICS)?;
+        let opt = coff + coff_hdr::SIZE;
+        let plus = match LE.u16(d, opt + opt_hdr::MAGIC)? {
             0x10b => false,
             0x20b => true,
             m => {
@@ -89,9 +123,15 @@ impl Pe {
             }
         };
         let (ndirs_at, dirs_at) = if plus {
-            (opt + 108, opt + 112)
+            (
+                opt + opt_hdr::NUMBER_OF_RVA_AND_SIZES_PE32PLUS,
+                opt + opt_hdr::NUMBER_OF_RVA_AND_SIZES_PE32PLUS + 4,
+            )
         } else {
-            (opt + 92, opt + 96)
+            (
+                opt + opt_hdr::NUMBER_OF_RVA_AND_SIZES_PE32,
+                opt + opt_hdr::NUMBER_OF_RVA_AND_SIZES_PE32 + 4,
+            )
         };
         let ndirs = (LE.u32(d, ndirs_at)? as usize).min(16);
         if dirs_at + ndirs * 8 > opt + opt_size {
@@ -138,14 +178,33 @@ impl Pe {
             nsyms,
             dirs_at,
             ndirs,
-            size_of_headers: LE.u32(d, opt + 60)?,
-            section_alignment: LE.u32(d, opt + 32)?,
-            checksum: LE.u32(d, opt + 64)?,
+            size_of_headers: LE.u32(d, opt + opt_hdr::SIZE_OF_HEADERS)?,
+            section_alignment: LE.u32(d, opt + opt_hdr::SECTION_ALIGNMENT)?,
+            checksum: LE.u32(d, opt + opt_hdr::CHECKSUM)?,
         })
     }
 
+    /// Offset and width of the image base field.
+    pub fn image_base_at(&self) -> (usize, usize) {
+        if self.plus {
+            (self.opt + opt_hdr::IMAGE_BASE_PE32PLUS, 8)
+        } else {
+            (self.opt + opt_hdr::IMAGE_BASE_PE32, 4)
+        }
+    }
+
+    /// Offset of a COFF file header field (see [`coff_hdr`]).
+    pub fn coff_field(&self, off: usize) -> usize {
+        self.coff + off
+    }
+
+    /// Offset of an optional header field (see [`opt_hdr`]).
+    pub fn opt_field(&self, off: usize) -> usize {
+        self.opt + off
+    }
+
     pub fn checksum_at(&self) -> usize {
-        self.opt + 64
+        self.opt + opt_hdr::CHECKSUM
     }
 
     /// (offset of the directory entry, rva, size) of a data directory, if present and non-empty.
@@ -189,7 +248,7 @@ impl Pe {
     }
 
     pub fn is_dll(&self) -> bool {
-        self.characteristics & 0x2000 != 0
+        self.characteristics & FILE_DLL != 0
     }
 
     pub fn describe(&self) -> String {

@@ -2,6 +2,7 @@
 
 use super::parse::{
     DIR_DEBUG, DIR_DELAY_IMPORT, DIR_EXPORT, DIR_LOAD_CONFIG, DIR_RESOURCE, DIR_SECURITY, Pe,
+    coff_hdr,
 };
 use super::resources::walk;
 use crate::ctx::Ctx;
@@ -22,7 +23,10 @@ pub(super) fn coff_timestamp(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<
             u32::from_le_bytes([d[0], d[1], d[2], d[3]]).max(1)
         }
     };
-    let n = p.overwrite(pe.coff + 4, &stamp.to_le_bytes())?;
+    let n = p.overwrite(
+        pe.coff_field(coff_hdr::TIME_DATE_STAMP),
+        &stamp.to_le_bytes(),
+    )?;
     ctx.change(PassId::PeTimestamp, "COFF timestamp replaced", n);
     Ok(())
 }
@@ -31,7 +35,7 @@ pub(super) fn coff_timestamp(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<
 /// checksum, certificate directory entry) and of the certificate table and its padding, so a
 /// file signed after stripping is left alone by another run.
 fn stamp_digest(pe: &Pe, data: &[u8]) -> [u8; 32] {
-    let at = pe.coff + 4;
+    let at = pe.coff_field(coff_hdr::TIME_DATE_STAMP);
     let mut exclude = vec![at..at + 4, pe.checksum_at()..pe.checksum_at() + 4];
     let mut body = data.to_vec();
     if let Some((dir_at, off, size)) = pe.dir(data, DIR_SECURITY) {

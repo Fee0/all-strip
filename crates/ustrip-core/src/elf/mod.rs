@@ -15,6 +15,7 @@ use parse::{
 use crate::ctx::Ctx;
 use crate::error::{Error, Result};
 use crate::patcher::Patcher;
+use crate::toolchain::Toolchain;
 
 /// Runs all enabled ELF passes. Returns the output and the length of the prefix that kept its
 /// position.
@@ -31,7 +32,7 @@ pub(crate) fn run(input: &[u8], ctx: &mut Ctx) -> Result<(Patcher, usize)> {
     }
     crate::toolchain::detect(p.bytes(), ctx);
     if elf.shdrs.iter().any(|s| s.name == b".rustc") {
-        ctx.toolchain("rust");
+        ctx.toolchain(Toolchain::Rust);
         ctx.residue(
             "Rust crate metadata (.rustc: item names, source file names, crate hashes)",
             "rustc reads it to compile crates against this library",

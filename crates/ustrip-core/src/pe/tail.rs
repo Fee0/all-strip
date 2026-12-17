@@ -3,12 +3,23 @@
 
 use std::ops::Range;
 
-use super::parse::{DIR_SECURITY, Pe, SCN_MEM_DISCARDABLE};
+use super::parse::{DIR_SECURITY, Pe, SCN_MEM_DISCARDABLE, coff_hdr, opt_hdr};
 use crate::bytes::align_up;
 use crate::ctx::Ctx;
 use crate::error::Result;
 use crate::pass::PassId;
 use crate::patcher::Patcher;
+
+/// What lies after the loaded image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Piece {
+    /// Appended data (installer payloads, debug data).
+    Overlay,
+    /// The COFF symbol and string tables.
+    Symtab,
+    /// The Authenticode certificate table.
+    Cert,
+}
 
 fn is_debug_section(name: &[u8]) -> bool {
     name.starts_with(b".debug") || name.starts_with(b".zdebug")
@@ -36,18 +47,18 @@ pub(super) fn tail(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
     // Classify everything after the image.
     let drop_cert = cert.is_some() && ctx.on(PassId::PeAuthenticode);
     let drop_overlay = ctx.on(PassId::PeOverlay);
-    let mut pieces: Vec<(Range<usize>, &'static str)> = Vec::new(); // (range, kind)
-    let mut marks: Vec<(usize, &'static str)> = vec![(image_end, "overlay")];
+    let mut pieces: Vec<(Range<usize>, Piece)> = Vec::new(); // (range, kind)
+    let mut marks: Vec<(usize, Piece)> = vec![(image_end, Piece::Overlay)];
     if let Some(s) = &symtab {
         if s.start >= image_end {
-            marks.push((s.start, "symtab"));
-            marks.push((s.end, "overlay"));
+            marks.push((s.start, Piece::Symtab));
+            marks.push((s.end, Piece::Overlay));
         }
     }
     if let Some((_, c)) = &cert {
         if c.start >= image_end {
-            marks.push((c.start, "cert"));
-            marks.push((c.end, "overlay"));
+            marks.push((c.start, Piece::Cert));
+            marks.push((c.end, Piece::Overlay));
         }
     }
     marks.sort_by_key(|m| m.0);
@@ -59,7 +70,7 @@ pub(super) fn tail(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
     }
     let has_overlay = pieces
         .iter()
-        .any(|(r, k)| *k == "overlay" && p.bytes()[r.clone()].iter().any(|&b| b != 0));
+        .any(|(r, k)| *k == Piece::Overlay && p.bytes()[r.clone()].iter().any(|&b| b != 0));
     // A kept overlay (installer payload) must keep its offset: such programs locate it by
     // absolute offsets or from the end of the last section. Nothing before it moves then.
     let keep_layout = has_overlay && !drop_overlay;
@@ -126,14 +137,14 @@ pub(super) fn tail(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
     let any = removed_sections
         || (drop_symtab && !symtab_in_image)
         || drop_cert
-        || (drop_overlay && pieces.iter().any(|(_, k)| *k == "overlay"));
+        || (drop_overlay && pieces.iter().any(|(_, k)| *k == Piece::Overlay));
     if drop_symtab && symtab_in_image && !symtab_cut {
         let r = symtab.clone().unwrap();
         let n = p.zero(r)?;
         ctx.change(PassId::PeCoffSymbols, "COFF symbol table zeroed", n);
     }
     if drop_symtab {
-        p.overwrite(pe.coff + 8, &[0; 8])?;
+        p.overwrite(pe.coff_field(coff_hdr::POINTER_TO_SYMBOL_TABLE), &[0; 8])?;
     }
     if !any {
         if has_overlay && !drop_overlay {
@@ -158,7 +169,10 @@ pub(super) fn tail(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
                 p.zero(s.raw_ptr as usize..s.raw_end().min(kept_end))?;
             }
         }
-        p.set_u16(pe.coff + 2, keep_count as u16)?;
+        p.set_u16(
+            pe.coff_field(coff_hdr::NUMBER_OF_SECTIONS),
+            keep_count as u16,
+        )?;
         let mem_end = pe.sections[..keep_count]
             .iter()
             .map(|s| s.mem_end())
@@ -166,14 +180,14 @@ pub(super) fn tail(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
             .unwrap_or(0);
         let size_of_image =
             align_up(u64::from(mem_end), u64::from(pe.section_alignment.max(1))) as u32;
-        p.set_u32(pe.opt + 56, size_of_image)?;
+        p.set_u32(pe.opt_field(opt_hdr::SIZE_OF_IMAGE), size_of_image)?;
     }
 
     let mut out = p.bytes()[..kept_end].to_vec();
     let mut new_cert_at = None;
-    let keep = |kind: &str| match kind {
-        "symtab" => !drop_symtab,
-        "cert" => !drop_cert,
+    let keep = |kind: &Piece| match kind {
+        Piece::Symtab => !drop_symtab,
+        Piece::Cert => !drop_cert,
         _ => !drop_overlay,
     };
     // With a kept overlay, removed pieces before the last kept one become zeros of the same
@@ -185,11 +199,11 @@ pub(super) fn tail(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
                 out.resize(out.len() + r.len(), 0);
             }
             let what = match *kind {
-                "symtab" => (
+                Piece::Symtab => (
                     PassId::PeCoffSymbols,
                     "removed COFF symbol and string tables",
                 ),
-                "cert" => (
+                Piece::Cert => (
                     PassId::PeAuthenticode,
                     "removed the Authenticode certificate table",
                 ),
@@ -198,11 +212,14 @@ pub(super) fn tail(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
             ctx.change(what.0, what.1, r.len());
             continue;
         }
-        if *kind == "cert" {
+        if *kind == Piece::Cert {
             out.resize(align_up(out.len() as u64, 8) as usize, 0);
             new_cert_at = Some(out.len());
-        } else if *kind == "symtab" && out.len() != r.start {
-            p.set_u32(pe.coff + 8, out.len() as u32)?;
+        } else if *kind == Piece::Symtab && out.len() != r.start {
+            p.set_u32(
+                pe.coff_field(coff_hdr::POINTER_TO_SYMBOL_TABLE),
+                out.len() as u32,
+            )?;
         }
         out.extend_from_slice(&p.bytes()[r.clone()]);
     }

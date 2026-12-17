@@ -44,9 +44,7 @@ use ctx::Ctx;
 /// not pass validation.
 pub fn strip(input: &[u8], config: &Config) -> Result<(Vec<u8>, Report)> {
     let format = detect(input)?;
-    let mut ctx = Ctx::new(config);
-    ctx.report.format = format.name().to_string();
-    ctx.report.input_size = input.len();
+    let mut ctx = Ctx::new(config, Report::new(format, input.len()));
     let (p, preserved_end) = match format {
         Format::Elf => elf::run(input, &mut ctx)?,
         Format::Pe => pe::run(input, &mut ctx)?,
@@ -54,7 +52,7 @@ pub fn strip(input: &[u8], config: &Config) -> Result<(Vec<u8>, Report)> {
         Format::MachOFat => macho::run_fat(input, &mut ctx)?,
     };
 
-    if ctx.changed() && config.validate {
+    if ctx.changed() && config.validates() {
         validate::check_preserved(input, p.bytes(), preserved_end, p.allowed())?;
         validate::check_parses(p.bytes(), format)?;
     }

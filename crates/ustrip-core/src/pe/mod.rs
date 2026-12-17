@@ -20,6 +20,7 @@ use crate::ctx::Ctx;
 use crate::error::Result;
 use crate::pass::PassId;
 use crate::patcher::Patcher;
+use crate::toolchain::Toolchain;
 
 /// Runs all enabled PE passes. Returns the output and the length of the prefix that kept its
 /// position.
@@ -31,10 +32,10 @@ pub(crate) fn run(input: &[u8], ctx: &mut Ctx) -> Result<(Patcher, usize)> {
     let original_checksum = pe.checksum;
     let rich = header::rich_range(&pe, p);
     if rich.is_some() {
-        ctx.toolchain("msvc");
+        ctx.toolchain(Toolchain::Msvc);
     }
     if pe.dir(p.bytes(), DIR_CLR).is_some() {
-        ctx.toolchain("dotnet");
+        ctx.toolchain(Toolchain::Dotnet);
         ctx.residue(
             ".NET metadata (type and member names, assembly identity, MVID)",
             "read by the runtime; not modified",
@@ -43,7 +44,7 @@ pub(crate) fn run(input: &[u8], ctx: &mut Ctx) -> Result<(Patcher, usize)> {
     if pe.sections.iter().any(|s| s.name == b".CRT")
         && !crate::bytes::find_all(p.bytes(), b"GCC: (").is_empty()
     {
-        ctx.toolchain("mingw");
+        ctx.toolchain(Toolchain::Mingw);
     }
     crate::toolchain::detect(p.bytes(), ctx);
 

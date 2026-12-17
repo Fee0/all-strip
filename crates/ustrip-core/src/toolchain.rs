@@ -1,8 +1,56 @@
 //! Toolchains and runtimes recognisable from the file contents, for the report.
 
+use serde::Serialize;
+
 use crate::bytes::find_all;
 use crate::ctx::Ctx;
 
+/// A toolchain or runtime recognised in the input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Toolchain {
+    Rust,
+    Go,
+    Msvc,
+    Mingw,
+    Dotnet,
+    Swift,
+    Objc,
+    Pyinstaller,
+}
+
+impl Toolchain {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Toolchain::Rust => "rust",
+            Toolchain::Go => "go",
+            Toolchain::Msvc => "msvc",
+            Toolchain::Mingw => "mingw",
+            Toolchain::Dotnet => "dotnet",
+            Toolchain::Swift => "swift",
+            Toolchain::Objc => "objc",
+            Toolchain::Pyinstaller => "pyinstaller",
+        }
+    }
+}
+
+impl std::fmt::Display for Toolchain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.pad(self.as_str())
+    }
+}
+
+impl PartialEq<str> for Toolchain {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for Toolchain {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
 const PYINSTALLER_COOKIE: &[u8] = b"MEI\x0c\x0b\x0a\x0b\x0e";
 
 /// A PyInstaller archive cookie with plausible fields (magic, archive length, TOC offset and
@@ -25,17 +73,17 @@ fn pyinstaller_cookie(data: &[u8]) -> bool {
 pub(crate) fn detect(data: &[u8], ctx: &mut Ctx) {
     let has = |needle: &[u8]| !find_all(data, needle).is_empty();
     if has(b"/rustc/") || has(b"rustc version") || has(b"RUST_BACKTRACE") {
-        ctx.toolchain("rust");
+        ctx.toolchain(Toolchain::Rust);
     }
     if crate::go::present(data) {
-        ctx.toolchain("go");
+        ctx.toolchain(Toolchain::Go);
         ctx.residue(
             "Go function names and source file names (pclntab), Go version",
             "read by the Go runtime for stack traces and garbage collection",
         );
     }
     if pyinstaller_cookie(data) {
-        ctx.toolchain("pyinstaller");
+        ctx.toolchain(Toolchain::Pyinstaller);
         ctx.residue(
             "PyInstaller archive (bundled Python modules and their paths)",
             "the program itself; extract and clean it separately",

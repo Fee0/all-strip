@@ -14,6 +14,22 @@ pub(crate) const MH_CIGAM_64: u32 = 0xcffa_edfe;
 pub(crate) const FAT_MAGIC: u32 = 0xcafe_babe;
 pub(crate) const FAT_MAGIC_64: u32 = 0xcafe_babf;
 
+pub const CPU_TYPE_X86: u32 = 7;
+pub const CPU_TYPE_X86_64: u32 = 0x0100_0007;
+pub const CPU_TYPE_ARM: u32 = 12;
+pub const CPU_TYPE_ARM64: u32 = 0x0100_000c;
+pub const CPU_TYPE_ARM64_32: u32 = 0x0200_000c;
+pub const CPU_TYPE_POWERPC: u32 = 18;
+pub const CPU_TYPE_POWERPC64: u32 = 0x0100_0012;
+
+/// Section type (low byte of the flags) and the attributes ustrip reads.
+const SECTION_TYPE: u32 = 0xff;
+const S_ZEROFILL: u32 = 0x1;
+const S_GB_ZEROFILL: u32 = 0xc;
+const S_THREAD_LOCAL_ZEROFILL: u32 = 0x12;
+const S_ATTR_PURE_INSTRUCTIONS: u32 = 0x8000_0000;
+const S_ATTR_SOME_INSTRUCTIONS: u32 = 0x0000_0400;
+
 pub const MH_EXECUTE: u32 = 2;
 pub const MH_DYLIB: u32 = 6;
 pub const MH_BUNDLE: u32 = 8;
@@ -113,7 +129,35 @@ fn name16(b: &[u8]) -> Vec<u8> {
     b.iter().copied().take_while(|&c| c != 0).collect()
 }
 
+impl Section {
+    /// Zero-fill sections have no file data, whatever their offset says.
+    pub fn is_zerofill(&self) -> bool {
+        matches!(
+            self.flags & SECTION_TYPE,
+            S_ZEROFILL | S_GB_ZEROFILL | S_THREAD_LOCAL_ZEROFILL
+        )
+    }
+
+    pub fn has_instructions(&self) -> bool {
+        self.flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS) != 0
+    }
+}
+
 impl MachO {
+    /// Code must be signed to run (arm64 and arm64_32).
+    pub fn needs_signature(&self) -> bool {
+        matches!(self.cputype, CPU_TYPE_ARM64 | CPU_TYPE_ARM64_32)
+    }
+
+    /// The page size the kernel maps this architecture with.
+    pub fn page_size(&self) -> u64 {
+        if self.cputype == CPU_TYPE_ARM64 {
+            0x4000
+        } else {
+            0x1000
+        }
+    }
+
     pub fn parse(d: &[u8]) -> Result<MachO> {
         let magic = Endian::Little.u32(d, 0)?;
         let (endian, wide) = match magic {
@@ -363,13 +407,13 @@ impl MachO {
 
 pub fn arch_name(cputype: u32) -> String {
     match cputype {
-        7 => "i386".into(),
-        0x0100_0007 => "x86_64".into(),
-        12 => "arm".into(),
-        0x0100_000c => "arm64".into(),
-        0x0200_000c => "arm64_32".into(),
-        18 => "ppc".into(),
-        0x0100_0012 => "ppc64".into(),
+        CPU_TYPE_X86 => "i386".into(),
+        CPU_TYPE_X86_64 => "x86_64".into(),
+        CPU_TYPE_ARM => "arm".into(),
+        CPU_TYPE_ARM64 => "arm64".into(),
+        CPU_TYPE_ARM64_32 => "arm64_32".into(),
+        CPU_TYPE_POWERPC => "ppc".into(),
+        CPU_TYPE_POWERPC64 => "ppc64".into(),
         c => format!("cpu {c:#x}"),
     }
 }

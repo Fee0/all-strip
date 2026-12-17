@@ -25,8 +25,12 @@ impl Preset {
             Preset::Max => true,
         }
     }
+}
 
-    pub fn parse(s: &str) -> Result<Self> {
+impl std::str::FromStr for Preset {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Self> {
         match s {
             "minimal" => Ok(Preset::Minimal),
             "default" => Ok(Preset::Default),
@@ -53,8 +57,7 @@ pub struct Config {
     /// Index into the pass's mode names.
     modes: BTreeMap<PassId, usize>,
     scrub_paths: Vec<ScrubPath>,
-    /// Run the post-strip safety checks (on by default).
-    pub validate: bool,
+    validate: bool,
 }
 
 impl Default for Config {
@@ -166,6 +169,16 @@ impl Config {
         self.enabled.insert(PassId::ScrubPaths);
         self.explicit.insert(PassId::ScrubPaths);
         Ok(())
+    }
+
+    /// Whether to run the post-strip safety checks (on by default). Turning them off is only
+    /// for diagnosing a rejected output.
+    pub fn set_validate(&mut self, on: bool) {
+        self.validate = on;
+    }
+
+    pub fn validates(&self) -> bool {
+        self.validate
     }
 
     pub fn scrub_paths(&self) -> &[ScrubPath] {

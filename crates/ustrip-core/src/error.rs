@@ -9,6 +9,13 @@ pub enum Error {
     /// The input claims to be a supported format but its structures are inconsistent.
     #[error("malformed {format}: {msg}")]
     Malformed { format: &'static str, msg: String },
+    /// A structure of the input points past the end of the file.
+    #[error("malformed input: {len} bytes at offset {off:#x} lie past the end ({total:#x})")]
+    OutOfBounds {
+        off: usize,
+        len: usize,
+        total: usize,
+    },
     /// A pass id or pattern given in the configuration matched no pass.
     #[error("unknown pass or pattern `{0}` (see --list-passes)")]
     UnknownPass(String),

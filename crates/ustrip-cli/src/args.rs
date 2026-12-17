@@ -94,13 +94,19 @@ pub enum ReportFormat {
     Json,
 }
 
-pub fn build_config(cli: &Cli) -> Result<Config, String> {
-    let mut cfg = if cli.only.is_empty() {
-        Config::preset(match cli.preset {
+impl From<PresetArg> for Preset {
+    fn from(p: PresetArg) -> Preset {
+        match p {
             PresetArg::Minimal => Preset::Minimal,
             PresetArg::Default => Preset::Default,
             PresetArg::Max => Preset::Max,
-        })
+        }
+    }
+}
+
+pub fn build_config(cli: &Cli) -> Result<Config, String> {
+    let mut cfg = if cli.only.is_empty() {
+        Config::preset(cli.preset.into())
     } else {
         let mut c = Config::empty();
         for p in &cli.only {
@@ -124,6 +130,6 @@ pub fn build_config(cli: &Cli) -> Result<Config, String> {
         let (from, to) = s.split_once('=').unwrap_or((s.as_str(), ""));
         cfg.add_scrub_path(from, to).map_err(|e| e.to_string())?;
     }
-    cfg.validate = !cli.no_validate;
+    cfg.set_validate(!cli.no_validate);
     Ok(cfg)
 }

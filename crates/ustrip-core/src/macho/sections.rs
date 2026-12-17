@@ -66,9 +66,7 @@ pub(super) fn readonly_ranges(segs: &[Segment]) -> Vec<Range<usize>> {
     segs.iter()
         .filter(|s| s.name == b"__TEXT" || s.name == b"__DATA_CONST")
         .flat_map(|s| s.sections.iter())
-        .filter(|s| {
-            s.offset > 0 && s.flags & 0x8000_0400 == 0 && !matches!(s.flags & 0xff, 1 | 0xc | 0x12)
-        })
+        .filter(|s| s.offset > 0 && !s.has_instructions() && !s.is_zerofill())
         .filter(|s| !SKIP.contains(&s.sectname.as_slice()))
         .map(|s| s.offset as usize..s.offset as usize + s.size as usize)
         .collect()

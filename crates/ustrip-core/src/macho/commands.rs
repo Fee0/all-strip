@@ -92,7 +92,7 @@ pub(super) fn write_back(
         let first = segs
             .iter()
             .flat_map(|s| s.sections.iter())
-            .filter(|s| s.offset > 0 && s.size > 0 && !matches!(s.flags & 0xff, 1 | 0xc | 0x12))
+            .filter(|s| s.offset > 0 && s.size > 0 && !s.is_zerofill())
             .map(|s| s.offset as usize)
             .min()
             .unwrap_or(old_end)
