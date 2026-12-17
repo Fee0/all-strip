@@ -519,9 +519,9 @@ passes! {
     MachoInstallName: (
         "macho.install-name",
         MachO,
-        Tooling,
+        Risky,
         "build directory and user name in a dylib's install name (copied into every program linked against it)",
-        "rewrite an absolute LC_ID_DYLIB outside the system directories to @rpath/ plus the file name (programs linked later need a matching rpath)"
+        "rewrite an absolute LC_ID_DYLIB outside the system directories to @rpath/ plus the file name (dyld also matches load requests against it, so an image that asks for the old name may stop finding the loaded library; programs linked later need a matching rpath)"
     ),
     MachoDylibPaths: (
         "macho.dylib-paths",

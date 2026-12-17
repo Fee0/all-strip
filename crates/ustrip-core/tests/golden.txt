@@ -2603,7 +2603,7 @@ derived/fat-objc-x86_64+arm64 go.buildid d84bfa0a50701b57 8d0d1a624dcc64e7
 derived/fat-objc-x86_64+arm64 go.buildinfo d84bfa0a50701b57 8d0d1a624dcc64e7
 derived/fat-objc-x86_64+arm64 scrub-path d84bfa0a50701b57 8d0d1a624dcc64e7
 derived/macho-lib+home-id minimal d25a34325efa6961 65d3c9cdf8791f72
-derived/macho-lib+home-id default da1a8f0914180c88 042d233d6789d021
+derived/macho-lib+home-id default 32cc967cdb978721 12aae4c8c35454ef
 derived/macho-lib+home-id max 9695ca142fafc9f6 4bdb0de1d75eaab7
 derived/macho-lib+home-id all-explicit 2ae2a962b5c0c8e5 6c8ff092c8ef1f39
 derived/macho-lib+home-id elf.symtab 15b5521abe76e105 a86539ce181b1ec5
@@ -2666,8 +2666,8 @@ derived/macho-lib+home-id go.buildinfo 15b5521abe76e105 a86539ce181b1ec5
 derived/macho-lib+home-id scrub-path 1908400d5c201222 963d35e361422e98
 derived/macho-hello+home-dep minimal 36c2942eb2e66f07 4d1c6d9c0bfa982b
 derived/macho-hello+home-dep default 1167f2a9bd0a12ce a550dd6ca443a751
-derived/macho-hello+home-dep max d9b153ded42e0656 7c80ae77a6029725
-derived/macho-hello+home-dep all-explicit 9d1520b8cac563f1 f311f28e651d6f13
+derived/macho-hello+home-dep max d9b153ded42e0656 6010938ceeb5eff9
+derived/macho-hello+home-dep all-explicit 9d1520b8cac563f1 3276cd06e933781f
 derived/macho-hello+home-dep elf.symtab bb58f468016180c9 52049a94681300b3
 derived/macho-hello+home-dep elf.debug bb58f468016180c9 52049a94681300b3
 derived/macho-hello+home-dep elf.comment bb58f468016180c9 52049a94681300b3

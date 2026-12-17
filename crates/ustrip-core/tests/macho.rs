@@ -177,7 +177,10 @@ fn install_name_is_rewritten_to_rpath() {
         b"@rpath/libfix.dylib",
         b"/Users/al/libfix.dylib",
     );
-    let (out, report) = strip_with(&lib, &preset(Preset::Default));
+    // Risky (dyld also matches requests against install names): enabled on top of default.
+    let mut on = preset(Preset::Default);
+    on.enable("macho.install-name").unwrap();
+    let (out, report) = strip_with(&lib, &on);
     assert_eq!(id_name(&out), b"@rpath/libfix.dylib");
     assert!(!contains(&out, b"/Users/al/"), "old install name left");
     let at = cmd(&out, LC_ID_DYLIB).unwrap();
@@ -196,10 +199,8 @@ fn install_name_is_rewritten_to_rpath() {
     let (_, again) = strip_with(&out, &only(&["macho.install-name"]));
     assert!(!again.changed());
 
-    // Off: reported as kept.
-    let mut c = preset(Preset::Default);
-    c.disable("macho.install-name").unwrap();
-    let (out, report) = strip_with(&lib, &c);
+    // Off by default: reported as kept.
+    let (out, report) = strip_with(&lib, &preset(Preset::Default));
     assert_eq!(id_name(&out), b"/Users/al/libfix.dylib");
     assert!(
         report
@@ -208,6 +209,53 @@ fn install_name_is_rewritten_to_rpath() {
             .any(|r| r.what == "install name /Users/al/libfix.dylib"
                 && r.why.contains("enable macho.install-name"))
     );
+}
+
+/// arm64 slices keep a valid ad-hoc signature after the rename, and each slice of a fat file
+/// is renamed on its own.
+#[test]
+fn install_name_in_signed_and_fat_files() {
+    let home = |f: &str| {
+        rename_dylib(
+            &fixture(f),
+            b"@rpath/libfix.dylib",
+            b"/Users/al/libfix.dylib",
+        )
+    };
+    let mut on = preset(Preset::Default);
+    on.enable("macho.install-name").unwrap();
+    let arm = home("macho/libfix-aarch64.dylib");
+    let (out, report) = strip_with(&arm, &on);
+    assert_eq!(id_name(&out), b"@rpath/libfix.dylib");
+    assert!(
+        report
+            .changes
+            .iter()
+            .any(|c| c.pass == "macho.adhoc-signature")
+    );
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    // The refreshed signature already matches: a second run changes nothing.
+    let (again, r2) = strip_with(&out, &on);
+    assert!(!r2.changed(), "{:?}", r2.changes);
+    assert_eq!(again, out);
+
+    let input = fat(&[&home("macho/libfix-x86_64.dylib"), &arm]);
+    let (out, report) = strip_with(&input, &on);
+    assert_eq!(out.len(), input.len());
+    for arch in ["[x86_64] ", "[arm64] "] {
+        assert!(
+            report
+                .changes
+                .iter()
+                .any(|c| c.pass == "macho.install-name" && c.what.starts_with(arch)),
+            "{arch}"
+        );
+    }
+    let fat = object::read::macho::MachOFatFile32::parse(&*out).unwrap();
+    for a in fat.arches() {
+        use object::read::macho::FatArch;
+        assert_eq!(id_name(a.data(&*out).unwrap()), b"@rpath/libfix.dylib");
+    }
 }
 
 #[test]
@@ -303,6 +351,31 @@ fn dependency_paths_are_rewritten_only_when_enabled() {
             .skipped
             .iter()
             .any(|s| s.reason.contains("is already loaded"))
+    );
+
+    // max with every rpath removed: an executable could not resolve @rpath/, so the pass
+    // declines unless enabled by name.
+    let mut max = preset(Preset::Max);
+    max.set_mode("macho.rpath", "remove").unwrap();
+    let (out, report) = strip_with(&input, &max);
+    assert!(cmd(&out, LC_RPATH).is_none());
+    assert!(
+        dylibs(&out)
+            .iter()
+            .any(|(_, n)| n == b"/Users/al/libfix.dylib")
+    );
+    assert!(
+        report
+            .skipped
+            .iter()
+            .any(|s| s.pass == "macho.dylib-paths" && s.reason.contains("no LC_RPATH"))
+    );
+    max.enable("macho.dylib-paths").unwrap();
+    let (out, _) = strip_with(&input, &max);
+    assert!(
+        dylibs(&out)
+            .iter()
+            .any(|(_, n)| n == b"@rpath/libfix.dylib")
     );
 }
 

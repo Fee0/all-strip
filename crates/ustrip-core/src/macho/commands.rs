@@ -2,7 +2,7 @@
 //! the edited commands back into the header area.
 
 use super::parse::{
-    Cmd, LC_BUILD_VERSION, LC_ID_DYLIB, LC_RPATH, LC_SOURCE_VERSION, MachO, Segment,
+    Cmd, LC_BUILD_VERSION, LC_ID_DYLIB, LC_RPATH, LC_SOURCE_VERSION, MH_EXECUTE, MachO, Segment,
 };
 use crate::ctx::Ctx;
 use crate::error::{Error, Result};
@@ -54,7 +54,6 @@ pub(super) fn edit(m: &mut MachO, ctx: &mut Ctx) {
         );
     }
     install_name(m, ctx);
-    dylib_paths(m, ctx);
     if ctx.on(PassId::MachoRpath) {
         let all = ctx.mode::<MachoRpathMode>() == MachoRpathMode::Remove;
         let mut i = 0;
@@ -74,6 +73,8 @@ pub(super) fn edit(m: &mut MachO, ctx: &mut Ctx) {
             i += 1;
         }
     }
+    // After macho.rpath, which decides whether any rpath is left to resolve `@rpath/`.
+    dylib_paths(m, ctx);
 }
 
 /// Install names under these prefixes belong to the OS, not to a build.
@@ -81,7 +82,10 @@ const SYSTEM_PREFIXES: [&[u8]; 3] = [b"/usr/lib/", b"/System/", b"/Library/Apple
 
 /// `macho.install-name`: an absolute install name (ld64's default is the `-o` path) becomes
 /// `@rpath/<name>`, the edit `install_name_tool -id` makes. dyld finds a library through the
-/// path stored in each client, so programs linked against the original keep working.
+/// path stored in each client, so programs linked against the original still load it. But
+/// dyld4 also lets a loaded dylib answer to its install name when that differs from the path
+/// it was loaded from (`JustInTimeLoader::matchesPath`), so the rename moves that alias: an
+/// image asking for the old name no longer reuses the loaded library. Hence risky.
 fn install_name(m: &mut MachO, ctx: &mut Ctx) {
     let pass = PassId::MachoInstallName;
     for i in 0..m.cmds.len() {
@@ -106,6 +110,12 @@ fn dylib_paths(m: &mut MachO, ctx: &mut Ctx) {
         DylibPathsMode::LoaderPath => b"@loader_path/",
     };
     let is_load = |c: &Cmd| MachO::is_dylib_cmd(c.cmd) && c.cmd != LC_ID_DYLIB;
+    // An executable without rpaths cannot resolve `@rpath/` (dylibs and bundles can, through
+    // the rpaths of whatever loads them); max declines, an explicit -e goes ahead.
+    let unresolvable = prefix == b"@rpath/"
+        && m.filetype == MH_EXECUTE
+        && m.find(LC_RPATH).is_none()
+        && !ctx.explicit(pass);
     for i in 0..m.cmds.len() {
         if !is_load(&m.cmds[i]) {
             continue;
@@ -119,6 +129,17 @@ fn dylib_paths(m: &mut MachO, ctx: &mut Ctx) {
         let new = [prefix, relative_name(&old)].concat();
         let clash =
             (0..m.cmds.len()).any(|j| j != i && is_load(&m.cmds[j]) && m.lc_str(j, 8) == new);
+        if unresolvable && ctx.on(pass) {
+            ctx.skip(
+                pass,
+                format!(
+                    "dependency {}: the executable has no LC_RPATH to resolve {} (use mode loader-path, or enable the pass explicitly)",
+                    String::from_utf8_lossy(&old),
+                    String::from_utf8_lossy(&new)
+                ),
+            );
+            continue;
+        }
         if clash && ctx.on(pass) {
             ctx.skip(
                 pass,
