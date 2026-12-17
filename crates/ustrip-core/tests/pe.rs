@@ -271,3 +271,19 @@ fn images_that_need_a_valid_signature() {
         "(FORCE_INTEGRITY)",
     );
 }
+
+/// Removing a signature gives back the file as it was before signing, padding included, apart
+/// from the checksum when that is not recomputed.
+#[test]
+fn removing_a_signature_restores_the_unsigned_file() {
+    for f in ["pe/hello.exe", "pe/fix.dll"] {
+        let unsigned = fixture(f);
+        let signed = common::sign(&unsigned);
+        assert_ne!(signed.len(), unsigned.len());
+        let (out, report) = strip_with(&signed, &only(&["pe.authenticode", "pe.checksum"]));
+        assert_eq!(out.len(), unsigned.len(), "{f}: {:?}", report.changes);
+        let field = common::opt_header(&out).0 + 64;
+        assert_eq!(&out[..field], &unsigned[..field], "{f}");
+        assert_eq!(&out[field + 4..], &unsigned[field + 4..], "{f}");
+    }
+}
