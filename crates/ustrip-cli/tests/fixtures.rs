@@ -10,8 +10,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod common;
+
+use common::{fixtures_dir as root, scratch};
 use ustrip_core::{Config, PASSES, Preset, Target};
 
 struct Fixture {
@@ -31,10 +33,6 @@ impl Fixture {
             _ => Target::MachO,
         }
     }
-}
-
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures")
 }
 
 fn fixtures() -> Vec<Fixture> {
@@ -108,16 +106,6 @@ fn expected_to_break(pass: &str, f: &Fixture) -> bool {
     pass == "macho.code-signature"
         && (f.host == "macos-aarch64"
             || (f.host == "macos-any" && std::env::consts::ARCH == "aarch64"))
-}
-
-static COUNTER: AtomicUsize = AtomicUsize::new(0);
-
-fn scratch(tag: &str) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let d = std::env::temp_dir().join(format!("ustrip-test-{}-{n}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&d);
-    fs::create_dir_all(&d).unwrap();
-    d
 }
 
 fn write_executable(p: &Path, data: &[u8]) {

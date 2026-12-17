@@ -33,7 +33,7 @@ mod validate;
 pub use config::{Config, Preset, ScrubPath};
 pub use detect::{Format, detect};
 pub use error::{Error, Result};
-pub use pass::{PASSES, PassId, PassInfo, Risk, Target, find_pass};
+pub use pass::{PASSES, PassId, PassInfo, Risk, Target};
 pub use report::{Change, Report, Residue, Skip};
 
 use ctx::Ctx;

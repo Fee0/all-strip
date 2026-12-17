@@ -159,10 +159,7 @@ fn big_endian_and_32_bit() {
 }
 
 fn shoff_shnum(d: &[u8]) -> (u64, u16) {
-    (
-        u64::from_le_bytes(d[40..48].try_into().unwrap()),
-        u16::from_le_bytes(d[60..62].try_into().unwrap()),
-    )
+    (u64le(d, 40), u16le(d, 60))
 }
 
 /// glibc's libc.so.6 has a PT_INTERP (it can be run) but is a library: linkers need its

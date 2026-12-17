@@ -10,8 +10,7 @@ fn utf16(s: &str) -> Vec<u8> {
 }
 
 fn coff_timestamp(d: &[u8]) -> u32 {
-    let lfanew = u32::from_le_bytes(d[0x3c..0x40].try_into().unwrap()) as usize;
-    u32::from_le_bytes(d[lfanew + 8..lfanew + 12].try_into().unwrap())
+    u32le(d, u32le(d, 0x3c) as usize + 8)
 }
 
 #[test]
@@ -81,7 +80,7 @@ fn mingw_dll_is_rebased() {
             }
             let at = |f: &PeFile64, d: &[u8]| {
                 let s = f.section_table().pe_data_at(d, r.virtual_address).unwrap();
-                u64::from_le_bytes(s[..8].try_into().unwrap())
+                u64le(s, 0)
             };
             assert_eq!(at(&b, &out), at(&a, &input).wrapping_add(delta));
             n += 1;
@@ -109,21 +108,13 @@ fn checksum_is_valid_after_stripping() {
     for f in ["pe/hello.exe", "pe/fix.dll", "pe/standalone-i686.exe"] {
         let input = fixture(f);
         let (out, _) = strip_with(&input, &preset(Preset::Max));
-        let lfanew = u32::from_le_bytes(out[0x3c..0x40].try_into().unwrap()) as usize;
-        let field = lfanew + 24 + 64;
-        let stored = u32::from_le_bytes(out[field..field + 4].try_into().unwrap());
-        let orig = u32::from_le_bytes(input[field..field + 4].try_into().unwrap());
-        if orig != 0 {
-            let mut z = out.clone();
-            z[field..field + 4].fill(0);
-            // Recompute independently.
-            let mut sum: u64 = 0;
-            for c in z.chunks(2) {
-                sum += u64::from(c[0]) | (u64::from(*c.get(1).unwrap_or(&0)) << 8);
-                sum = (sum & 0xffff) + (sum >> 16);
-            }
-            let expect = (sum as u32).wrapping_add(out.len() as u32);
-            assert_eq!(stored, expect, "{f}: checksum wrong");
+        let field = opt_header(&out).0 + 64;
+        if u32le(&input, field) != 0 {
+            assert_eq!(
+                u32le(&out, field),
+                pe_checksum(&out, field),
+                "{f}: checksum wrong"
+            );
         }
     }
 }

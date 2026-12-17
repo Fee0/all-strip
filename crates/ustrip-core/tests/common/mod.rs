@@ -1,13 +1,16 @@
 #![allow(dead_code)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ustrip_core::{Config, Preset, Report};
 
+/// The directory the fixture build scripts write to.
+pub fn fixtures_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/bin")
+}
+
 pub fn fixture(rel: &str) -> Vec<u8> {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fixtures/bin")
-        .join(rel);
+    let p = fixtures_dir().join(rel);
     std::fs::read(&p)
         .unwrap_or_else(|e| panic!("{}: {e} (run tests/fixtures/build.sh)", p.display()))
 }
@@ -18,6 +21,22 @@ pub fn contains(hay: &[u8], needle: &[u8]) -> bool {
 
 pub fn count(hay: &[u8], needle: &[u8]) -> usize {
     hay.windows(needle.len()).filter(|w| *w == needle).count()
+}
+
+pub fn u16le(d: &[u8], o: usize) -> u16 {
+    u16::from_le_bytes(d[o..o + 2].try_into().unwrap())
+}
+
+pub fn u32le(d: &[u8], o: usize) -> u32 {
+    u32::from_le_bytes(d[o..o + 4].try_into().unwrap())
+}
+
+pub fn u64le(d: &[u8], o: usize) -> u64 {
+    u64::from_le_bytes(d[o..o + 8].try_into().unwrap())
+}
+
+pub fn set_u32le(d: &mut [u8], o: usize, v: u32) {
+    d[o..o + 4].copy_from_slice(&v.to_le_bytes());
 }
 
 pub fn strip_with(data: &[u8], cfg: &Config) -> (Vec<u8>, Report) {
@@ -44,12 +63,8 @@ pub fn passes_run(r: &Report) -> Vec<String> {
 
 /// Offset of the optional header and whether it is PE32+.
 pub fn opt_header(d: &[u8]) -> (usize, bool) {
-    let lfanew = u32::from_le_bytes(d[0x3c..0x40].try_into().unwrap()) as usize;
-    let opt = lfanew + 24;
-    (
-        opt,
-        u16::from_le_bytes(d[opt..opt + 2].try_into().unwrap()) == 0x20b,
-    )
+    let opt = u32le(d, 0x3c) as usize + 24;
+    (opt, u16le(d, opt) == 0x20b)
 }
 
 /// The PE checksum as signing tools compute it: 16-bit one's-complement sum without the
@@ -81,9 +96,9 @@ pub fn sign(d: &[u8]) -> Vec<u8> {
     out.resize(at + len, 0);
     let (opt, plus) = opt_header(&out);
     let dir = opt + if plus { 112 } else { 96 } + 4 * 8;
-    out[dir..dir + 4].copy_from_slice(&(at as u32).to_le_bytes());
-    out[dir + 4..dir + 8].copy_from_slice(&(len as u32).to_le_bytes());
+    set_u32le(&mut out, dir, at as u32);
+    set_u32le(&mut out, dir + 4, len as u32);
     let sum = pe_checksum(&out, opt + 64);
-    out[opt + 64..opt + 68].copy_from_slice(&sum.to_le_bytes());
+    set_u32le(&mut out, opt + 64, sum);
     out
 }

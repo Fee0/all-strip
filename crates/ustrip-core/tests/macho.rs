@@ -10,10 +10,6 @@ const LC_RPATH: u32 = 0x8000_001c;
 const LC_CODE_SIGNATURE: u32 = 0x1d;
 const LC_BUILD_VERSION: u32 = 0x32;
 
-fn u32le(d: &[u8], o: usize) -> u32 {
-    u32::from_le_bytes(d[o..o + 4].try_into().unwrap())
-}
-
 /// (cmd, offset) of every load command of a 64-bit little-endian Mach-O.
 fn cmds(d: &[u8]) -> Vec<(u32, usize)> {
     let n = u32le(d, 16) as usize;
@@ -263,10 +259,6 @@ fn max_keeps_arm64_signatures_unless_explicit() {
     object::read::macho::MachOFatFile32::parse(&*out).unwrap();
 }
 
-fn set32(d: &mut [u8], o: usize, v: u32) {
-    d[o..o + 4].copy_from_slice(&v.to_le_bytes());
-}
-
 /// What `codesign` does to an unsigned binary: an LC_CODE_SIGNATURE taken from the header
 /// padding, a signature appended at a 16-byte boundary, and __LINKEDIT grown to cover it.
 fn codesign(d: &[u8]) -> Option<Vec<u8>> {
@@ -285,17 +277,17 @@ fn codesign(d: &[u8]) -> Option<Vec<u8>> {
     blob.extend_from_slice(&0u32.to_be_bytes());
     blob.resize(0x200, 0);
     out.extend_from_slice(&blob);
-    set32(&mut out, lc, LC_CODE_SIGNATURE);
-    set32(&mut out, lc + 4, 16);
-    set32(&mut out, lc + 8, sig_at as u32);
-    set32(&mut out, lc + 12, blob.len() as u32);
-    set32(&mut out, 16, ncmds + 1);
-    set32(&mut out, 20, (sizeofcmds + 16) as u32);
+    set_u32le(&mut out, lc, LC_CODE_SIGNATURE);
+    set_u32le(&mut out, lc + 4, 16);
+    set_u32le(&mut out, lc + 8, sig_at as u32);
+    set_u32le(&mut out, lc + 12, blob.len() as u32);
+    set_u32le(&mut out, 16, ncmds + 1);
+    set_u32le(&mut out, 20, (sizeofcmds + 16) as u32);
     let (_, le) = cmds(&out)
         .into_iter()
         .find(|&(c, at)| c == 0x19 && out[at + 8..at + 18] == *b"__LINKEDIT")
         .unwrap();
-    let fileoff = u64::from_le_bytes(out[le + 40..le + 48].try_into().unwrap());
+    let fileoff = u64le(&out, le + 40);
     let filesize = out.len() as u64 - fileoff;
     out[le + 48..le + 56].copy_from_slice(&filesize.to_le_bytes());
     out[le + 32..le + 40].copy_from_slice(&filesize.next_multiple_of(0x1000).to_le_bytes());
@@ -342,10 +334,10 @@ fn malformed_load_commands_are_errors() {
             // Shrink command i to k bytes and fill the rest with an unknown command.
             for k in (8..=size.saturating_sub(8)).step_by(4) {
                 let mut d = input.clone();
-                set32(&mut d, at + 4, k as u32);
-                set32(&mut d, at + k, 0x7fff_fff0);
-                set32(&mut d, at + k + 4, (size - k) as u32);
-                set32(&mut d, 16, list.len() as u32 + 1);
+                set_u32le(&mut d, at + 4, k as u32);
+                set_u32le(&mut d, at + k, 0x7fff_fff0);
+                set_u32le(&mut d, at + k + 4, (size - k) as u32);
+                set_u32le(&mut d, 16, list.len() as u32 + 1);
                 for cfg in [preset(Preset::Max), preset(Preset::Default)] {
                     let _ = ustrip_core::strip(&d, &cfg);
                 }
@@ -354,7 +346,7 @@ fn malformed_load_commands_are_errors() {
         }
         assert!(tried > 50, "{f}: {tried}");
         let mut d = input.clone();
-        set32(&mut d, 16, 0x7fff_ffff);
+        set_u32le(&mut d, 16, 0x7fff_ffff);
         assert!(ustrip_core::strip(&d, &preset(Preset::Max)).is_err());
     }
 }

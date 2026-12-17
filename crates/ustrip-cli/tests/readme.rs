@@ -1,7 +1,7 @@
 //! The pass tables in README.md are generated from the registry. This test fails when they are
 //! out of date; run it with `USTRIP_BLESS=1` to rewrite them.
 
-use std::path::Path;
+mod common;
 
 use ustrip_core::{PASSES, Target};
 
@@ -53,7 +53,7 @@ fn capitalise(s: &str) -> String {
 
 #[test]
 fn readme_pass_tables_are_current() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md");
+    let path = common::repo_dir().join("README.md");
     let text = std::fs::read_to_string(&path)
         .unwrap()
         .replace("\r\n", "\n");

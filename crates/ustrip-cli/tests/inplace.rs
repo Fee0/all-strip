@@ -4,19 +4,15 @@
 
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
-fn fixture() -> Vec<u8> {
-    fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/bin/elf/hello"))
-        .unwrap()
-}
+mod common;
 
-fn scratch(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("ustrip-inplace-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&d);
-    fs::create_dir_all(&d).unwrap();
-    d
+use common::{fixtures_dir, scratch};
+
+fn fixture() -> Vec<u8> {
+    fs::read(fixtures_dir().join("bin/elf/hello")).unwrap()
 }
 
 fn ustrip(args: &[&Path]) -> std::process::Output {

@@ -10,12 +10,12 @@ use std::path::Path;
 
 mod common;
 
-use common::{fixture, sign};
+use common::{fixture, fixtures_dir, sign};
 use sha2::{Digest, Sha256};
 use ustrip_core::{Config, PASSES, Preset};
 
 fn fixtures() -> Vec<(String, Vec<u8>)> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/bin");
+    let root = fixtures_dir();
     let mut out = Vec::new();
     for dir in ["elf", "macho", "pe"] {
         let mut files: Vec<_> = std::fs::read_dir(root.join(dir))

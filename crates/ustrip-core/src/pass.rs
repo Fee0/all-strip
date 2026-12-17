@@ -558,11 +558,6 @@ passes! {
     ),
 }
 
-/// Looks up a pass by exact id.
-pub fn find_pass(id: &str) -> Option<&'static PassInfo> {
-    PassId::from_id(id).map(PassId::info)
-}
-
 /// Matches a pass id against a pattern where `*` matches any run of characters.
 pub(crate) fn glob_match(pattern: &str, text: &str) -> bool {
     let (p, t) = (pattern.as_bytes(), text.as_bytes());

@@ -27,21 +27,6 @@ impl Preset {
     }
 }
 
-impl std::str::FromStr for Preset {
-    type Err = Error;
-
-    fn from_str(s: &str) -> Result<Self> {
-        match s {
-            "minimal" => Ok(Preset::Minimal),
-            "default" => Ok(Preset::Default),
-            "max" => Ok(Preset::Max),
-            _ => Err(Error::Config(format!(
-                "unknown preset `{s}` (minimal, default, max)"
-            ))),
-        }
-    }
-}
-
 /// An explicit `FROM[=TO]` string to overwrite in read-only data.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScrubPath {
@@ -106,7 +91,7 @@ impl Config {
     /// explicit, which overrides its own judgement that it is unsuitable for the given binary;
     /// a wildcard (`pe.*`) never does that.
     pub fn enable(&mut self, pattern: &str) -> Result<()> {
-        let exact = !pattern.contains(['*', '?']);
+        let exact = !pattern.contains('*');
         for p in matching(pattern)? {
             self.enabled.insert(p);
             if exact {
@@ -202,11 +187,6 @@ impl Config {
             .get(self.modes.get(&p).copied().unwrap_or(0))
             .copied()
             .unwrap_or("")
-    }
-
-    /// Ids of all enabled passes, in registry order.
-    pub fn enabled(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.enabled.iter().map(|p| p.as_str())
     }
 
     pub(crate) fn on(&self, pass: PassId) -> bool {
