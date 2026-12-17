@@ -28,7 +28,7 @@ use crate::patcher::Patcher;
 use crate::pipeline::Container;
 use crate::toolchain::Toolchain;
 
-pub(crate) use fat::run as run_fat;
+pub(crate) use fat::Fat;
 
 /// A thin Mach-O executable, dylib or bundle being stripped (alone or as a slice of a fat file).
 pub(crate) struct Image {
@@ -38,8 +38,6 @@ pub(crate) struct Image {
     /// Segments as parsed from the input.
     segs: Vec<Segment>,
     signature: Option<sig::Signature>,
-    /// Report changes before this image, so a fat slice knows whether it changed anything.
-    changes_before: usize,
 }
 
 impl Container for Image {
@@ -48,7 +46,7 @@ impl Container for Image {
         if !matches!(m.filetype, MH_EXECUTE | MH_DYLIB | MH_BUNDLE) {
             return Err(Error::Unsupported(format!(
                 "{}{}: only executables, dylibs and bundles are supported",
-                ctx.label,
+                ctx.label(),
                 m.describe()
             )));
         }
@@ -57,12 +55,7 @@ impl Container for Image {
             let r = m.linkedit_data(i);
             sig::parse(data, r.start, r.len())
         });
-        Ok(Image {
-            m,
-            segs,
-            signature,
-            changes_before: ctx.report.changes.len(),
-        })
+        Ok(Image { m, segs, signature })
     }
 
     fn endian(&self) -> Endian {
@@ -117,7 +110,7 @@ impl Container for Image {
         let sig_range = m.find(LC_CODE_SIGNATURE).map(|i| m.linkedit_data(i));
         uuid::replace_with_hash(m, p, ctx, sig_range.clone())?;
         if let (Some(s), Some(_)) = (&self.signature, &sig_range) {
-            let changed = ctx.report.changes.len() > self.changes_before;
+            let changed = ctx.changed();
             sig::after_edits(p, ctx, s, changed);
         }
         Ok(())

@@ -37,6 +37,7 @@ pub use pass::{PASSES, PassId, PassInfo, Risk, Target};
 pub use report::{Change, Report, Residue, Skip};
 
 use ctx::Ctx;
+use pipeline::{Input, Stripped};
 
 /// Strips `input` according to `config`.
 ///
@@ -46,18 +47,24 @@ use ctx::Ctx;
 pub fn strip(input: &[u8], config: &Config) -> Result<(Vec<u8>, Report)> {
     let format = detect(input)?;
     let mut ctx = Ctx::new(config, Report::new(format, input.len()));
-    let (p, preserved_end) = match format {
-        Format::Elf => pipeline::run::<elf::Image>(input.to_vec(), &mut ctx)?,
-        Format::Pe => pipeline::run::<pe::Image>(input.to_vec(), &mut ctx)?,
-        Format::MachO => pipeline::run::<macho::Image>(input.to_vec(), &mut ctx)?,
-        Format::MachOFat => macho::run_fat(input, &mut ctx)?,
+    let strip_as = match format {
+        Format::Elf => <elf::Image as Input>::strip,
+        Format::Pe => <pe::Image as Input>::strip,
+        Format::MachO => <macho::Image as Input>::strip,
+        Format::MachOFat => <macho::Fat as Input>::strip,
     };
+    let Stripped {
+        patcher: p,
+        preserved,
+        kind,
+    } = strip_as(input.to_vec(), &mut ctx)?;
 
-    if ctx.changed() && config.validates() {
-        validate::check_preserved(input, p.bytes(), preserved_end, p.allowed())?;
+    let mut report = ctx.report;
+    report.kind = kind;
+    if report.changed() && config.validates() {
+        validate::check_preserved(input, p.bytes(), preserved, p.allowed())?;
         validate::check_parses(p.bytes(), format)?;
     }
-    let mut report = ctx.report;
     let out = if report.changed() {
         p.into_bytes()
     } else {

@@ -1,6 +1,8 @@
 //! The phases of a strip run, in their fixed order, for every container format.
 //!
-//! A format implements [`Container`]; [`run`] drives it. The order matters: in-place passes run
+//! A whole input file is an [`Input`]. A thin binary format implements [`Container`] and is an
+//! input through [`run`], which drives the phases; a file that wraps several binaries (a fat
+//! Mach-O) implements [`Input`] itself and runs its members as containers. The order matters: in-place passes run
 //! while the original headers still describe the file, string scrubbing and the language passes
 //! run on the same read-only ranges for every format, the unloaded tail is rebuilt after that,
 //! and values derived from the output (hashes, checksums, signatures) are computed last, on the
@@ -46,10 +48,29 @@ pub(crate) trait Container: Sized {
     fn residue(&self, ctx: &mut Ctx);
 }
 
-/// Runs every phase of `C` on `data`. Returns the output and the preserved prefix length.
-pub(crate) fn run<C: Container>(data: Vec<u8>, ctx: &mut Ctx) -> Result<(Patcher, usize)> {
+/// The result of stripping one input.
+pub(crate) struct Stripped {
+    pub patcher: Patcher,
+    /// Length of the prefix that kept its position (the validator compares it with the input).
+    pub preserved: usize,
+    /// Short description of the input, for the report.
+    pub kind: String,
+}
+
+/// A whole input file of one format.
+pub(crate) trait Input {
+    fn strip(data: Vec<u8>, ctx: &mut Ctx) -> Result<Stripped>;
+}
+
+impl<C: Container> Input for C {
+    fn strip(data: Vec<u8>, ctx: &mut Ctx) -> Result<Stripped> {
+        run::<C>(data, ctx)
+    }
+}
+
+/// Runs every phase of `C` on `data`.
+fn run<C: Container>(data: Vec<u8>, ctx: &mut Ctx) -> Result<Stripped> {
     let mut c = C::parse(&data, ctx)?;
-    ctx.report.kind = c.describe();
     let mut p = Patcher::new(data, c.endian());
     c.inspect(&p, ctx);
     crate::toolchain::detect(p.bytes(), ctx);
@@ -61,5 +82,9 @@ pub(crate) fn run<C: Container>(data: Vec<u8>, ctx: &mut Ctx) -> Result<(Patcher
     c.finalize(&mut p, ctx)?;
     c.residue(ctx);
     ctx.residue("string literals and code", "part of the program");
-    Ok((p, preserved))
+    Ok(Stripped {
+        patcher: p,
+        preserved,
+        kind: c.describe(),
+    })
 }
