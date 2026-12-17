@@ -76,5 +76,25 @@ for preset in orig default max; do
         [ "$(set +e; "$W/hello-s-$preset"; echo "exit $?")" = "$(echo "$want" | sed 's/ rustc.*//')" ] && checked=$((checked + 1)) || { fail=1; echo "built program $preset differs"; }
     fi
 done
+# Libraries that others build against, stripped and then linked against: glibc (a library with
+# a PT_INTERP) and a Rust dylib (crate metadata in .rustc).
+LIBC=/lib/x86_64-linux-gnu/libc.so.6
+echo 'int main(void) { return 0; }' > "$W/t.c"
+echo 'pub fn f() -> u32 { 7 }' > "$W/lib.rs"
+echo 'extern crate my; fn main() { println!("{}", my::f()) }' > "$W/m.rs"
+RUSTLIB="$TC/lib/rustlib/$(rustc -vV | sed -n 's/host: //p')/lib"
+rustc --crate-name my -C prefer-dynamic --crate-type dylib -o "$W/libmy.so" "$W/lib.rs"
+# The unstripped copies first: a check that fails there proves nothing about ustrip.
+for preset in orig default max; do
+    l="$W/link-$preset"; mkdir -p "$l"
+    cp "$LIBC" "$W/libmy.so" "$l/"
+    [ "$preset" = orig ] || $U -q --preset "$preset" "$l/libc.so.6" "$l/libmy.so"
+    if gcc "$W/t.c" -nodefaultlibs "$l/libc.so.6" -o "$l/t" && "$l/t"; then
+        [ "$preset" = orig ] || checked=$((checked + 1)); echo "libc     $preset ok (linked against)"
+    else fail=1; echo "libc $preset: cannot link against the stripped library"; fi
+    if rustc -C prefer-dynamic -L "$l" -o "$l/m" "$W/m.rs" && [ "$(LD_LIBRARY_PATH="$l:$RUSTLIB" "$l/m")" = 7 ]; then
+        [ "$preset" = orig ] || checked=$((checked + 1)); echo "rdylib   $preset ok (compiled against)"
+    else fail=1; echo "rust dylib $preset: cannot compile against the stripped library"; fi
+done
 echo "real binaries: $checked stripped variants behaved like the originals"
 exit $fail

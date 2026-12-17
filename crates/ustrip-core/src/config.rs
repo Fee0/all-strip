@@ -100,12 +100,16 @@ impl Config {
         }
     }
 
-    /// Enables the passes matching `pattern` and marks them explicit, which overrides a
-    /// pass's own judgement that it is unsuitable for the given binary.
+    /// Enables the passes matching `pattern`. A pass named by its exact id is also marked
+    /// explicit, which overrides its own judgement that it is unsuitable for the given binary;
+    /// a wildcard (`pe.*`) never does that.
     pub fn enable(&mut self, pattern: &str) -> Result<()> {
+        let exact = !pattern.contains(['*', '?']);
         for p in matching(pattern)? {
             self.enabled.insert(p.id);
-            self.explicit.insert(p.id);
+            if exact {
+                self.explicit.insert(p.id);
+            }
         }
         Ok(())
     }
@@ -209,7 +213,12 @@ mod tests {
     #[test]
     fn enable_disable_and_modes() {
         let mut c = Config::empty();
+        // A wildcard enables without overriding the passes' own safety checks; an exact id
+        // does override them.
         c.enable("pe.*").unwrap();
+        assert!(c.is_enabled("pe.version-info") && !c.is_explicit("pe.version-info"));
+        assert!(c.is_enabled("pe.image-base") && !c.is_explicit("pe.image-base"));
+        c.enable("pe.overlay").unwrap();
         assert!(c.is_enabled("pe.overlay") && c.is_explicit("pe.overlay"));
         c.disable("pe.overlay").unwrap();
         assert!(!c.is_enabled("pe.overlay"));

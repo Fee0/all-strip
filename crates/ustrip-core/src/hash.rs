@@ -29,6 +29,12 @@ pub(crate) fn digest_excluding(data: &[u8], zeroed: &[Range<usize>]) -> [u8; 32]
     h.finalize().into()
 }
 
+/// `data` without its trailing zero bytes (signing tools pad before appending a signature).
+pub(crate) fn trim_trailing_zeros(data: &[u8]) -> &[u8] {
+    let end = data.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+    &data[..end]
+}
+
 /// `n` random bytes from the operating system.
 pub(crate) fn random_bytes(n: usize) -> Vec<u8> {
     let mut v = vec![0u8; n];

@@ -348,6 +348,12 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
         let mut drop = Vec::new();
         let mut cleared: Vec<Range<usize>> = Vec::new();
         let mut done: Vec<u64> = Vec::new();
+        // Strings referenced by everything except the search paths. GNU ld merges string
+        // tails, so another name can live inside a search path string.
+        let path_entries: Vec<usize> = (0..dynm.entries.len())
+            .filter(|&i| matches!(dynm.entries[i].0, DT_RPATH | DT_RUNPATH))
+            .collect();
+        let other_refs = string_refs(elf, p, &dynm, &path_entries);
         for (i, &(tag, val)) in dynm.entries.iter().enumerate() {
             if tag != DT_RPATH && tag != DT_RUNPATH {
                 continue;
@@ -378,7 +384,23 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
                     s.len(),
                 );
             } else if !done.contains(&val) {
-                // Shorter string written in place; the rest of the old one is zeroed below.
+                // Shorter string written in place, the rest of the old one zeroed: only if no
+                // other string starts inside it.
+                let shared = match &other_refs {
+                    Some(refs) => refs.iter().any(|&r| r >= val && r < val + s.len() as u64),
+                    None => true,
+                };
+                if shared {
+                    ctx.skip(
+                        "elf.rpath",
+                        format!(
+                            "{label} `{}` kept: other dynamic strings share its bytes, or their use is unknown",
+                            String::from_utf8_lossy(&s)
+                        ),
+                    );
+                    done.push(val);
+                    continue;
+                }
                 let new = kept.join(&b":"[..]);
                 let n = p.overwrite(start, &new)?;
                 let tail = start + new.len()..start + s.len();

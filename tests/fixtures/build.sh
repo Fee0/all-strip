@@ -24,6 +24,14 @@ i686-linux-gnu-gcc -O1 -g -o "$O/elf/standalone-i686" "$S/standalone.c"
 powerpc64-linux-gnu-gcc -O1 -g -o "$O/elf/standalone-ppc64be" "$S/standalone.c"
 aarch64-linux-gnu-gcc -O1 -g -mbranch-protection=standard -o "$O/elf/standalone-aarch64" "$S/standalone.c"
 rustc -O -C strip=debuginfo -o "$O/elf/rhello" "$S/rhello.rs"
+# A library with an interpreter and a SONAME, like glibc's libc.so.6 (runnable, still a library).
+gcc -O1 -fPIC -shared -Wl,-soname,libinterp.so -o "$O/elf/libinterp.so" "$S/libinterp.c"
+# A Rust dylib: .rustc carries the crate metadata.
+rustc -O -C strip=debuginfo --crate-type dylib -o "$O/elf/librdylib.so" "$S/rdylib.rs"
+# GNU ld stores the symbol name "init" inside the RPATH string ".../init" (tail merging).
+gcc -O1 -fPIC -shared -o "$O/elf/libinit.so" "$S/init.c"
+gcc -O1 -o "$O/elf/rpath-merge" "$S/rpath-merge.c" -L"$O/elf" -linit \
+    -Wl,--disable-new-dtags -Wl,-rpath,'$ORIGIN':/home/alice/work/init
 (cd "$S/gohello" && go build -o "$O/elf/gohello" .)
 
 echo "== PE"

@@ -30,6 +30,10 @@ pub(crate) fn run(p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
     crate::langs::detect(&p.data, ctx);
     if elf.shdrs.iter().any(|s| s.name == b".rustc") {
         ctx.toolchain("rust");
+        ctx.residue(
+            "Rust crate metadata (.rustc: item names, source file names, crate hashes)",
+            "rustc reads it to compile crates against this library",
+        );
     }
 
     // In place, while the section headers still describe the file.

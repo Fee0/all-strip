@@ -73,7 +73,8 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
     let mut remove = vec![false; n];
     let mut stuck: Vec<String> = Vec::new();
     for (i, s) in elf.shdrs.iter().enumerate().skip(1) {
-        if s.alloc() || s.sh_type == SHT_NULL || i == elf.shstrndx {
+        // .rustc holds the crate metadata of Rust dylibs: rustc needs it to build against them.
+        if s.alloc() || s.sh_type == SHT_NULL || i == elf.shstrndx || s.name == b".rustc" {
             continue;
         }
         let pass = classify(&s.name, s.sh_type);
@@ -128,12 +129,46 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
     // rewritten or zeroed in place (nothing reads it at run time).
     let table_len = (elf.shentsize * n as u64) as usize;
     let table_in_image = has_headers && (elf.shoff as usize) < fixed_end;
+    // Data after everything the headers describe: appended payloads.
+    let mut covered_end = fixed_end;
+    for s in &elf.shdrs {
+        covered_end = covered_end.max(s.file_range().end as usize);
+    }
+    if has_headers {
+        covered_end = covered_end.max(elf.shoff as usize + table_len);
+    }
+    let covered_end = covered_end.min(p.len());
+    let trailing = covered_end..p.len();
+    let drop_trailing = !trailing.is_empty() && ctx.on("elf.trailing-data");
+    // Appended data that stays must keep its offset: self-extracting programs and AppImages
+    // find it from the end of the section header table or by absolute offsets.
+    let keep_layout = !trailing.is_empty() && !drop_trailing;
+
+    if !has_headers {
+        // Nothing to rebuild; only the appended data can go.
+        if drop_trailing {
+            ctx.change(
+                "elf.trailing-data",
+                "removed data appended after the image",
+                trailing.len(),
+            );
+            let out = p.data[..trailing.start].to_vec();
+            p.replace(out);
+        }
+        return Ok(fixed_end);
+    }
+
     let mut drop_headers = false;
-    if has_headers && ctx.on("elf.section-headers") {
+    if ctx.on("elf.section-headers") {
         if elf.is_library() && !ctx.explicit("elf.section-headers") {
             ctx.skip(
                 "elf.section-headers",
                 "shared library: linkers need its section headers (enable the pass explicitly to remove them)",
+            );
+        } else if keep_layout && !ctx.explicit("elf.section-headers") {
+            ctx.skip(
+                "elf.section-headers",
+                "data is appended after the image and would move (enable elf.trailing-data to remove it, or this pass explicitly)",
             );
         } else {
             drop_headers = true;
@@ -155,20 +190,32 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
         return Ok(fixed_end);
     }
 
-    // Data after everything the headers describe: appended payloads.
-    let mut covered_end = fixed_end;
-    for s in &elf.shdrs {
-        covered_end = covered_end.max(s.file_range().end as usize);
-    }
-    if has_headers {
-        covered_end = covered_end.max(elf.shoff as usize + table_len);
-    }
-    let covered_end = covered_end.min(p.len());
-    let trailing = covered_end..p.len();
-    let drop_trailing = !trailing.is_empty() && ctx.on("elf.trailing-data");
-
     let any_removed = remove.iter().any(|&r| r);
     if !any_removed && !drop_headers && !drop_trailing {
+        return Ok(fixed_end);
+    }
+    if keep_layout && !drop_headers {
+        // Same layout: the removed sections' data and header entries become zeros.
+        for (i, s) in elf.shdrs.iter().enumerate() {
+            if !remove[i] || i == elf.shstrndx {
+                continue;
+            }
+            let mut n = 0;
+            if s.sh_type != SHT_NOBITS {
+                let r = s.file_range();
+                n += p.zero(r.start as usize..(r.end as usize).min(p.len()))?;
+            }
+            let at = elf.shoff as usize + i * elf.shentsize as usize;
+            n += p.zero(at..at + elf.shentsize as usize)?;
+            ctx.change(
+                classify(&s.name, s.sh_type),
+                format!(
+                    "zeroed {} in place (appended data keeps its offset)",
+                    String::from_utf8_lossy(&s.name)
+                ),
+                n,
+            );
+        }
         return Ok(fixed_end);
     }
 
@@ -317,7 +364,7 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
             if i == 0 {
                 // Extended numbering lives in section 0.
                 let count = new_count(&remove);
-                let str_idx = map[elf.shstrndx].unwrap_or(0);
+                let str_idx = map.get(elf.shstrndx).copied().flatten().unwrap_or(0);
                 s.size = if count >= u64::from(SHN_LORESERVE) {
                     count
                 } else {
@@ -353,7 +400,7 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
         // Header fields.
         let h = elf.hdr();
         let count = new_shdrs.len() as u64;
-        let str_idx = map[elf.shstrndx].unwrap_or(0);
+        let str_idx = map.get(elf.shstrndx).copied().flatten().unwrap_or(0);
         p.set_word(h.shoff, shoff, elf.wide)?;
         p.set_u16(
             h.shnum,

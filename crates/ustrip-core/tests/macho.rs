@@ -262,3 +262,99 @@ fn max_keeps_arm64_signatures_unless_explicit() {
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
     object::read::macho::MachOFatFile32::parse(&*out).unwrap();
 }
+
+fn set32(d: &mut [u8], o: usize, v: u32) {
+    d[o..o + 4].copy_from_slice(&v.to_le_bytes());
+}
+
+/// What `codesign` does to an unsigned binary: an LC_CODE_SIGNATURE taken from the header
+/// padding, a signature appended at a 16-byte boundary, and __LINKEDIT grown to cover it.
+fn codesign(d: &[u8]) -> Option<Vec<u8>> {
+    let mut out = d.to_vec();
+    let (ncmds, sizeofcmds) = (u32le(&out, 16), u32le(&out, 20) as usize);
+    let lc = 32 + sizeofcmds;
+    // codesign needs room for the command, as here.
+    if !out[lc..lc + 16].iter().all(|&b| b == 0) {
+        return None;
+    }
+    out.resize(out.len().next_multiple_of(16), 0);
+    let sig_at = out.len();
+    let mut blob = Vec::new();
+    blob.extend_from_slice(&0xfade_0cc0u32.to_be_bytes()); // SuperBlob, no entries
+    blob.extend_from_slice(&0x200u32.to_be_bytes());
+    blob.extend_from_slice(&0u32.to_be_bytes());
+    blob.resize(0x200, 0);
+    out.extend_from_slice(&blob);
+    set32(&mut out, lc, LC_CODE_SIGNATURE);
+    set32(&mut out, lc + 4, 16);
+    set32(&mut out, lc + 8, sig_at as u32);
+    set32(&mut out, lc + 12, blob.len() as u32);
+    set32(&mut out, 16, ncmds + 1);
+    set32(&mut out, 20, (sizeofcmds + 16) as u32);
+    let (_, le) = cmds(&out)
+        .into_iter()
+        .find(|&(c, at)| c == 0x19 && out[at + 8..at + 18] == *b"__LINKEDIT")
+        .unwrap();
+    let fileoff = u64::from_le_bytes(out[le + 40..le + 48].try_into().unwrap());
+    let filesize = out.len() as u64 - fileoff;
+    out[le + 48..le + 56].copy_from_slice(&filesize.to_le_bytes());
+    out[le + 32..le + 40].copy_from_slice(&filesize.next_multiple_of(0x1000).to_le_bytes());
+    Some(out)
+}
+
+/// Build, strip, sign, strip again: the second run must leave the signed file alone (the
+/// LC_UUID hash used to cover the signature's load command and the __LINKEDIT size).
+#[test]
+fn signing_after_stripping_is_stable() {
+    let mut signed_any = 0;
+    for f in [
+        "macho/hello-x86_64",
+        "macho/exc-x86_64",
+        "macho/gohello-x86_64",
+    ] {
+        let (stripped, _) = strip_with(&fixture(f), &preset(Preset::Default));
+        assert!(cmd(&stripped, LC_CODE_SIGNATURE).is_none(), "{f} is signed");
+        // zig leaves no room after the load commands; codesign could not sign those either.
+        let Some(signed) = codesign(&stripped) else {
+            continue;
+        };
+        signed_any += 1;
+        let (again, report) = strip_with(&signed, &preset(Preset::Default));
+        assert!(!report.changed(), "{f}: {:?}", report.changes);
+        assert_eq!(again, signed, "{f}");
+    }
+    assert!(signed_any > 0);
+}
+
+/// Truncated and oversized load commands must give an error, never a panic or an abort.
+#[test]
+fn malformed_load_commands_are_errors() {
+    for f in [
+        "macho/hello-x86_64",
+        "macho/hello-aarch64",
+        "macho/libfix-aarch64.dylib",
+    ] {
+        let input = fixture(f);
+        let list = cmds(&input);
+        let mut tried = 0;
+        for &(_, at) in &list {
+            let size = u32le(&input, at + 4) as usize;
+            // Shrink command i to k bytes and fill the rest with an unknown command.
+            for k in (8..=size.saturating_sub(8)).step_by(4) {
+                let mut d = input.clone();
+                set32(&mut d, at + 4, k as u32);
+                set32(&mut d, at + k, 0x7fff_fff0);
+                set32(&mut d, at + k + 4, (size - k) as u32);
+                set32(&mut d, 16, list.len() as u32 + 1);
+                for cfg in [preset(Preset::Max), preset(Preset::Default)] {
+                    let _ = ustrip_core::strip(&d, &cfg);
+                }
+                tried += 1;
+            }
+        }
+        assert!(tried > 50, "{f}: {tried}");
+        let mut d = input.clone();
+        set32(&mut d, 16, 0x7fff_ffff);
+        assert!(ustrip_core::strip(&d, &preset(Preset::Max)).is_err());
+    }
+}

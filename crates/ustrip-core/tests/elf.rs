@@ -1,7 +1,7 @@
 mod common;
 
 use common::*;
-use object::Object;
+use object::{Object, ObjectSection, ObjectSymbol};
 use ustrip_core::Preset;
 
 #[test]
@@ -156,4 +156,111 @@ fn big_endian_and_32_bit() {
         assert!(!contains(&out, b"GCC: ("), "{f}: .comment left");
         object::File::parse(&*out).unwrap();
     }
+}
+
+fn shoff_shnum(d: &[u8]) -> (u64, u16) {
+    (
+        u64::from_le_bytes(d[40..48].try_into().unwrap()),
+        u16::from_le_bytes(d[60..62].try_into().unwrap()),
+    )
+}
+
+/// glibc's libc.so.6 has a PT_INTERP (it can be run) but is a library: linkers need its
+/// section headers, so the default preset must keep them.
+#[test]
+fn library_with_an_interpreter_keeps_section_headers() {
+    let input = fixture("elf/libinterp.so");
+    let (out, report) = strip_with(&input, &preset(Preset::Default));
+    assert!(report.kind.contains("shared library"), "{}", report.kind);
+    assert!(
+        report
+            .skipped
+            .iter()
+            .any(|s| s.pass == "elf.section-headers")
+    );
+    assert_ne!(shoff_shnum(&out).1, 0);
+    let f = object::File::parse(&*out).unwrap();
+    assert!(f.section_by_name(".dynsym").is_some());
+}
+
+/// The .rustc section of a Rust dylib is what rustc compiles other crates against.
+#[test]
+fn rust_dylib_keeps_crate_metadata() {
+    let input = fixture("elf/librdylib.so");
+    let before = object::File::parse(&*input).unwrap();
+    let meta = before
+        .section_by_name(".rustc")
+        .unwrap()
+        .data()
+        .unwrap()
+        .to_vec();
+    for p in [Preset::Default, Preset::Max] {
+        let (out, report) = strip_with(&input, &preset(p));
+        let f = object::File::parse(&*out).unwrap();
+        let kept = f.section_by_name(".rustc").expect(".rustc removed");
+        assert_eq!(kept.data().unwrap(), &meta[..]);
+        assert!(report.residue.iter().any(|r| r.what.contains(".rustc")));
+    }
+}
+
+/// GNU ld stores the symbol name `init` inside the RPATH `$ORIGIN:/home/alice/work/init`;
+/// shortening the RPATH in place would erase it.
+#[test]
+fn rpath_sharing_bytes_with_a_symbol_name_is_kept() {
+    let input = fixture("elf/rpath-merge");
+    let names = |d: &[u8]| {
+        let f = object::File::parse(d).unwrap();
+        f.dynamic_symbols()
+            .map(|s| s.name().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    let (out, report) = strip_with(&input, &only(&["elf.rpath"]));
+    assert_eq!(names(&out), names(&input));
+    assert!(names(&out).iter().any(|n| n == "init"));
+    assert!(report.skipped.iter().any(|s| s.pass == "elf.rpath"));
+}
+
+/// Data appended to an executable (self-extracting payloads, AppImages) keeps its offset, and
+/// the section header table stays where those programs look for the payload's start.
+#[test]
+fn appended_data_keeps_its_offset() {
+    let mut input = fixture("elf/hello");
+    let at = input.len();
+    input.extend_from_slice(b"APPENDED-PAYLOAD-0123456789");
+    let (out, report) = strip_with(&input, &preset(Preset::Default));
+    assert_eq!(out.len(), input.len());
+    assert_eq!(&out[at..], &input[at..]);
+    assert_eq!(shoff_shnum(&out), shoff_shnum(&input));
+    assert!(
+        report
+            .skipped
+            .iter()
+            .any(|s| s.pass == "elf.section-headers")
+    );
+    // The metadata is still gone, zeroed in place.
+    assert!(!contains(&out, b"GCC: ("));
+    let f = object::File::parse(&*out).unwrap();
+    assert!(f.section_by_name(".debug_info").is_none());
+    assert!(f.section_by_name(".symtab").is_none());
+
+    // With elf.trailing-data the payload goes and the tail is rebuilt.
+    let mut cfg = preset(Preset::Default);
+    cfg.enable("elf.trailing-data").unwrap();
+    let (cut, _) = strip_with(&input, &cfg);
+    assert!(!contains(&cut, b"APPENDED-PAYLOAD"));
+    assert!(cut.len() < at);
+}
+
+/// A file without section headers but with appended data used to panic when the appended data
+/// was removed.
+#[test]
+fn headerless_file_with_appended_data() {
+    let (headerless, _) = strip_with(&fixture("elf/hello"), &preset(Preset::Default));
+    assert_eq!(shoff_shnum(&headerless), (0, 0));
+    let mut input = headerless.clone();
+    input.extend_from_slice(b"APPENDED");
+    let (out, _) = strip_with(&input, &only(&["elf.trailing-data"]));
+    assert_eq!(out, headerless);
+    let (out, _) = strip_with(&input, &preset(Preset::Max));
+    assert!(!contains(&out, b"APPENDED"));
 }

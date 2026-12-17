@@ -51,7 +51,7 @@ Every pass has a tier that says who could notice the removal:
 | diagnostic | Text the program prints may change (panic locations, `debug.ReadBuildInfo`) | | | yes |
 | risky | May change behaviour or weaken hardening for some programs | | | yes |
 
-Passes also decline on their own when they would break the binary at hand. For example, section headers are kept on shared libraries. A declined pass is listed under `skipped` in the report. Enabling a pass explicitly with `-e` or `--only` overrides that.
+Passes also decline on their own when they would break the binary at hand. For example, section headers are kept on shared libraries. A declined pass is listed under `skipped` in the report. Naming a pass by its exact id with `-e` or `--only` overrides that; a wildcard such as `pe.*` enables passes without overriding their checks.
 
 ## Passes
 
@@ -185,7 +185,7 @@ sh tests/docker/test-linux.sh  # the same on Linux (prefix MSYS_NO_PATHCONV=1 in
 
 **Real binaries and privacy.** Three more scripts check ustrip outside the fixtures:
 
-- **`tests/docker/real-binaries.sh` (Linux):** strips system tools (bash, coreutils, python3, perl, git, curl, openssl, gpg) with the default and max presets and compares their output with unstripped copies. It also strips the Rust toolchain, `rustc` plus the 160 MB `librustc_driver.so`, then compiles and runs a program with it. 28 variants pass.
+- **`tests/docker/real-binaries.sh` (Linux):** strips system tools (bash, coreutils, python3, perl, git, curl, openssl, gpg) with the default and max presets and compares their output with unstripped copies. It also strips the Rust toolchain, `rustc` plus the 160 MB `librustc_driver.so`, then compiles and runs a program with it. It also links a C program against a stripped `libc.so.6` and compiles a crate against a stripped Rust dylib. 32 variants pass.
 - **`tests/windows/real-binaries.ps1` (Windows):** does the same with System32 tools, Git, cargo, and `rustc.exe` plus `rustc_driver.dll`. 14 variants pass. This found that removing the version resource breaks MUI-localised system tools when their `.mui` file is not next to them, so that pass now declines on them.
 - **`tests/docker/privacy-diff.sh`:** builds the same sources as two users (`alice` and `carol`) at different times, as ELF, PE and Mach-O from C, Rust and Go. After `--preset max`, 10 of 11 outputs are byte-identical. In the Go arm64 Mach-O, the differing bytes are confined to the load commands and the code signature. The script checks this: Go compresses DWARF, and the zeroed `__DWARF` sections keep their compressed sizes, which the report lists as residue. The diff also found that GNU ld derives a DLL's base from its output path; `pe.image-base` now rebases such DLLs.
 

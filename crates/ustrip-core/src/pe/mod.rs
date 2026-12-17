@@ -105,10 +105,7 @@ pub(crate) fn run(p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
         let stamp = match ctx.mode("pe.timestamp") {
             "zero" => 0,
             _ => {
-                let d = hash::digest_excluding(
-                    &p.data,
-                    &[at..at + 4, pe.checksum_at()..pe.checksum_at() + 4],
-                );
+                let d = stamp_digest(&pe, &p.data);
                 u32::from_le_bytes([d[0], d[1], d[2], d[3]]).max(1)
             }
         };
@@ -133,6 +130,25 @@ pub(crate) fn run(p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
     );
     ctx.residue("string literals and code", "part of the program");
     Ok(preserved)
+}
+
+/// Hash of the image for the timestamp, independent of the fields signing changes (timestamp,
+/// checksum, certificate directory entry) and of the certificate table and its padding, so a
+/// file signed after stripping is left alone by another run.
+fn stamp_digest(pe: &Pe, data: &[u8]) -> [u8; 32] {
+    let at = pe.coff + 4;
+    let mut exclude = vec![at..at + 4, pe.checksum_at()..pe.checksum_at() + 4];
+    let mut body = data.to_vec();
+    if let Some((dir_at, off, size)) = pe.dir(data, DIR_SECURITY) {
+        exclude.push(dir_at..dir_at + 8);
+        let (start, end) = (off as usize, (off as usize + size as usize).min(data.len()));
+        if start >= pe.image_end() && start <= end {
+            body = hash::trim_trailing_zeros(&data[..start]).to_vec();
+            body.extend_from_slice(&data[end..]);
+        }
+    }
+    let body = hash::trim_trailing_zeros(&body);
+    hash::digest_excluding(body, &exclude)
 }
 
 const DIR_BASERELOC: usize = 5;
@@ -486,24 +502,18 @@ fn version_info(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
     // Zero the data blobs of the subtree.
     let mut n = 0;
     let target = p.u32(base + 16 + idx * 8 + 4)?;
-    let mut stack = vec![(target, 0u32)];
-    while let Some((t, depth)) = stack.pop() {
-        if depth > 4 {
-            continue;
-        }
-        let rel = (t & 0x7fff_ffff) as usize;
-        if t & 0x8000_0000 != 0 {
-            let at = base + rel;
-            let count = p.u16(at + 12)? as usize + p.u16(at + 14)? as usize;
-            for e in 0..count {
-                stack.push((p.u32(at + 16 + e * 8 + 4)?, depth + 1));
-            }
-        } else {
-            let data_rva = p.u32(base + rel)?;
-            let data_size = p.u32(base + rel + 4)?;
-            if let Some(off) = pe.rva_to_off(data_rva, data_size) {
-                n += p.zero(off..off + data_size as usize)?;
-            }
+    let Some(entries) = resource_data_entries(&p.data, base, target) else {
+        ctx.skip(
+            "pe.version-info",
+            "the resource directory is malformed or implausibly large",
+        );
+        return Ok(());
+    };
+    for at in entries {
+        let data_rva = p.u32(at)?;
+        let data_size = p.u32(at + 4)?;
+        if let Some(off) = pe.rva_to_off(data_rva, data_size) {
+            n += p.zero(off..off + data_size as usize)?;
         }
     }
     // Remove the entry from the root directory.
@@ -515,6 +525,40 @@ fn version_info(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
     p.set_u16(base + 14, (ids - 1) as u16)?;
     ctx.change("pe.version-info", "VS_VERSIONINFO resource removed", n + 2);
     Ok(())
+}
+
+/// File offsets of the data entries below the resource directory entry `target` (relative to
+/// the resource directory at `base`). Each subdirectory is visited once, and the walk gives up
+/// (None) on malformed or implausibly large trees, so crafted cycles cannot make it hang.
+fn resource_data_entries(data: &[u8], base: usize, target: u32) -> Option<Vec<usize>> {
+    const MAX_DEPTH: u32 = 4;
+    const MAX_ENTRIES: usize = 1 << 16;
+    let le = crate::bytes::Endian::Little;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut found = Vec::new();
+    let mut walked = 0usize;
+    let mut stack = vec![(target, 0u32)];
+    while let Some((t, depth)) = stack.pop() {
+        let at = base.checked_add((t & 0x7fff_ffff) as usize)?;
+        if t & 0x8000_0000 == 0 {
+            if !found.contains(&at) {
+                found.push(at);
+            }
+            continue;
+        }
+        if depth >= MAX_DEPTH || !seen.insert(at) {
+            continue;
+        }
+        let count = le.u16(data, at + 12).ok()? as usize + le.u16(data, at + 14).ok()? as usize;
+        walked += count;
+        if walked > MAX_ENTRIES {
+            return None;
+        }
+        for e in 0..count {
+            stack.push((le.u32(data, at + 16 + e * 8 + 4).ok()?, depth + 1));
+        }
+    }
+    Some(found)
 }
 
 /// Read-only initialised data sections (where string literals live).
@@ -552,6 +596,37 @@ fn tail(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
     };
     let syms_on = ctx.on("pe.coff-symbols");
 
+    // Classify everything after the image.
+    let drop_cert = cert.is_some() && ctx.on("pe.authenticode");
+    let drop_overlay = ctx.on("pe.overlay");
+    let mut pieces: Vec<(Range<usize>, &'static str)> = Vec::new(); // (range, kind)
+    let mut marks: Vec<(usize, &'static str)> = vec![(image_end, "overlay")];
+    if let Some(s) = &symtab {
+        if s.start >= image_end {
+            marks.push((s.start, "symtab"));
+            marks.push((s.end, "overlay"));
+        }
+    }
+    if let Some((_, c)) = &cert {
+        if c.start >= image_end {
+            marks.push((c.start, "cert"));
+            marks.push((c.end, "overlay"));
+        }
+    }
+    marks.sort_by_key(|m| m.0);
+    for (k, &(start, kind)) in marks.iter().enumerate() {
+        let end = marks.get(k + 1).map(|m| m.0).unwrap_or(len).min(len);
+        if start < end {
+            pieces.push((start..end, kind));
+        }
+    }
+    let has_overlay = pieces
+        .iter()
+        .any(|(r, k)| *k == "overlay" && p.data[r.clone()].iter().any(|&b| b != 0));
+    // A kept overlay (installer payload) must keep its offset: such programs locate it by
+    // absolute offsets or from the end of the last section. Nothing before it moves then.
+    let keep_layout = has_overlay && !drop_overlay;
+
     // Trailing debug sections can be cut; others are zeroed in place.
     let mut keep_count = pe.sections.len();
     let mut zeroed_debug: Vec<usize> = Vec::new();
@@ -563,7 +638,7 @@ fn tail(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
             .map(|(_, r, s)| (r, s))
             .collect();
         // Must be the last sections both in the table and by address, and hold no directory.
-        while keep_count > 0 {
+        while !keep_layout && keep_count > 0 {
             let s = &pe.sections[keep_count - 1];
             let last_by_va = *by_va.last().unwrap() == keep_count - 1;
             let holds_dir = dirs.iter().any(|&(r, _)| r >= s.va && r < s.mem_end());
@@ -580,7 +655,8 @@ fn tail(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
             }
         }
         for (i, s) in pe.sections.iter().enumerate().take(keep_count) {
-            if is_debug_section(&s.name) && s.raw_size > 0 {
+            let holds_symtab = pe.symtab_ptr != 0 && s.raw_ptr == pe.symtab_ptr;
+            if (is_debug_section(&s.name) || (keep_layout && holds_symtab)) && s.raw_size > 0 {
                 zeroed_debug.push(i);
             }
         }
@@ -603,40 +679,13 @@ fn tail(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
         );
     }
 
-    // Classify everything after the image.
-    let drop_cert = cert.is_some() && ctx.on("pe.authenticode");
-    let drop_overlay = ctx.on("pe.overlay");
     let removed_sections = keep_count < pe.sections.len();
-    let mut pieces: Vec<(Range<usize>, &'static str)> = Vec::new(); // (range, kind)
-    let mut marks: Vec<(usize, &'static str)> = vec![(image_end, "overlay")];
-    if let Some(s) = &symtab {
-        if s.start >= image_end {
-            marks.push((s.start, "symtab"));
-            marks.push((s.end, "overlay"));
-        }
-    }
-    if let Some((_, c)) = &cert {
-        if c.start >= image_end {
-            marks.push((c.start, "cert"));
-            marks.push((c.end, "overlay"));
-        }
-    }
-    marks.sort_by_key(|m| m.0);
-    for (k, &(start, kind)) in marks.iter().enumerate() {
-        let end = marks.get(k + 1).map(|m| m.0).unwrap_or(len).min(len);
-        if start < end {
-            pieces.push((start..end, kind));
-        }
-    }
     let symtab_in_image = symtab.as_ref().is_some_and(|s| s.start < image_end);
     // Cut together with a removed trailing section.
     let symtab_cut = symtab
         .as_ref()
         .is_some_and(|s| s.start >= kept_end && s.start < image_end);
     let drop_symtab = syms_on && symtab.is_some();
-    let has_overlay = pieces
-        .iter()
-        .any(|(r, k)| *k == "overlay" && p.data[r.clone()].iter().any(|&b| b != 0));
     let any = removed_sections
         || (drop_symtab && !symtab_in_image)
         || drop_cert
@@ -685,13 +734,19 @@ fn tail(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
 
     let mut out = p.data[..kept_end].to_vec();
     let mut new_cert_at = None;
-    for (r, kind) in &pieces {
-        let keep = match *kind {
-            "symtab" => !drop_symtab,
-            "cert" => !drop_cert,
-            _ => !drop_overlay,
-        };
-        if !keep {
+    let keep = |kind: &str| match kind {
+        "symtab" => !drop_symtab,
+        "cert" => !drop_cert,
+        _ => !drop_overlay,
+    };
+    // With a kept overlay, removed pieces before the last kept one become zeros of the same
+    // length instead of moving what follows.
+    let last_kept = pieces.iter().rposition(|(_, k)| keep(k));
+    for (idx, (r, kind)) in pieces.iter().enumerate() {
+        if !keep(kind) {
+            if keep_layout && last_kept.is_some_and(|l| idx < l) {
+                out.resize(out.len() + r.len(), 0);
+            }
             let what = match *kind {
                 "symtab" => ("pe.coff-symbols", "removed COFF symbol and string tables"),
                 "cert" => (
@@ -721,4 +776,27 @@ fn tail(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
     out[..kept_end].copy_from_slice(&p.data[..kept_end]);
     p.replace(out);
     Ok(kept_end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resource_data_entries;
+
+    /// A directory whose entries all point back to itself, plus one data entry: the walk must
+    /// visit it once (a cyclic tree used to make the walk grow exponentially).
+    #[test]
+    fn cyclic_resource_directory_terminates() {
+        const N: usize = 1000;
+        let mut d = vec![0u8; 16 + (N + 1) * 8 + 16];
+        d[14..16].copy_from_slice(&((N + 1) as u16).to_le_bytes());
+        for e in 0..N {
+            let at = 16 + e * 8;
+            d[at + 4..at + 8].copy_from_slice(&0x8000_0000u32.to_le_bytes());
+        }
+        let data_entry = (16 + (N + 1) * 8) as u32;
+        let at = 16 + N * 8;
+        d[at + 4..at + 8].copy_from_slice(&data_entry.to_le_bytes());
+        let found = resource_data_entries(&d, 0, 0x8000_0000).unwrap();
+        assert_eq!(found, vec![data_entry as usize]);
+    }
 }

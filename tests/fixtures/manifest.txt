@@ -13,6 +13,10 @@ elf/standalone-ppc64be     none
 elf/standalone-aarch64     none
 elf/rhello                 linux-x86_64
 elf/gohello                linux-x86_64
+elf/libinterp.so           none
+elf/librdylib.so           none
+elf/rpath-merge            linux-x86_64   elf/libinit.so
+elf/libinit.so             lib
 pe/hello.exe               windows-x86_64 pe/fix.dll
 pe/fix.dll                 lib
 pe/exc.exe                 windows-x86_64

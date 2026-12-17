@@ -234,7 +234,11 @@ fn run_slice(p: &mut Patcher, ctx: &mut Ctx, top: bool) -> Result<usize> {
         if o + s + 16 >= p.len() && others_end <= o {
             truncate_at = Some(o);
             if let Some(le) = segs.iter().find(|s| s.name == b"__LINKEDIT") {
-                let filesize = o as u64 - le.fileoff;
+                let Some(filesize) = (o as u64).checked_sub(le.fileoff) else {
+                    return Err(Error::Validation(
+                        "code signature lies before __LINKEDIT".into(),
+                    ));
+                };
                 let page = if m.cputype == 0x0100_000c {
                     0x4000
                 } else {
@@ -293,9 +297,7 @@ fn run_slice(p: &mut Patcher, ctx: &mut Ctx, top: bool) -> Result<usize> {
     if ctx.on("macho.uuid") && uuid_mode == "hash" {
         if let Some(at) = cmd_offset(&m, LC_UUID) {
             let field = at + 8..at + 24;
-            let mut exclude: Vec<Range<usize>> = vec![field.clone()];
-            exclude.extend(sig_range.clone());
-            let d = hash::digest_excluding(&p.data, &exclude);
+            let d = uuid_digest(&m, &p.data, sig_range.clone());
             let mut u = d[..16].to_vec();
             u[6] = (u[6] & 0x0f) | 0x40;
             u[8] = (u[8] & 0x3f) | 0x80;
@@ -361,6 +363,47 @@ fn run_slice(p: &mut Patcher, ctx: &mut Ctx, top: bool) -> Result<usize> {
     Ok(truncate_at.unwrap_or(p.len()))
 }
 
+/// Hash of the image for LC_UUID, independent of everything `codesign` adds or changes: the
+/// LC_CODE_SIGNATURE command (and so the command count and size), the __LINKEDIT sizes, the
+/// signature and its padding. Re-running ustrip on a binary signed after stripping changes
+/// nothing then.
+fn uuid_digest(m: &MachO, data: &[u8], sig: Option<Range<usize>>) -> [u8; 32] {
+    let mut norm = data[..m.hdr_size.min(data.len())].to_vec();
+    if norm.len() >= 24 {
+        norm[16..24].fill(0); // ncmds, sizeofcmds
+    }
+    let linkedit = m
+        .segments()
+        .into_iter()
+        .find(|s| s.name == b"__LINKEDIT")
+        .map(|s| s.cmd);
+    let (fs, vs) = m.seg_size_fields();
+    for (i, c) in m.cmds.iter().enumerate() {
+        if c.cmd == LC_CODE_SIGNATURE {
+            continue;
+        }
+        let mut d = c.data.clone();
+        if c.cmd == LC_UUID && d.len() >= 24 {
+            d[8..24].fill(0);
+        }
+        if Some(i) == linkedit {
+            let w = if m.wide { 8 } else { 4 };
+            for f in [fs, vs] {
+                if let Some(b) = d.get_mut(f..f + w) {
+                    b.fill(0);
+                }
+            }
+        }
+        norm.extend_from_slice(&d);
+    }
+    let body_start = (m.hdr_size + m.sizeofcmds).min(data.len());
+    let body_end = sig.map_or(data.len(), |r| r.start.clamp(body_start, data.len()));
+    let body = hash::trim_trailing_zeros(&data[body_start..body_end]);
+    // A signature command added later takes room from the zero padding after the commands.
+    let lead = body.iter().position(|&b| b != 0).unwrap_or(body.len());
+    norm.extend_from_slice(&body[lead..]);
+    hash::digest_excluding(&norm, &[])
+}
 fn cmd_offset(m: &MachO, cmd: u32) -> Option<usize> {
     let mut at = m.hdr_size;
     for c in &m.cmds {

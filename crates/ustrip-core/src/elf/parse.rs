@@ -12,6 +12,9 @@ pub const PT_DYNAMIC: u32 = 2;
 pub const PT_INTERP: u32 = 3;
 pub const PT_NOTE: u32 = 4;
 pub const PT_GNU_PROPERTY: u32 = 0x6474_e553;
+const DT_SONAME: u64 = 14;
+const DT_FLAGS_1: u64 = 0x6fff_fffb;
+const DF_1_PIE: u64 = 0x0800_0000;
 
 pub const SHT_NULL: u32 = 0;
 pub const SHT_PROGBITS: u32 = 1;
@@ -116,6 +119,8 @@ pub struct Elf {
     pub shdrs: Vec<Shdr>,
     pub shstrndx: usize,
     pub file_len: u64,
+    pub has_soname: bool,
+    pub pie_flag: bool,
 }
 
 impl Elf {
@@ -174,6 +179,33 @@ impl Elf {
                     }
                 };
                 phdrs.push(ph);
+            }
+        }
+
+        // DT_SONAME and DF_1_PIE tell PIE executables from libraries (some libraries, such as
+        // glibc's libc.so.6, have a PT_INTERP too so they can be run).
+        let (mut has_soname, mut pie_flag) = (false, false);
+        if let Some(dynamic) = phdrs.iter().find(|p| p.p_type == PT_DYNAMIC) {
+            let ent = if wide { 16 } else { 8 };
+            let start = dynamic.offset as usize;
+            let end = dynamic
+                .offset
+                .saturating_add(dynamic.filesz)
+                .min(d.len() as u64) as usize;
+            let mut at = start;
+            while at + ent <= end {
+                let (tag, val) = if wide {
+                    (e.u64(d, at)?, e.u64(d, at + 8)?)
+                } else {
+                    (u64::from(e.u32(d, at)?), u64::from(e.u32(d, at + 4)?))
+                };
+                match tag {
+                    0 => break,
+                    DT_SONAME => has_soname = true,
+                    DT_FLAGS_1 => pie_flag = val & DF_1_PIE != 0,
+                    _ => {}
+                }
+                at += ent;
             }
         }
 
@@ -253,6 +285,8 @@ impl Elf {
             shdrs,
             shstrndx: shstrndx as usize,
             file_len: d.len() as u64,
+            has_soname,
+            pie_flag,
         })
     }
 
@@ -286,8 +320,12 @@ impl Elf {
         end.min(self.file_len)
     }
 
+    /// A shared library rather than a PIE executable: not flagged DF_1_PIE, and either named
+    /// (DT_SONAME) or without an interpreter.
     pub fn is_library(&self) -> bool {
-        self.e_type == ET_DYN && !self.phdrs.iter().any(|p| p.p_type == PT_INTERP)
+        self.e_type == ET_DYN
+            && !self.pie_flag
+            && (self.has_soname || !self.phdrs.iter().any(|p| p.p_type == PT_INTERP))
     }
 
     /// Translates a virtual address to a file offset through the PT_LOAD segments.

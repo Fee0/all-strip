@@ -35,6 +35,27 @@ pub const LC_BUILD_VERSION: u32 = 0x32;
 pub const LC_DYLD_EXPORTS_TRIE: u32 = 0x33 | LC_REQ_DYLD;
 pub const LC_DYLD_CHAINED_FIXUPS: u32 = 0x34 | LC_REQ_DYLD;
 
+/// The smallest valid size of the load commands ustrip reads or edits (`field` reads a u32 of
+/// the command, for counts of trailing entries).
+fn min_cmd_size(cmd: u32, field: impl Fn(usize) -> u32) -> usize {
+    let count = |off: usize, each: usize| (field(off) as usize).saturating_mul(each);
+    match cmd {
+        LC_SEGMENT => 56usize.saturating_add(count(48, 68)),
+        LC_SEGMENT_64 => 72usize.saturating_add(count(64, 80)),
+        LC_SYMTAB => 24,
+        LC_DYSYMTAB => 80,
+        LC_LOAD_DYLIB | LC_ID_DYLIB | LC_LOAD_WEAK_DYLIB | LC_REEXPORT_DYLIB
+        | LC_LAZY_LOAD_DYLIB | LC_LOAD_UPWARD_DYLIB => 24,
+        LC_UUID => 24,
+        LC_RPATH => 12,
+        LC_SOURCE_VERSION => 16,
+        LC_BUILD_VERSION => 24usize.saturating_add(count(20, 8)),
+        LC_DYLD_INFO | LC_DYLD_INFO_ONLY => 48,
+        c if LINKEDIT_DATA_CMDS.contains(&c) => 16,
+        _ => 8,
+    }
+}
+
 /// Load commands of the `linkedit_data_command` shape (cmd, cmdsize, dataoff, datasize).
 pub const LINKEDIT_DATA_CMDS: [u32; 7] = [
     LC_CODE_SIGNATURE,
@@ -102,6 +123,13 @@ impl MachO {
         let hdr_size = if wide { 32 } else { 28 };
         let area = slice(d, hdr_size, sizeofcmds)
             .map_err(|_| malformed(F, "load commands past end of file"))?;
+        // Every load command takes at least 8 bytes.
+        if ncmds > sizeofcmds / 8 {
+            return Err(malformed(
+                F,
+                format!("{ncmds} load commands do not fit in {sizeofcmds} bytes"),
+            ));
+        }
         let mut cmds = Vec::with_capacity(ncmds);
         let mut pos = 0;
         for _ in 0..ncmds {
@@ -111,6 +139,13 @@ impl MachO {
                 return Err(malformed(
                     F,
                     format!("load command {cmd:#x} has bad size {size}"),
+                ));
+            }
+            let body = &area[pos..pos + size];
+            if size < min_cmd_size(cmd, |off| e.u32(body, off).unwrap_or(0)) {
+                return Err(malformed(
+                    F,
+                    format!("load command {cmd:#x} is too short ({size} bytes)"),
                 ));
             }
             cmds.push(Cmd {
@@ -236,7 +271,11 @@ impl MachO {
                 }
                 LC_SYMTAB => {
                     let esz = if self.wide { 16 } else { 12 };
-                    add("symbols", self.get32(i, 8), self.get32(i, 12) * esz);
+                    add(
+                        "symbols",
+                        self.get32(i, 8),
+                        self.get32(i, 12).saturating_mul(esz),
+                    );
                     add("strings", self.get32(i, 16), self.get32(i, 20));
                 }
                 LC_DYSYMTAB => {
