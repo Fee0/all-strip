@@ -6,12 +6,15 @@
 //! and review which lines changed.
 
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+mod common;
+
+use common::{fixture, sign};
 use sha2::{Digest, Sha256};
 use ustrip_core::{Config, PASSES, Preset};
 
-fn fixtures() -> Vec<(String, PathBuf)> {
+fn fixtures() -> Vec<(String, Vec<u8>)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/bin");
     let mut out = Vec::new();
     for dir in ["elf", "macho", "pe"] {
@@ -23,12 +26,36 @@ fn fixtures() -> Vec<(String, PathBuf)> {
         files.sort();
         for f in files {
             let name = format!("{dir}/{}", f.file_name().unwrap().to_string_lossy());
-            out.push((name, f));
+            out.push((name, std::fs::read(&f).unwrap()));
         }
     }
+    out.extend(derived());
     out
 }
 
+/// Inputs built from fixtures for tail layouts no fixture has: appended data and certificate
+/// tables in different orders.
+fn derived() -> Vec<(String, Vec<u8>)> {
+    let overlay = |mut d: Vec<u8>| {
+        d.extend_from_slice(b"OVERLAY-PAYLOAD-0123456789");
+        d
+    };
+    let mingw = fixture("pe/hello.exe");
+    vec![
+        ("derived/pe-mingw+sig".into(), sign(&mingw)),
+        ("derived/pe-mingw+sig+overlay".into(), overlay(sign(&mingw))),
+        ("derived/pe-mingw+overlay+sig".into(), sign(&overlay(mingw))),
+        ("derived/pe-dll+sig".into(), sign(&fixture("pe/fix.dll"))),
+        (
+            "derived/elf-hello+overlay".into(),
+            overlay(fixture("elf/hello")),
+        ),
+        (
+            "derived/elf-lib+overlay".into(),
+            overlay(fixture("elf/libfix.so")),
+        ),
+    ]
+}
 fn configs() -> Vec<(String, Config)> {
     let mut v = vec![
         ("minimal".to_string(), Config::preset(Preset::Minimal)),
@@ -65,11 +92,10 @@ fn short(d: impl AsRef<[u8]>) -> String {
         .collect()
 }
 
-fn render_one(name: &str, path: &Path, configs: &[(String, Config)]) -> String {
-    let input = std::fs::read(path).unwrap();
+fn render_one(name: &str, input: &[u8], configs: &[(String, Config)]) -> String {
     let mut out = String::new();
     for (cname, cfg) in configs {
-        let (o, r) = match ustrip_core::strip(&input, cfg) {
+        let (o, r) = match ustrip_core::strip(input, cfg) {
             Ok((data, report)) => (short(&data), short(serde_json::to_vec(&report).unwrap())),
             Err(e) => ("error".to_string(), short(e.to_string())),
         };
@@ -84,7 +110,7 @@ fn render() -> String {
     std::thread::scope(|s| {
         let handles: Vec<_> = fixtures
             .iter()
-            .map(|(name, path)| s.spawn(|| render_one(name, path, &configs)))
+            .map(|(name, input)| s.spawn(|| render_one(name, input, &configs)))
             .collect();
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     })
