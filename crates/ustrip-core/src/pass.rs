@@ -257,6 +257,13 @@ passes! {
         "toolchain-specific metadata in unloaded sections (.gnu_debugdata, attributes, notes)",
         "remove every remaining section the loader never maps"
     ),
+    ElfRustMetadata: (
+        "elf.rust-metadata",
+        Elf,
+        Tooling,
+        "item names, source file names and crate hashes of a Rust dylib (.rustc)",
+        "remove the crate metadata of Rust dylibs, which only rustc reads to compile against them (proc-macro libraries keep it: rustc loads them)"
+    ),
     ElfBuildId: (
         "elf.build-id",
         Elf,
@@ -277,7 +284,7 @@ passes! {
         Elf,
         Tooling,
         "section inventory and section names",
-        "remove the section header table and .shstrtab (executables only unless enabled explicitly)"
+        "remove the section header table and .shstrtab (kept unless enabled explicitly where something reads them at run time: Android, Qt plugins, Rust proc-macros, and libraries for an unidentified C library)"
     ),
     ElfDynstrSlack: (
         "elf.dynstr-slack",
@@ -304,7 +311,7 @@ passes! {
     ElfAbiNote: (
         "elf.abi-note",
         Elf,
-        Risky,
+        Tooling,
         "minimum kernel version from the toolchain (.note.ABI-tag)",
         "zero the kernel version in the ABI tag note"
     ),
@@ -404,7 +411,7 @@ passes! {
     PeImageVersion: (
         "pe.image-version",
         Pe,
-        Diagnostic,
+        Safe,
         "user-set image version",
         "zero the image version in the optional header"
     ),
@@ -483,16 +490,16 @@ passes! {
     MachoFunctionStarts: (
         "macho.function-starts",
         MachO,
-        Risky,
+        Tooling,
         "function boundaries",
-        "remove LC_FUNCTION_STARTS and zero its data (profilers and some crash tools use it)"
+        "remove LC_FUNCTION_STARTS and zero its data (profilers and crash tools use it; ld64 omits it with -no_function_starts)"
     ),
     MachoDataInCode: (
         "macho.data-in-code",
         MachO,
-        Risky,
+        Tooling,
         "locations of data embedded in code",
-        "remove LC_DATA_IN_CODE and zero its data"
+        "remove LC_DATA_IN_CODE and zero its data (disassemblers use it; ld64 omits it with -no_data_in_code_info)"
     ),
     MachoCodeSignature: (
         "macho.code-signature",

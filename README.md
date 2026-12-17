@@ -51,7 +51,7 @@ Every pass has a tier that says who could notice the removal:
 | diagnostic | Text the program prints may change (panic locations, `debug.ReadBuildInfo`) | | | yes |
 | risky | May change behaviour or weaken hardening for some programs | | | yes |
 
-Passes also decline on their own when they would break the binary at hand. For example, section headers are kept on shared libraries and on Android, and code signatures are kept on arm64 and on Apple's device platforms (see [Target environments](#target-environments)). A declined pass is listed under `skipped` in the report. Naming a pass by its exact id with `-e` or `--only` overrides that; a wildcard such as `pe.*` enables passes without overriding their checks.
+Passes also decline on their own when they would break the binary at hand. For example, section headers are kept on Android, and code signatures are kept on arm64 and on Apple's device platforms (see [Target environments](#target-environments)). A declined pass is listed under `skipped` in the report. Naming a pass by its exact id with `-e` or `--only` overrides that; a wildcard such as `pe.*` enables passes without overriding their checks.
 
 ## Passes
 
@@ -66,13 +66,14 @@ Passes also decline on their own when they would break the binary at hand. For e
 | `elf.debuglink` | tooling | on | Remove .gnu_debuglink and .gnu_debugaltlink. | Separate debug file name and CRC, dwz file build-id |
 | `elf.build-flags` | safe | on | Remove .GCC.command.line and annobin build notes. | Full compiler command line and hardening flags |
 | `elf.other-nonalloc` | tooling | on | Remove every remaining section the loader never maps. | Toolchain-specific metadata in unloaded sections (.gnu_debugdata, attributes, notes) |
+| `elf.rust-metadata` | tooling | on | Remove the crate metadata of Rust dylibs, which only rustc reads to compile against them (proc-macro libraries keep it: rustc loads them). | Item names, source file names and crate hashes of a Rust dylib (.rustc) |
 | `elf.build-id` | tooling | on | Overwrite the NT_GNU_BUILD_ID note in place. Modes: `hash`, `zero`, `random` (default `hash`). | A per-build ID that links the binary to its debug info and build |
 | `elf.package-note` | tooling | on | Blank the FDO package metadata note in place. | Distribution, package name and exact version (.note.package) |
-| `elf.section-headers` | tooling | on | Remove the section header table and .shstrtab (executables only unless enabled explicitly). | Section inventory and section names |
+| `elf.section-headers` | tooling | on | Remove the section header table and .shstrtab (kept unless enabled explicitly where something reads them at run time: Android, Qt plugins, Rust proc-macros, and libraries for an unidentified C library). | Section inventory and section names |
 | `elf.dynstr-slack` | safe | on | Zero .dynstr bytes that no dynamic entry, symbol or version record references. | Stale strings in .dynstr, such as old RPATHs left by patchelf |
 | `elf.trailing-data` | risky | off | Truncate bytes that no segment or section covers (breaks self-extracting payloads). | Data appended after the last segment and section |
 | `elf.rpath` | risky | off | Drop absolute RPATH/RUNPATH components, or the whole entry, and zero the string. Modes: `drop-absolute`, `remove` (default `drop-absolute`). | Build directories and user names in RPATH/RUNPATH |
-| `elf.abi-note` | risky | off | Zero the kernel version in the ABI tag note. | Minimum kernel version from the toolchain (.note.ABI-tag) |
+| `elf.abi-note` | tooling | on | Zero the kernel version in the ABI tag note. | Minimum kernel version from the toolchain (.note.ABI-tag) |
 | `elf.gnu-property` | risky | off | Neutralise .note.gnu.property and PT_GNU_PROPERTY (disables shadow stack / BTI enforcement). | CET/BTI marking and ISA level (compiler flags) |
 
 #### PE
@@ -91,7 +92,7 @@ Passes also decline on their own when they would break the binary at hand. For e
 | `pe.authenticode` | risky | off | Remove the Authenticode certificate table (the file becomes unsigned). | Signer identity, certificate chain and signing time |
 | `pe.version-info` | diagnostic | off | Remove the VS_VERSIONINFO resource. | Company, product, original file name and version strings |
 | `pe.overlay` | risky | off | Truncate the overlay (breaks self-extracting installers). | Data appended after the image (installer payloads, debug data) |
-| `pe.image-version` | diagnostic | off | Zero the image version in the optional header. | User-set image version |
+| `pe.image-version` | safe | on | Zero the image version in the optional header. | User-set image version |
 | `pe.cet-debug-entry` | risky | off | Remove the EX_DLLCHARACTERISTICS debug entry (drops the CET shadow-stack opt-in). | CET compatibility flag |
 
 #### Mach-O
@@ -107,8 +108,8 @@ Passes also decline on their own when they would break the binary at hand. For e
 | `macho.source-version` | safe | on | Zero LC_SOURCE_VERSION. | Project source version |
 | `macho.dylib-timestamps` | safe | on | Set dylib load command timestamps to the values modern ld64 writes. | Build times of linked libraries |
 | `macho.header-padding` | safe | on | Zero the padding between the load commands and the first section. | Stale bytes left in the header slack by earlier edits |
-| `macho.function-starts` | risky | off | Remove LC_FUNCTION_STARTS and zero its data (profilers and some crash tools use it). | Function boundaries |
-| `macho.data-in-code` | risky | off | Remove LC_DATA_IN_CODE and zero its data. | Locations of data embedded in code |
+| `macho.function-starts` | tooling | on | Remove LC_FUNCTION_STARTS and zero its data (profilers and crash tools use it; ld64 omits it with -no_function_starts). | Function boundaries |
+| `macho.data-in-code` | tooling | on | Remove LC_DATA_IN_CODE and zero its data (disassemblers use it; ld64 omits it with -no_data_in_code_info). | Locations of data embedded in code |
 | `macho.code-signature` | risky | off | Remove LC_CODE_SIGNATURE and the signature (arm64 binaries, and any built for iOS, tvOS, watchOS or visionOS, will not run until re-signed). | Signing identifier, Team ID, certificate chain, entitlements |
 | `macho.adhoc-signature` | safe | on | Recompute the page hashes of an ad-hoc (linker) signature after other edits; other signatures are left invalid with a warning. | Nothing; keeps edited arm64 binaries launchable |
 | `macho.rpath` | risky | off | Remove absolute LC_RPATH entries, or all of them. Modes: `drop-absolute`, `remove` (default `drop-absolute`). | Build directories and user names in LC_RPATH |
@@ -183,6 +184,13 @@ Most passes remove data no loader reads, which is safe on every system. The few 
 
 A file that does not tell is `unknown`. The slices of a fat Mach-O file are merged: the same platform keeps the lowest minimum version, and different platforms give `unknown`.
 
+A shared library for `unknown` keeps its section headers, since it may be for Android: an Android library linked without the NDK's note names only `libc.so`, as a musl library does.
+
+**What depends on the program that loads a library:** a few hosts read a library's sections through its section headers at run time, and `elf.section-headers` declines on their libraries:
+
+- **Qt plugins:** Qt's plugin loader reads a plugin's metadata from `.qtmetadata` (Qt 5) or the `qt-project!` note (Qt 6) before loading it. A Qt 5 platform plugin without section headers is not found. Plugins are recognised by those sections, that note or an exported `qt_plugin_query_metadata*` symbol.
+- **Rust proc-macros:** rustc loads them and reads their `.rustc`, so they keep both. They are recognised by their exported `__rustc_proc_macro_decls_*` symbol.
+
 **What depends on the environment:**
 
 - **Android:**
@@ -227,7 +235,7 @@ sh tests/docker/test-linux.sh  # the same on Linux (prefix MSYS_NO_PATHCONV=1 in
 
 **Real binaries and privacy.** Three more scripts check ustrip outside the fixtures:
 
-- **`tests/docker/real-binaries.sh` (Linux):** strips system tools (bash, coreutils, python3, perl, git, curl, openssl, gpg) with the default and max presets and compares their output with unstripped copies. It also strips the Rust toolchain, `rustc` plus the 160 MB `librustc_driver.so`, then compiles and runs a program with it. It also links a C program against a stripped `libc.so.6` and compiles a crate against a stripped Rust dylib. 32 variants pass.
+- **`tests/docker/real-binaries.sh` (Linux):** strips system tools (bash, coreutils, python3, perl, git, curl, openssl, gpg) with the default and max presets and compares their output with unstripped copies. It also strips the Rust toolchain, `rustc` plus the 160 MB `librustc_driver.so`, then compiles and runs a program with it. It also runs a program against a stripped Rust dylib, and strips with the default preset the whole library closure of a Python and Qt program in place (129 files: `libc.so.6`, `ld-linux`, Python's extension modules and every Qt plugin), then runs the program again. 31 variants pass.
 - **`tests/windows/real-binaries.ps1` (Windows):** does the same with System32 tools, Git, cargo, and `rustc.exe` plus `rustc_driver.dll`. 14 variants pass. This found that removing the version resource breaks MUI-localised system tools when their `.mui` file is not next to them, so that pass now declines on them.
 - **`tests/docker/privacy-diff.sh`:** builds the same sources as two users (`alice` and `carol`) at different times, as ELF, PE and Mach-O from C, Rust and Go. After `--preset max`, 10 of 11 outputs are byte-identical. In the Go arm64 Mach-O, the differing bytes are confined to the load commands and the code signature. The script checks this: Go compresses DWARF, and the zeroed `__DWARF` sections keep their compressed sizes, which the report lists as residue. The diff also found that GNU ld derives a DLL's base from its output path; `pe.image-base` now rebases such DLLs.
 

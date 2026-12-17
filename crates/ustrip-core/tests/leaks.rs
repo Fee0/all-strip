@@ -14,20 +14,12 @@ use ustrip_core::Preset;
 
 /// Where the name may survive `max`: the input, the string holding it, the section the string is
 /// in (empty when the output has no section headers), and why it stays.
-const SURVIVORS: &[(&str, &str, &str, &str)] = &[
-    (
-        "elf/librdylib.so",
-        "/home/alice/work/src/rdylib.rs",
-        ".rustc",
-        "Rust crate metadata, which rustc reads to compile against the library (reported as residue)",
-    ),
-    (
-        "elf/rpath-merge",
-        "$ORIGIN:/home/alice/work/init",
-        "",
-        "GNU ld stored the symbol name `init` inside this RPATH (reported as skipped)",
-    ),
-];
+const SURVIVORS: &[(&str, &str, &str, &str)] = &[(
+    "elf/rpath-merge",
+    "$ORIGIN:/home/alice/work/init",
+    "",
+    "GNU ld stored the symbol name `init` inside this RPATH (reported as skipped)",
+)];
 
 /// Inputs built without the name in them.
 const CLEAN_INPUTS: &[&str] = &[

@@ -10,7 +10,7 @@
 //! - Every in-place write is recorded, and the output is rejected if any byte of the loaded
 //!   image changed outside a recorded edit, or if it no longer parses.
 //! - Passes refuse when they judge themselves unsafe for the given binary (for example section
-//!   header removal on a shared library) unless the pass was enabled explicitly.
+//!   header removal on an Android library) unless the pass was enabled explicitly.
 
 mod bytes;
 mod config;

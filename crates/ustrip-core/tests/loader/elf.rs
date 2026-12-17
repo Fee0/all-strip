@@ -223,10 +223,10 @@ fn dynamic(v: &mut View, r: Rd, wide: bool, p: &Phdr) {
         for i in 1..n {
             let at = symtab + i * ent;
             let name = u32at(v, at).map_or("(unreadable)".into(), |o| s(v, o));
-            // Which section a symbol is in may be renumbered; whether it is defined may not.
+            // Which section a symbol is in may be renumbered (or, for an unloaded section that
+            // goes, become SHN_ABS); whether it is defined may not.
             let kind = match v.read_uint(at + shndx, 2, be) {
                 Some(0) => "undefined",
-                Some(0xfff1) => "absolute",
                 Some(_) => "defined",
                 None => "(unreadable)",
             };

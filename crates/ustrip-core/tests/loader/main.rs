@@ -43,6 +43,7 @@ const MAY_CHANGE: &[(&str, &[&str], &[&str])] = &[
     ("elf.debuglink", &[], RENUMBER),
     ("elf.build-flags", &[], RENUMBER),
     ("elf.other-nonalloc", &[], RENUMBER),
+    ("elf.rust-metadata", &[], RENUMBER),
     ("elf.section-headers", &[], RENUMBER),
     ("elf.build-id", &[], &["note GNU/3"]),
     ("elf.package-note", &[], &["note FDO/cafe1a7e"]),

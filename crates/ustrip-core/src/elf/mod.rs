@@ -19,9 +19,48 @@ use crate::bytes::Endian;
 use crate::ctx::Ctx;
 use crate::env::Env;
 use crate::error::{Error, Result};
+use crate::pass::PassId;
 use crate::patcher::Patcher;
 use crate::pipeline::Container;
 use crate::toolchain::Toolchain;
+
+/// A program that reads a file's sections at run time, through the section headers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Reader {
+    /// rustc loads a proc-macro library and reads its `.rustc`.
+    ProcMacro,
+    /// Qt's plugin loader reads a plugin's metadata from `.qtmetadata` (Qt 5) or the
+    /// `qt-project!` note (Qt 6) before loading it.
+    QtPlugin,
+}
+
+impl std::fmt::Display for Reader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Reader::ProcMacro => "rustc, which loads this proc-macro library,",
+            Reader::QtPlugin => "Qt's plugin loader",
+        })
+    }
+}
+
+fn run_time_reader(elf: &Elf, p: &Patcher) -> Option<Reader> {
+    let dynstr = dynamic::dynstr_range(elf, p)
+        .and_then(|r| p.bytes().get(r))
+        .unwrap_or_default();
+    let has = |needle: &[u8]| crate::bytes::contains(dynstr, needle);
+    if has(b"__rustc_proc_macro_decls_") {
+        return Some(Reader::ProcMacro);
+    }
+    let qt = elf
+        .shdrs
+        .iter()
+        .any(|s| s.name == b".qtmetadata" || s.name == b".note.qt.metadata")
+        || notes::loaded_notes(elf, p)
+            .iter()
+            .any(|n| n.name == b"qt-project!")
+        || has(b"qt_plugin_query_metadata");
+    qt.then_some(Reader::QtPlugin)
+}
 
 /// An ELF executable or shared library being stripped.
 pub(crate) struct Image {
@@ -30,6 +69,8 @@ pub(crate) struct Image {
     build_id: Option<Range<usize>>,
     /// The loader that runs the file, detected in `inspect`.
     env: Env,
+    /// A program that reads this file's sections at run time, detected in `inspect`.
+    reader: Option<Reader>,
 }
 
 impl Container for Image {
@@ -45,6 +86,7 @@ impl Container for Image {
             elf,
             build_id: None,
             env: Env::Unknown,
+            reader: None,
         })
     }
 
@@ -59,12 +101,16 @@ impl Container for Image {
     fn inspect(&mut self, p: &Patcher, ctx: &mut Ctx) {
         self.env = env::detect(&self.elf, p);
         ctx.set_env(self.env);
+        self.reader = run_time_reader(&self.elf, p);
         if self.elf.shdrs.iter().any(|s| s.name == b".rustc") {
             ctx.toolchain(Toolchain::Rust);
-            ctx.residue(
-                "Rust crate metadata (.rustc: item names, source file names, crate hashes)",
-                "rustc reads it to compile crates against this library",
-            );
+            const WHAT: &str =
+                "Rust crate metadata (.rustc: item names, source file names, crate hashes)";
+            if self.reader == Some(Reader::ProcMacro) {
+                ctx.residue(WHAT, "rustc loads this proc-macro library and reads it");
+            } else if !ctx.on(PassId::ElfRustMetadata) {
+                ctx.kept(PassId::ElfRustMetadata, WHAT, None);
+            }
         }
     }
 
@@ -81,7 +127,7 @@ impl Container for Image {
 
     /// Unloaded sections, the section header table and appended data.
     fn rebuild(&mut self, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
-        let plan = sections::SectionPlan::new(&self.elf, p.len(), ctx.cfg, self.env);
+        let plan = sections::SectionPlan::new(&self.elf, p.len(), ctx.cfg, self.env, self.reader);
         if plan.drops_headers() && self.env.is_android() {
             ctx.warn(
                 "Android's linker refuses to load a library without section headers (\"has no section headers\"), and reads them when it starts a program itself (linker64 <program>)",
