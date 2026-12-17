@@ -9,7 +9,7 @@ Ordinary `strip` removes symbols and debug sections. A lot of identifying data s
 - the PDB path, usually under the developer's home directory
 - link timestamps
 - toolchain versions
-- RPATHs and absolute source paths
+- RPATHs, Mach-O install names and absolute source paths
 - Go module and build information
 - MinGW's GCC ident strings
 
@@ -51,7 +51,7 @@ Every pass has a tier that says who could notice the removal:
 | diagnostic | Text the program prints may change (panic locations, `debug.ReadBuildInfo`) | | | yes |
 | risky | May change behaviour or weaken hardening for some programs | | | yes |
 
-Passes also decline on their own when they would break the binary at hand. For example, section headers are kept on shared libraries. A declined pass is listed under `skipped` in the report. Naming a pass by its exact id with `-e` or `--only` overrides that; a wildcard such as `pe.*` enables passes without overriding their checks.
+Passes also decline on their own when they would break the binary at hand. For example, section headers are kept on shared libraries and on Android, and code signatures are kept on arm64 and on Apple's device platforms (see [Target environments](#target-environments)). A declined pass is listed under `skipped` in the report. Naming a pass by its exact id with `-e` or `--only` overrides that; a wildcard such as `pe.*` enables passes without overriding their checks.
 
 ## Passes
 
@@ -150,7 +150,7 @@ Hashes are computed with the field itself treated as zero, so running ustrip twi
 **Code signatures.** ustrip never signs anything.
 
 - **Ad-hoc signatures:** the linker signature that Apple silicon requires on every binary. After an edit, ustrip recomputes its page hashes in place, as llvm-objcopy does, so stripped arm64 binaries should keep launching. The recomputed hashes match the linkers' own byte for byte, but no stripped Mach-O has been run on a Mac yet.
-- **Real signatures (Authenticode, Apple Developer ID):** become invalid when the file changes, and ustrip says so. Re-sign afterwards, or remove the signature with `pe.authenticode` or `macho.code-signature`.
+- **Real signatures (Authenticode, Apple Developer ID and distribution):** become invalid when the file changes, and ustrip says so. The warning says when the system will refuse the file, for example a Windows driver, a UEFI image under Secure Boot or an iOS app. Re-sign afterwards, or remove the signature with `pe.authenticode` or `macho.code-signature`.
 
 **What stays.** Every report has a `residue` list. It names the identifying data that remains and the reason:
 
@@ -165,22 +165,44 @@ Some data is best removed at build time. Examples are `-trimpath`, `--remap-path
 
 ## Supported inputs
 
-- **ELF:** executables and shared libraries; 32 and 64 bit; little and big endian (tested on x86_64, i686, aarch64, ppc64).
+- **ELF:** executables and shared libraries; 32 and 64 bit; little and big endian (tested on x86_64, i686, aarch64, ppc64); glibc, musl and Android.
 - **PE:** PE32 and PE32+ executables and DLLs from MSVC, MinGW, Rust and Go.
 - **Mach-O:** executables, dylibs and bundles, thin and fat (x86_64, arm64), including Go binaries.
 
 Object files, core dumps and static archives are rejected.
 
-**Target environments.** Most passes remove data no loader reads, which is safe on every system. The few that touch what a loader reads or checks depend on which loader runs the file, so ustrip detects it from the file and reports it as `env`:
+## Target environments
 
-- ELF: from the NDK's `.note.android.ident` note (with the API level), the program interpreter, the C library in `DT_NEEDED`, glibc's ABI tag note and the OS/ABI byte. The values are `linux-glibc`, `linux-musl`, `android` or `android-<api>`, `freebsd`, `static` (no dynamic loader at all) and `unknown`.
-- On Android, `elf.section-headers` declines: bionic's linker refuses libraries without section headers and reads them when it starts a program itself. `elf.dynstr-slack` knows Android's packed relocation tags (`DT_ANDROID_RELA` and others), which mean nothing elsewhere.
-- Every changed Android output gets the checks of bionic's linker that an edit can affect: the section header entry size, a non-zero `e_shstrndx`, and a `.dynamic` section header that matches `PT_DYNAMIC` and links to a string table the file holds. An output fails only if its input passed; an input that already fails gets a warning. Nothing has been run on an Android device; the tests check instead that everything bionic links with is unchanged.
-- musl: no pass needed an exception, and the musl fixtures run unchanged after stripping in the Linux suite (`test-linux.sh` installs musl's loader, so it needs network access).
-- PE: from the subsystem field. The values are `windows` (GUI and console), `windows-native` (drivers and native programs), `windows-boot`, `efi`, `windows-ce`, `xbox` and `unknown`.
-- Mach-O: from `LC_BUILD_VERSION` or the older `LC_VERSION_MIN_*` commands, with the minimum OS version: `macos-14.0`, `ios-17.4`, `ios-simulator-17.0`, `maccatalyst-14.0`, and likewise for tvOS, watchOS, visionOS, bridgeOS and DriverKit. The slices of a fat file are merged: the same platform keeps the lowest minimum version, different platforms give `unknown`.
-- Apple's device platforms (iOS, tvOS, watchOS, visionOS, bridgeOS) run only code signed with an Apple-issued certificate, so `macho.code-signature` declines there on every architecture, not only arm64, and a stale signature gets a warning naming the platform and the certificate it needs.
-- Current Windows loads kernel-mode drivers only when they are signed, Secure Boot starts only signed UEFI images, and images marked `FORCE_INTEGRITY` load only with a valid signature. For these (the native subsystem counts as a possible driver), a stale or removed Authenticode signature gets a warning that says so. On the native subsystem, turning off `pe.checksum` gets a warning too, since Windows checks the checksum of drivers when it loads them. No PE pass declines: there is nothing to refresh, and a changed image's signature is invalid whether it is kept or not.
+Most passes remove data no loader reads, which is safe on every system. The few that touch what a loader reads or checks depend on the system that runs the file. ustrip detects that system from the file itself and reports it as `env` (in the text report: `for android-24`).
+
+| Format | Detected from | Values |
+|---|---|---|
+| ELF | the NDK's `.note.android.ident` note (with the API level), the program interpreter, the C library in `DT_NEEDED`, glibc's ABI tag note, the OS/ABI byte | `linux-glibc`, `linux-musl`, `android-<api>` (or `android` without the note), `freebsd`, `static` (no dynamic loader) |
+| PE | the subsystem field | `windows` (GUI and console), `windows-native` (drivers and native programs), `efi`, `windows-boot`, `windows-ce`, `xbox` |
+| Mach-O | `LC_BUILD_VERSION`, or the older `LC_VERSION_MIN_*` commands, with the minimum OS version | `macos-14.0`, `ios-17.4`, `ios-simulator-17.0`, `maccatalyst-14.0`, and likewise for tvOS, watchOS, visionOS, bridgeOS and DriverKit |
+
+A file that does not tell is `unknown`. The slices of a fat Mach-O file are merged: the same platform keeps the lowest minimum version, and different platforms give `unknown`.
+
+**What depends on the environment:**
+
+- **Android:**
+  - `elf.section-headers` declines. bionic's linker refuses libraries without section headers, and reads a program's when it starts the program itself (`linker64 <program>`).
+  - `elf.dynstr-slack` knows Android's packed relocation tags (`DT_ANDROID_RELA` and others), which mean nothing elsewhere.
+  - Every changed output gets the checks of bionic's linker that an edit can affect: the section header entry size, a non-zero `e_shstrndx`, and a `.dynamic` section header that matches `PT_DYNAMIC` and links to a string table the file holds. An output fails only if its input passed; an input that already fails gets a warning.
+- **Apple's device platforms** (iOS, tvOS, watchOS, visionOS, bridgeOS) run only code signed with an Apple-issued certificate. `macho.code-signature` declines there on every architecture, not only arm64, and a stale signature gets a warning naming the platform and the certificate it needs. macOS, Mac Catalyst and the simulators follow the macOS rule: arm64 needs a signature, and an ad-hoc one is refreshed.
+- **Windows drivers, UEFI and `FORCE_INTEGRITY`:**
+  - Current Windows loads kernel-mode drivers only when they are signed, Secure Boot starts only signed UEFI images, and images marked `FORCE_INTEGRITY` load only with a valid signature. For these, a stale or removed Authenticode signature gets a warning that says so; the native subsystem counts as a possible driver.
+  - On the native subsystem, turning off `pe.checksum` gets a warning too, since Windows checks the checksum of drivers when it loads them.
+  - No PE pass declines: there is nothing to refresh, and a changed image's signature is invalid whether it is kept or not.
+- **glibc, musl, FreeBSD, static files and user-mode Windows:** no pass needed an exception.
+
+**How far this is verified:**
+
+- The musl fixtures run unchanged after stripping in the Linux suite.
+- The Android fixtures (API 21, 24 and 35, the last with packed relocations and 16 KiB pages) are checked structurally: under `max`, everything bionic links with stays the same.
+- The other Apple platforms and the PE subsystems are tested on fixture copies with one header field patched.
+- Nothing has been run on an Android or Apple device, in Windows kernel mode or under UEFI.
+- There is no option yet to override the detected environment.
 
 ## Development
 
@@ -189,9 +211,11 @@ cargo test --workspace         # unit tests, fixture tests, run-equivalence for 
 sh tests/docker/test-linux.sh  # the same on Linux (prefix MSYS_NO_PATHCONV=1 in Git Bash)
 ```
 
-**Fixtures.** The fixtures in `tests/fixtures/bin` are small programs: C, C++ with exceptions, Rust, Go, a shared library, static, cross-architecture, Android (NDK, checked structurally) and musl, signed, and with an overlay. They are built by a user named `alice`, so leftover build paths are easy to find.
+`test-linux.sh` installs musl's loader in the container so that the musl fixtures run; this needs network access. The CI workflow does the same on Linux.
 
-- `tests/fixtures/build.sh` builds them in the `tests/docker/fixtures.Dockerfile` image (`build.sh android musl` builds only those sections).
+**Fixtures.** The fixtures in `tests/fixtures/bin` are small programs: C, C++ with exceptions, Rust, Go, a shared library, static, cross-architecture, Android (NDK, API 21 to 35) and musl, signed, and with an overlay. They are built by a user named `alice`, so leftover build paths are easy to find.
+
+- `tests/fixtures/build.sh` builds them in the `tests/docker/fixtures.Dockerfile` image, which includes the Android NDK. Section names build only those sections, for example `build.sh android musl`.
 - `tests/fixtures/build-msvc.ps1` builds the MSVC fixtures.
 
 **What the tests check.** Every fixture is stripped with every preset and with every applicable pass alone, and each result must be a fixed point: a second run changes nothing. Every stripped fixture that the host can run is then run next to the original, and their stdout and exit codes must match, plus stderr for the safe and tooling passes. Locally this has been checked on Linux (Docker) and Windows. The CI workflow also runs it on macOS, x86_64 and arm64, but it has not run yet, so Mach-O support is so far verified only structurally (object and llvm-objdump parse every output).
@@ -205,8 +229,9 @@ sh tests/docker/test-linux.sh  # the same on Linux (prefix MSYS_NO_PATHCONV=1 in
 **Prior art.** Each format's passes were designed after reading how existing tools do the same job. The reviews are in `docs/prior-art/`:
 
 - llvm-objcopy, lld, sstrip, patchelf and object-rewrite (ELF, PE and Mach-O);
-- ducible and osslsigncode (PE);
-- cctools strip (Mach-O);
+- bionic's linker, for Android (ELF);
+- ducible, osslsigncode, the PE format specification, Microsoft's driver signing policy and EDK2's image loader (PE);
+- cctools strip and install_name_tool, dyld, arwen and Apple Platform Security (Mach-O);
 - nuke-refs and Go's runtime (scrubbing).
 
 ## Library use
