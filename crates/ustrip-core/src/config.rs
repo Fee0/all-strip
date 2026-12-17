@@ -233,6 +233,8 @@ mod tests {
         c.disable("pe.overlay").unwrap();
         assert!(!c.is_enabled("pe.overlay"));
         assert!(matches!(c.enable("nope.*"), Err(Error::UnknownPass(_))));
+        // Only `*` is a wildcard.
+        assert!(matches!(c.enable("pe.overla?"), Err(Error::UnknownPass(_))));
         assert_eq!(c.mode("elf.build-id"), "hash");
         c.set_mode("elf.build-id", "zero").unwrap();
         assert_eq!(c.mode("elf.build-id"), "zero");
