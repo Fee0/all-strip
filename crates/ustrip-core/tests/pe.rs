@@ -287,3 +287,29 @@ fn removing_a_signature_restores_the_unsigned_file() {
         assert_eq!(&out[field + 4..], &unsigned[field + 4..], "{f}");
     }
 }
+
+/// A signature does not change how the rest of a file is stripped: the stripped signed file is
+/// the stripped unsigned one with the certificate table after it (the certificate's directory
+/// entry is a file offset, which once kept debug sections that seemed to hold it).
+#[test]
+fn signed_files_strip_like_unsigned_ones() {
+    for f in ["pe/hello.exe", "pe/fix.dll"] {
+        let cfg = preset(Preset::Default);
+        let (plain, _) = strip_with(&fixture(f), &cfg);
+        let (signed, report) = strip_with(&common::sign(&fixture(f)), &cfg);
+        assert!(signed.len() > plain.len(), "{f}");
+        let (opt, plus) = common::opt_header(&plain);
+        let security = opt + if plus { 112 } else { 96 } + 4 * 8;
+        let at = u32le(&signed, security) as usize;
+        assert_eq!(
+            at,
+            plain.len().next_multiple_of(8),
+            "{f}: {:?}",
+            report.changes
+        );
+        for (i, (a, b)) in plain.iter().zip(&signed).enumerate() {
+            let skip = (opt + 64..opt + 68).contains(&i) || (security..security + 8).contains(&i);
+            assert!(skip || a == b, "{f}: byte {i:#x} differs");
+        }
+    }
+}

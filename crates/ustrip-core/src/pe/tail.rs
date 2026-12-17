@@ -7,7 +7,7 @@
 
 use std::ops::Range;
 
-use super::parse::{Pe, SCN_MEM_DISCARDABLE, Section, coff_hdr, opt_hdr};
+use super::parse::{DIR_SECURITY, Pe, SCN_MEM_DISCARDABLE, Section, coff_hdr, opt_hdr};
 use crate::bytes::{align_up, span};
 use crate::config::Config;
 use crate::ctx::Ctx;
@@ -317,7 +317,9 @@ fn debug_sections(pe: &Pe, data: &[u8], keep_layout: bool) -> (usize, Vec<usize>
     let mut keep_count = pe.sections.len();
     let mut by_va: Vec<usize> = (0..pe.sections.len()).collect();
     by_va.sort_by_key(|&i| pe.sections[i].va);
+    // The certificate table's entry is a file offset, not an address.
     let dirs: Vec<(u32, u32)> = (0..pe.ndirs)
+        .filter(|&i| i != DIR_SECURITY)
         .filter_map(|i| pe.dir(data, i))
         .map(|(_, r, s)| (r, s))
         .collect();

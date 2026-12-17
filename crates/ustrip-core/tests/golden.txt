@@ -2603,9 +2603,9 @@ pe/standalone-stripped.exe go.buildid 4481da37a4b74634 586ad3b780031ffe
 pe/standalone-stripped.exe go.buildinfo 4481da37a4b74634 586ad3b780031ffe
 pe/standalone-stripped.exe scrub-path 4481da37a4b74634 586ad3b780031ffe
 derived/pe-mingw+sig minimal 63d673068f01544d 15c7b553c608e5f8
-derived/pe-mingw+sig default 51cc31f9ec4abc87 d416c7314b9da21e
-derived/pe-mingw+sig max 7cc82f3da5324e23 e19e7d6b86a05f59
-derived/pe-mingw+sig all-explicit 7cc82f3da5324e23 e19e7d6b86a05f59
+derived/pe-mingw+sig default 6cedbcd58ddaf904 8bbc7a28af08fa61
+derived/pe-mingw+sig max 72637f03f4972704 5b20d19c1279221b
+derived/pe-mingw+sig all-explicit 72637f03f4972704 5b20d19c1279221b
 derived/pe-mingw+sig elf.symtab 611c847493f5adf2 2a5ff5dbef87563d
 derived/pe-mingw+sig elf.debug 611c847493f5adf2 2a5ff5dbef87563d
 derived/pe-mingw+sig elf.comment 611c847493f5adf2 2a5ff5dbef87563d
@@ -2629,7 +2629,7 @@ derived/pe-mingw+sig pe.timestamp=zero b9b07230270de363 42cc8f4096edb944
 derived/pe-mingw+sig pe.dir-timestamps 611c847493f5adf2 2a5ff5dbef87563d
 derived/pe-mingw+sig pe.debug-directory 611c847493f5adf2 2a5ff5dbef87563d
 derived/pe-mingw+sig pe.linker-version 541669aecf514fb2 82c752a35fe08c25
-derived/pe-mingw+sig pe.coff-symbols c2fbb4d726a09d3b 9feaccccec3c79bc
+derived/pe-mingw+sig pe.coff-symbols 15b788645431de72 04faf6c5412d0702
 derived/pe-mingw+sig pe.checksum 611c847493f5adf2 2a5ff5dbef87563d
 derived/pe-mingw+sig pe.image-base 611c847493f5adf2 2a5ff5dbef87563d
 derived/pe-mingw+sig pe.authenticode 386cf926df006d6b bdfa61949f5faa45
@@ -2666,8 +2666,8 @@ derived/pe-mingw+sig go.buildinfo 611c847493f5adf2 2a5ff5dbef87563d
 derived/pe-mingw+sig scrub-path 611c847493f5adf2 2a5ff5dbef87563d
 derived/pe-mingw+sig+overlay minimal 53420d8008aa5a1b ff651a99903e6ae5
 derived/pe-mingw+sig+overlay default 3391202a50f05bbf 8d2a136d29dd2239
-derived/pe-mingw+sig+overlay max 7cc82f3da5324e23 fcabd01cb06358ed
-derived/pe-mingw+sig+overlay all-explicit 7cc82f3da5324e23 fcabd01cb06358ed
+derived/pe-mingw+sig+overlay max 72637f03f4972704 9a4b2104f218019d
+derived/pe-mingw+sig+overlay all-explicit 72637f03f4972704 9a4b2104f218019d
 derived/pe-mingw+sig+overlay elf.symtab 0616f362a726007d 01bf9b1be2b3a98e
 derived/pe-mingw+sig+overlay elf.debug 0616f362a726007d 01bf9b1be2b3a98e
 derived/pe-mingw+sig+overlay elf.comment 0616f362a726007d 01bf9b1be2b3a98e
@@ -2728,8 +2728,8 @@ derived/pe-mingw+sig+overlay go.buildinfo 0616f362a726007d 01bf9b1be2b3a98e
 derived/pe-mingw+sig+overlay scrub-path 0616f362a726007d 01bf9b1be2b3a98e
 derived/pe-mingw+overlay+sig minimal d2d337049796997a e6c734992e11df9b
 derived/pe-mingw+overlay+sig default 60e1c8ed24612ead 50c6cc38ec139d18
-derived/pe-mingw+overlay+sig max 7cc82f3da5324e23 7a8402cab77f8891
-derived/pe-mingw+overlay+sig all-explicit 7cc82f3da5324e23 7a8402cab77f8891
+derived/pe-mingw+overlay+sig max 72637f03f4972704 9aab32a549c13ee7
+derived/pe-mingw+overlay+sig all-explicit 72637f03f4972704 9aab32a549c13ee7
 derived/pe-mingw+overlay+sig elf.symtab 60e9aadbcc0e5ec0 68d76b0c74adff30
 derived/pe-mingw+overlay+sig elf.debug 60e9aadbcc0e5ec0 68d76b0c74adff30
 derived/pe-mingw+overlay+sig elf.comment 60e9aadbcc0e5ec0 68d76b0c74adff30
@@ -2789,9 +2789,9 @@ derived/pe-mingw+overlay+sig go.buildid 60e9aadbcc0e5ec0 68d76b0c74adff30
 derived/pe-mingw+overlay+sig go.buildinfo 60e9aadbcc0e5ec0 68d76b0c74adff30
 derived/pe-mingw+overlay+sig scrub-path 60e9aadbcc0e5ec0 68d76b0c74adff30
 derived/pe-dll+sig minimal ccf236f543673390 6d3654d3bd5d7a33
-derived/pe-dll+sig default fe2ab212b6b4858a 450c33d88e1b1273
-derived/pe-dll+sig max f9f997883bef534c 84c08b240428548a
-derived/pe-dll+sig all-explicit f9f997883bef534c 84c08b240428548a
+derived/pe-dll+sig default 732c85192519ac08 d140382d72227e83
+derived/pe-dll+sig max 0a4970ea4080c0d2 33df04ba3f01f109
+derived/pe-dll+sig all-explicit 0a4970ea4080c0d2 33df04ba3f01f109
 derived/pe-dll+sig elf.symtab 8858d9a1008a4cd9 e8af156a29e791f2
 derived/pe-dll+sig elf.debug 8858d9a1008a4cd9 e8af156a29e791f2
 derived/pe-dll+sig elf.comment 8858d9a1008a4cd9 e8af156a29e791f2
@@ -2815,7 +2815,7 @@ derived/pe-dll+sig pe.timestamp=zero 13a47a7693dd0275 b8abd7e9c9ddc1d5
 derived/pe-dll+sig pe.dir-timestamps 9c497f29ed5c5f06 5c5355d30e4b4c95
 derived/pe-dll+sig pe.debug-directory 8858d9a1008a4cd9 e8af156a29e791f2
 derived/pe-dll+sig pe.linker-version d3370711b0ca43cc 61a0d4f65282cc23
-derived/pe-dll+sig pe.coff-symbols f3309eac0a70aa13 ee8a9da6c7111fbb
+derived/pe-dll+sig pe.coff-symbols 460735e60b6f795b 359e455d876da7a3
 derived/pe-dll+sig pe.checksum 8858d9a1008a4cd9 e8af156a29e791f2
 derived/pe-dll+sig pe.image-base c54b2148f82b28e7 2f7e6548d69c0a35
 derived/pe-dll+sig pe.authenticode 87658e2edba93507 69d64c3c4fc3816b
