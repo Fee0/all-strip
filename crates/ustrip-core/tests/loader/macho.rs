@@ -11,9 +11,15 @@ const LC_DYSYMTAB: u64 = 0xb;
 const LC_ID_DYLIB: u64 = 0xd;
 const LC_RPATH: u64 = 0x8000_001c;
 const DYLIB_LOADS: [u64; 5] = [0xc, 0x8000_0018, 0x8000_001f, 0x20, 0x8000_0023];
-/// Commands the loader ignores, or whose content the passes rewrite and other facts cover:
-/// LC_UUID, LC_CODE_SIGNATURE, LC_SOURCE_VERSION, LC_FUNCTION_STARTS, LC_DATA_IN_CODE.
-const IGNORED: [u64; 5] = [0x1b, 0x1d, 0x2a, 0x26, 0x29];
+/// Commands whose content passes rewrite (or the loader ignores): only whether they are there is
+/// a fact. The code signature's content is checked by `signature_valid`.
+const PRESENCE: [(u64, &str); 5] = [
+    (0x1b, "uuid"),
+    (0x1d, "code-signature"),
+    (0x2a, "source-version"),
+    (0x26, "function-starts"),
+    (0x29, "data-in-code"),
+];
 /// linkedit_data_command payloads compared by content: split info, code-sign DRs, linker
 /// optimisation hints, atom info, the exports trie and chained fixups.
 const LINKEDIT_DATA: [u64; 6] = [0x1e, 0x2b, 0x2e, 0x36, 0x8000_0033, 0x8000_0034];
@@ -198,7 +204,17 @@ fn thin(d: &[u8]) -> Option<View<'_>> {
                 format!("linkedit {c:#x}"),
                 short(r.bytes(r.u32(at + 8)?, r.u32(at + 12)?)?),
             ),
-            c if IGNORED.contains(&c) => {}
+            c if PRESENCE.iter().any(|p| p.0 == c) => {
+                let name = PRESENCE
+                    .iter()
+                    .find(|p| p.0 == c)
+                    .map(|p| p.1)
+                    .unwrap_or("");
+                v.nth(format!("lc {name}"), "present");
+                if c == 0x1d {
+                    v.signed = Some(signature_valid(d, r.u32(at + 8)?, r.u32(at + 12)?));
+                }
+            }
             c => v.nth(format!("lc {c:#x}"), short(r.bytes(at + 8, size - 8)?)),
         }
         at += size;
@@ -257,4 +273,66 @@ fn symbols(v: &mut View, r: Rd, wide: bool, st: u64, dy: u64) -> Option<()> {
         v.fact(format!("indirect {i}"), name);
     }
     Some(())
+}
+
+/// Whether the code hashes of every code directory in the embedded signature at `off` match the
+/// file, as the kernel checks them page by page.
+fn signature_valid(d: &[u8], off: u64, size: u64) -> bool {
+    let be = Rd { d, be: true };
+    let Some(blob) = be.bytes(off, size) else {
+        return false;
+    };
+    let sb = Rd { d: blob, be: true };
+    if sb.u32(0) != Some(0xfade_0cc0) {
+        return false;
+    }
+    let count = sb.u32(8).unwrap_or(0);
+    let mut directories = 0;
+    for i in 0..count {
+        let (Some(kind), Some(at)) = (sb.u32(12 + 8 * i), sb.u32(16 + 8 * i)) else {
+            return false;
+        };
+        if kind != 0 && !(0x1000..=0x1004).contains(&kind) {
+            continue;
+        }
+        if sb.u32(at) != Some(0xfade_0c02) {
+            return false;
+        }
+        directories += 1;
+        let f = |o: u64| sb.u32(at + o);
+        let (Some(hash_off), Some(n), Some(limit)) = (f(16), f(28), f(32)) else {
+            return false;
+        };
+        let (Some(hash_size), Some(hash_type), Some(page_log)) = (
+            sb.bytes(at + 36, 1).map(|b| u64::from(b[0])),
+            sb.bytes(at + 37, 1).map(|b| b[0]),
+            sb.bytes(at + 39, 1).map(|b| b[0]),
+        ) else {
+            return false;
+        };
+        let page = if page_log == 0 {
+            limit
+        } else {
+            1u64 << page_log
+        };
+        for slot in 0..n {
+            let start = slot * page;
+            let end = (start + page).min(limit);
+            let (Some(data), Some(want)) = (
+                be.bytes(start, end - start),
+                sb.bytes(at + hash_off + slot * hash_size, hash_size),
+            ) else {
+                return false;
+            };
+            let got: Vec<u8> = match hash_type {
+                1 => sha1::Sha1::digest(data).to_vec(),
+                2 | 3 => Sha256::digest(data).to_vec(),
+                _ => return false,
+            };
+            if got.get(..want.len()) != Some(want) {
+                return false;
+            }
+        }
+    }
+    directories > 0
 }

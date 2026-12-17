@@ -29,13 +29,6 @@ use std::ops::Range;
 use common::{configs, inputs};
 use ustrip_core::{Config, Report};
 
-/// Read-only data, where the scrubbing passes overwrite strings.
-const RODATA: &[&str] = &[
-    "section .rodata",
-    "section .rdata",
-    "section __TEXT,__cstring",
-    "section __TEXT,__const",
-];
 /// ELF passes that remove sections: the section indices in .dynsym and, where the section
 /// header table is mapped (Go), the table itself change with them.
 const RENUMBER: &[&str] = &["shdrs", "dynsym shndx"];
@@ -80,6 +73,9 @@ const MAY_CHANGE: &[(&str, &[&str], &[&str])] = &[
     ("pe.authenticode", &["dir SECURITY"], &[]),
     ("pe.overlay", &["dir SECURITY"], &[]),
     ("pe.version-info", &["dir RESOURCE"], &["resources"]),
+    ("macho.code-signature", &["-lc code-signature"], &[]),
+    ("macho.function-starts", &["-lc function-starts"], &[]),
+    ("macho.data-in-code", &["-lc data-in-code"], &[]),
     ("macho.dwarf", &[], &["section __DWARF,"]),
     ("macho.bitcode", &[], &["section __LLVM,"]),
     ("macho.rpath", &["rpath"], &[]),
@@ -91,22 +87,9 @@ const MAY_CHANGE: &[(&str, &[&str], &[&str])] = &[
         &["extdef", "dyld-info export", "linkedit 0x80000033"],
         &[],
     ),
-    ("scrub.compiler-ident", &[], RODATA),
-    ("scrub.rustc-commit", &[], RODATA),
-    // Also source paths in Go's line table and in PDB paths of debug-directory payloads.
-    (
-        "scrub.paths",
-        &[],
-        &[
-            "section .rodata",
-            "section .rdata",
-            "section __TEXT,__cstring",
-            "section __TEXT,__const",
-            "section .gopclntab",
-            "section __DATA_CONST,__gopclntab",
-            "debug",
-        ],
-    ),
+    ("scrub.compiler-ident", &[], &["string ident"]),
+    ("scrub.rustc-commit", &[], &["string rustc-commit"]),
+    ("scrub.paths", &[], &["string home-path"]),
     ("go.buildid", &[], &["go buildid", "note Go/4"]),
     ("go.buildinfo", &[], &["go buildinfo", "go modinfo"]),
 ];
@@ -167,6 +150,8 @@ pub struct View<'a> {
     /// PE: the image base and the base relocations (address and width) the loader applies.
     pub base: u64,
     pub relocs: Vec<(u64, u8)>,
+    /// Mach-O: whether the embedded code signature matches the file, if there is one.
+    pub signed: Option<bool>,
 }
 
 impl<'a> View<'a> {
@@ -222,15 +207,59 @@ impl<'a> View<'a> {
 
 /// The views of a file: one, or one per slice of a fat Mach-O file. None if it does not parse.
 fn views(d: &[u8]) -> Option<Vec<(String, View<'_>)>> {
-    let mut views = match d.get(..4)? {
+    let views = match d.get(..4)? {
         [0x7f, b'E', b'L', b'F'] => vec![(String::new(), elf::view(d)?)],
         [b'M', b'Z', ..] => vec![(String::new(), pe::view(d)?)],
         _ => macho::views(d)?,
     };
+    Some(views)
+}
+
+/// The views of an input, with the strings the passes may overwrite tagged.
+fn input_views(d: &[u8]) -> Option<Vec<(String, View<'_>)>> {
+    let mut views = views(d)?;
     for (_, v) in &mut views {
         go_regions(v);
+        string_regions(v);
     }
     Some(views)
+}
+
+/// Tags the printable string around each match of `needle` (or, with `len`, that many bytes).
+fn tag_matches(v: &mut View, tag: &str, needle: &[u8], len: Option<usize>) {
+    let printable = |b: u8| (0x20..0x7f).contains(&b);
+    let mut found = Vec::new();
+    for &(start, data) in &v.image {
+        for at in memchr::memmem::find_iter(data, needle) {
+            let (s, e) = match len {
+                Some(n) => (at, (at + n).min(data.len())),
+                None => (
+                    data[..at]
+                        .iter()
+                        .rposition(|&b| !printable(b))
+                        .map_or(0, |i| i + 1),
+                    data[at..]
+                        .iter()
+                        .position(|&b| !printable(b))
+                        .map_or(data.len(), |i| at + i),
+                ),
+            };
+            found.push(start + s as u64..start + e as u64);
+        }
+    }
+    for r in found {
+        v.region(format!("string {tag}"), r);
+    }
+}
+
+/// Tags what the scrubbing passes overwrite: compiler ident strings, `/rustc/<commit>/` paths
+/// and strings holding a home directory.
+fn string_regions(v: &mut View) {
+    tag_matches(v, "ident", b"GCC: (", None);
+    tag_matches(v, "rustc-commit", b"/rustc/", Some(48));
+    for home in [&b"/home/"[..], b"/Users/", b"\\Users\\"] {
+        tag_matches(v, "home-path", home, None);
+    }
 }
 
 /// Tags Go's build ID string, its build info record and the module info string.
@@ -408,8 +437,23 @@ fn honesty(input: &[u8], out: &[u8], report: &Report, cfg: &Config) -> Vec<Strin
     p
 }
 
+/// A valid code signature must stay valid while `macho.adhoc-signature` is on (the fixtures'
+/// signatures are ad-hoc); otherwise its invalidation must be reported.
+fn signature(a: &View, b: &View, report: &Report, cfg: &Config) -> Option<String> {
+    if a.signed != Some(true) || b.signed != Some(false) {
+        return None;
+    }
+    if cfg.is_enabled("macho.adhoc-signature") {
+        Some("the code signature no longer matches the code".to_string())
+    } else if !report.warnings.iter().any(|w| w.contains("signature")) {
+        Some("the code signature is invalid, and no warning says so".to_string())
+    } else {
+        None
+    }
+}
+
 fn check_input(name: &str, input: &[u8], configs: &[(String, Config)]) -> Vec<String> {
-    let Some(before) = views(input) else {
+    let Some(before) = input_views(input) else {
         return vec![format!("{name}: the test cannot parse the input")];
     };
     let mut problems = Vec::new();
@@ -428,6 +472,9 @@ fn check_input(name: &str, input: &[u8], configs: &[(String, Config)]) -> Vec<St
                                 .into_iter()
                                 .map(|p| format!("{slice}{p}")),
                         );
+                        if let Some(p) = signature(a, b, &report, cfg) {
+                            found.push(format!("{slice}{p}"));
+                        }
                     }
                 }
                 _ => found.push("the test cannot parse the output".to_string()),
@@ -471,13 +518,23 @@ fn only_documented_loader_data_changes() {
 /// The views of every input parse, and cover what the check relies on.
 #[test]
 fn the_views_see_the_fixtures() {
+    let mut signed = Vec::new();
     for (name, input) in inputs() {
         let views = views(&input).unwrap_or_else(|| panic!("{name}: no view"));
         for (slice, v) in &views {
             assert!(!v.image.is_empty(), "{name}{slice}: nothing mapped");
             assert!(v.facts.len() > 3, "{name}{slice}: {:?}", v.facts);
+            // Derived inputs are edited without re-signing, as install_name_tool leaves them.
+            if !name.starts_with("derived/") {
+                assert_ne!(v.signed, Some(false), "{name}{slice}: invalid signature");
+            }
+            if v.signed == Some(true) {
+                signed.push(format!("{name}{slice}"));
+            }
         }
     }
+    // The linker signs arm64 Mach-O files; the signature check must see those.
+    assert!(signed.len() >= 5, "signed inputs: {signed:?}");
 }
 
 /// Strips `name` with `cfg`, corrupts the output with `corrupt`, and returns what the check says.
@@ -486,10 +543,14 @@ fn corrupted(name: &str, cfg: &Config, corrupt: impl Fn(&mut Vec<u8>)) -> Vec<St
     let (mut out, report) = ustrip_core::strip(&input, cfg).unwrap();
     corrupt(&mut out);
     let passes: Vec<&str> = report.changes.iter().map(|c| c.pass.as_str()).collect();
-    let (a, b) = (views(&input).unwrap(), views(&out).unwrap());
+    let (a, b) = (input_views(&input).unwrap(), views(&out).unwrap());
     a.iter()
         .zip(&b)
-        .flat_map(|((_, a), (_, b))| compare(a, b, &passes))
+        .flat_map(|((_, a), (_, b))| {
+            let mut p = compare(a, b, &passes);
+            p.extend(signature(a, b, &report, cfg));
+            p
+        })
         .collect()
 }
 
@@ -508,11 +569,28 @@ fn the_check_catches_loader_edits() {
     let (default, max) = (preset(Preset::Default), preset(Preset::Max));
     type Corrupt = Box<dyn Fn(&mut Vec<u8>)>;
     let cases: Vec<(&str, Config, Corrupt, &str)> = vec![
-        // Code.
+        // A string literal, in read-only data that scrubbing passes edit elsewhere.
         (
             "elf/hello",
             max.clone(),
             Box::new(|d| replace(d, b"hello fixture", b"jello fixture")),
+            "bytes",
+        ),
+        (
+            "pe/hello.exe",
+            default.clone(),
+            Box::new(|d| replace(d, b"hello fixture", b"jello fixture")),
+            "bytes",
+        ),
+        // Code.
+        (
+            "elf/exc",
+            max.clone(),
+            Box::new(|d| {
+                let entry = Rd { d, be: false }.u64(24).unwrap();
+                let off = elf_offset(d, entry);
+                d[off] ^= 0xff;
+            }),
             "bytes",
         ),
         // A needed library's name, inside .dynstr, which elf.dynstr-slack may edit.
@@ -564,12 +642,19 @@ fn the_check_catches_loader_edits() {
         ),
         (
             "macho/hello-aarch64",
-            default,
+            default.clone(),
             Box::new(|d| {
                 let at = memchr::memmem::rfind(d, b"_lib_add\0").unwrap();
                 d[at + 7] = b'x';
             }),
             "undef",
+        ),
+        // A page the ad-hoc signature covers.
+        (
+            "macho/hello-aarch64",
+            default,
+            Box::new(|d| replace(d, b"hello fixture", b"jello fixture")),
+            "the code signature",
         ),
     ];
     for (name, cfg, corrupt, expect) in cases {
@@ -593,6 +678,19 @@ fn pe_offset(d: &[u8], rva: u64) -> usize {
             (va..va + size)
                 .contains(&rva)
                 .then(|| (raw + rva - va) as usize)
+        })
+        .unwrap()
+}
+
+/// The file offset of an address in an ELF file's loaded segments (64-bit little-endian).
+fn elf_offset(d: &[u8], addr: u64) -> usize {
+    let r = Rd { d, be: false };
+    let (phoff, phnum) = (r.u64(32).unwrap(), r.u16(56).unwrap());
+    (0..phnum)
+        .map(|i| phoff + 56 * i)
+        .find_map(|p| {
+            let (kind, off, va, size) = (r.u32(p)?, r.u64(p + 8)?, r.u64(p + 16)?, r.u64(p + 32)?);
+            (kind == 1 && (va..va + size).contains(&addr)).then(|| (off + addr - va) as usize)
         })
         .unwrap()
 }
