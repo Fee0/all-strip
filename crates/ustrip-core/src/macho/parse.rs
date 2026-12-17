@@ -68,8 +68,7 @@ fn min_cmd_size(cmd: u32, field: impl Fn(usize) -> u32) -> usize {
         LC_SEGMENT_64 => 72usize.saturating_add(count(64, 80)),
         LC_SYMTAB => 24,
         LC_DYSYMTAB => 80,
-        LC_LOAD_DYLIB | LC_ID_DYLIB | LC_LOAD_WEAK_DYLIB | LC_REEXPORT_DYLIB
-        | LC_LAZY_LOAD_DYLIB | LC_LOAD_UPWARD_DYLIB => 24,
+        c if MachO::is_dylib_cmd(c) => 24,
         LC_UUID => 24,
         LC_RPATH => 12,
         LC_SOURCE_VERSION => 16,

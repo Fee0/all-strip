@@ -124,30 +124,29 @@ impl Dynamic {
 /// hashed), and the gap between `.dynsym` and the next dynamic table in memory.
 fn dynsym_count(elf: &Elf, p: &Patcher, dynm: &Dynamic) -> Option<usize> {
     let ent = if elf.wide { 24 } else { 16 };
-    let mut best: Option<usize> = None;
-    let mut consider = |n: Option<usize>| {
-        if let Some(n) = n {
-            best = Some(best.map_or(n, |b| b.max(n)));
-        }
-    };
-    if let Some(sh) = elf.shdrs.iter().find(|s| s.sh_type == SHT_DYNSYM) {
-        consider(Some(sh.size as usize / ent));
-    }
-    if let Some(off) = dynm.get(DT_HASH).and_then(|v| elf.vaddr_to_offset(v)) {
-        consider(p.u32(off + 4).ok().map(|n| n as usize));
-    }
-    consider(gnu_hash_count(elf, p, dynm));
-    if let Some(symtab) = dynm.get(DT_SYMTAB) {
-        let next = dynm
-            .entries
+    let from_shdr = elf
+        .shdrs
+        .iter()
+        .find(|s| s.sh_type == SHT_DYNSYM)
+        .map(|sh| sh.size as usize / ent);
+    let from_hash = dynm
+        .get(DT_HASH)
+        .and_then(|v| elf.vaddr_to_offset(v))
+        .and_then(|off| p.u32(off + 4).ok())
+        .map(|n| n as usize);
+    let from_gap = dynm.get(DT_SYMTAB).and_then(|symtab| {
+        dynm.entries
             .iter()
             .filter(|(t, _)| TABLE_TAGS.contains(t))
             .map(|&(_, v)| v)
             .filter(|&v| v > symtab)
-            .min();
-        consider(next.map(|n| ((n - symtab) as usize) / ent));
-    }
-    best
+            .min()
+            .map(|n| ((n - symtab) as usize) / ent)
+    });
+    [from_shdr, from_hash, gnu_hash_count(elf, p, dynm), from_gap]
+        .into_iter()
+        .flatten()
+        .max()
 }
 
 /// Tags whose value is the address of a table that may follow `.dynsym` in memory.
@@ -359,26 +358,26 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
             .filter(|&i| matches!(dynm.entries[i].0, DT_RPATH | DT_RUNPATH))
             .collect();
         let other_refs = string_refs(elf, p, &dynm, &path_entries);
-        for (i, &(tag, val)) in dynm.entries.iter().enumerate() {
-            if tag != DT_RPATH && tag != DT_RUNPATH {
-                continue;
-            }
+        for &i in &path_entries {
+            let (tag, val) = dynm.entries[i];
             let start = strtab.start + val as usize;
             let Some(s) = crate::bytes::cstr(p.bytes(), start, strtab.end).map(<[u8]>::to_vec)
             else {
                 continue;
             };
             let label = if tag == DT_RPATH { "RPATH" } else { "RUNPATH" };
+            let components: Vec<&[u8]> =
+                s.split(|&b| b == b':').filter(|c| !c.is_empty()).collect();
             let kept: Vec<&[u8]> = if remove_all {
                 Vec::new()
             } else {
-                s.split(|&b| b == b':')
-                    .filter(|c| !c.is_empty() && !is_absolute(c))
+                components
+                    .iter()
+                    .copied()
+                    .filter(|c| !is_absolute(c))
                     .collect()
             };
-            if kept.len() == s.split(|&b| b == b':').filter(|c| !c.is_empty()).count()
-                && !s.is_empty()
-            {
+            if kept.len() == components.len() && !s.is_empty() {
                 continue;
             }
             if kept.is_empty() {

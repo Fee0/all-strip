@@ -7,7 +7,7 @@
 
 use std::ops::Range;
 
-use super::parse::{DIR_SECURITY, Pe, SCN_MEM_DISCARDABLE, coff_hdr, opt_hdr};
+use super::parse::{DIR_SECURITY, Pe, SCN_MEM_DISCARDABLE, Section, coff_hdr, opt_hdr};
 use crate::bytes::align_up;
 use crate::config::Config;
 use crate::ctx::Ctx;
@@ -91,6 +91,11 @@ pub(super) struct TailPlan {
     kept_overlay: bool,
 }
 
+/// Whether the section's data is the COFF symbol table (MinGW puts it in a section).
+fn holds_symtab(pe: &Pe, s: &Section) -> bool {
+    pe.symtab_ptr != 0 && s.raw_size > 0 && s.raw_ptr == pe.symtab_ptr
+}
+
 fn is_debug_section(name: &[u8]) -> bool {
     name.starts_with(b".debug") || name.starts_with(b".zdebug")
 }
@@ -117,13 +122,12 @@ impl TailPlan {
         let drop_symtab = syms_on && symtab.is_some();
 
         let pieces = pieces(image_end, len, symtab.as_ref(), cert.as_ref().map(|c| &c.1));
-        let kept_overlay = pieces
-            .iter()
-            .any(|(r, k)| *k == Piece::Overlay && data[r.clone()].iter().any(|&b| b != 0))
-            && !drop_overlay;
         // A kept overlay (installer payload) must keep its offset: such programs locate it by
         // absolute offsets or from the end of the last section. Nothing before it moves then.
-        let keep_layout = kept_overlay;
+        let keep_layout = !drop_overlay
+            && pieces
+                .iter()
+                .any(|(r, k)| *k == Piece::Overlay && data[r.clone()].iter().any(|&b| b != 0));
 
         let (keep_count, zero_sections) = if syms_on {
             debug_sections(pe, data, keep_layout)
@@ -205,7 +209,7 @@ impl TailPlan {
             clear_symtab_ptr: drop_symtab,
             cert_dir: cert.map(|(at, _)| (at, drop_cert)),
             layout,
-            kept_overlay,
+            kept_overlay: keep_layout,
         }
     }
 
@@ -315,8 +319,7 @@ fn debug_sections(pe: &Pe, data: &[u8], keep_layout: bool) -> (usize, Vec<usize>
         let s = &pe.sections[keep_count - 1];
         let last_by_va = *by_va.last().unwrap() == keep_count - 1;
         let holds_dir = dirs.iter().any(|&(r, _)| r >= s.va && r < s.mem_end());
-        let holds_symtab = pe.symtab_ptr != 0 && s.raw_size > 0 && s.raw_ptr == pe.symtab_ptr;
-        if (is_debug_section(&s.name) || holds_symtab)
+        if (is_debug_section(&s.name) || holds_symtab(pe, s))
             && s.chars & SCN_MEM_DISCARDABLE != 0
             && last_by_va
             && !holds_dir
@@ -333,8 +336,7 @@ fn debug_sections(pe: &Pe, data: &[u8], keep_layout: bool) -> (usize, Vec<usize>
         .enumerate()
         .take(keep_count)
         .filter(|(_, s)| {
-            let holds_symtab = pe.symtab_ptr != 0 && s.raw_ptr == pe.symtab_ptr;
-            (is_debug_section(&s.name) || (keep_layout && holds_symtab)) && s.raw_size > 0
+            (is_debug_section(&s.name) || (keep_layout && holds_symtab(pe, s))) && s.raw_size > 0
         })
         .map(|(i, _)| i)
         .collect();

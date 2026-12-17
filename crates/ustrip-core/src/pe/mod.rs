@@ -76,14 +76,9 @@ impl Container for Image {
         rebase::image_base(pe, p, ctx)?;
         header::rich_and_stub(pe, p, ctx, self.rich.clone())?;
         debug_dir::debug_directory(pe, p, ctx)?;
-        if ctx.on(PassId::PeDirTimestamps) {
-            timestamps::dir_timestamps(pe, p, ctx)?;
-        }
+        timestamps::dir_timestamps(pe, p, ctx)?;
         header::versions(pe, p, ctx)?;
-        if ctx.on(PassId::PeVersionInfo) {
-            resources::version_info(pe, p, ctx)?;
-        }
-        Ok(())
+        resources::version_info(pe, p, ctx)
     }
 
     /// Read-only initialised data sections (where string literals live).
@@ -110,13 +105,16 @@ impl Container for Image {
         self.pe = Pe::parse(p.bytes())?;
         let pe = &self.pe;
         timestamps::coff_timestamp(pe, p, ctx)?;
+        // Only when something changed (an unchanged file is returned as it was), and a zero
+        // checksum only when asked for explicitly.
         let explicit = ctx.explicit(PassId::PeChecksum);
-        if ctx.on(PassId::PeChecksum) && (self.original_checksum != 0 || explicit) {
+        if ctx.on(PassId::PeChecksum)
+            && (self.original_checksum != 0 || explicit)
+            && (ctx.changed() || explicit)
+        {
             let sum = checksum(p.bytes(), pe.checksum_at());
             let n = p.overwrite(pe.checksum_at(), &sum.to_le_bytes())?;
-            if n > 0 && (ctx.changed() || explicit) {
-                ctx.change(PassId::PeChecksum, "checksum recomputed", n);
-            }
+            ctx.change(PassId::PeChecksum, "checksum recomputed", n);
         }
         if pe.dir(p.bytes(), DIR_SECURITY).is_some() && ctx.changed() {
             ctx.warn(
@@ -132,6 +130,5 @@ impl Container for Image {
             "manifest, .pdata/.xdata, relocations, TLS and load config",
             "required at run time",
         );
-        ctx.residue("string literals and code", "part of the program");
     }
 }

@@ -41,7 +41,8 @@ pub(crate) trait Container: Sized {
     /// Values derived from the final output: content hashes, checksums, signatures.
     fn finalize(&mut self, p: &mut Patcher, ctx: &mut Ctx) -> Result<()>;
 
-    /// Identifying data that always remains, with the reason.
+    /// Identifying data that always remains, with the reason (string literals and code are
+    /// added for every format).
     fn residue(&self, ctx: &mut Ctx);
 }
 
@@ -59,5 +60,6 @@ pub(crate) fn run<C: Container>(data: Vec<u8>, ctx: &mut Ctx) -> Result<(Patcher
     let preserved = c.rebuild(&mut p, ctx)?;
     c.finalize(&mut p, ctx)?;
     c.residue(ctx);
+    ctx.residue("string literals and code", "part of the program");
     Ok((p, preserved))
 }

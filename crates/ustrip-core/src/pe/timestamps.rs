@@ -1,8 +1,8 @@
 //! Build times: the COFF header stamp and the stamps inside data directories.
 
 use super::parse::{
-    DIR_DEBUG, DIR_DELAY_IMPORT, DIR_EXPORT, DIR_LOAD_CONFIG, DIR_RESOURCE, DIR_SECURITY, Pe,
-    coff_hdr,
+    DEBUG_ENTRY_SIZE, DIR_DEBUG, DIR_DELAY_IMPORT, DIR_EXPORT, DIR_LOAD_CONFIG, DIR_RESOURCE,
+    DIR_SECURITY, Pe, coff_hdr,
 };
 use super::resources::walk;
 use crate::ctx::Ctx;
@@ -55,6 +55,9 @@ fn stamp_digest(pe: &Pe, data: &[u8]) -> [u8; 32] {
 }
 
 pub(super) fn dir_timestamps(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
+    if !ctx.on(PassId::PeDirTimestamps) {
+        return Ok(());
+    }
     let mut n = 0;
     let mut zero_stamp = |p: &mut Patcher, dir: usize, at_off: u32| -> Result<()> {
         if let Some((_, rva, size)) = pe.dir(p.bytes(), dir) {
@@ -87,8 +90,9 @@ pub(super) fn dir_timestamps(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<
     // Kept debug entries.
     if let Some((_, rva, size)) = pe.dir(p.bytes(), DIR_DEBUG) {
         if let Some(off) = pe.rva_to_off(rva, size) {
-            for i in 0..size as usize / 28 {
-                n += p.zero(off + i * 28 + 4..off + i * 28 + 8)?;
+            for i in 0..size as usize / DEBUG_ENTRY_SIZE {
+                let at = off + i * DEBUG_ENTRY_SIZE;
+                n += p.zero(at + 4..at + 8)?;
             }
         }
     }

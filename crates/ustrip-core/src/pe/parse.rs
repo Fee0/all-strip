@@ -44,6 +44,8 @@ pub const DIR_EXPORT: usize = 0;
 pub const DIR_RESOURCE: usize = 2;
 pub const DIR_SECURITY: usize = 4;
 pub const DIR_DEBUG: usize = 6;
+/// Size of an IMAGE_DEBUG_DIRECTORY entry.
+pub const DEBUG_ENTRY_SIZE: usize = 28;
 pub const DIR_LOAD_CONFIG: usize = 10;
 pub const DIR_DELAY_IMPORT: usize = 13;
 pub const DIR_CLR: usize = 14;

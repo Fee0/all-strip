@@ -9,6 +9,9 @@ use crate::patcher::Patcher;
 const RT_VERSION: u32 = 16;
 
 pub(super) fn version_info(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
+    if !ctx.on(PassId::PeVersionInfo) {
+        return Ok(());
+    }
     let Some((_, rva, size)) = pe.dir(p.bytes(), DIR_RESOURCE) else {
         return Ok(());
     };

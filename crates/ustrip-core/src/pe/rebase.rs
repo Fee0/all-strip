@@ -20,11 +20,7 @@ pub(super) fn image_base(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> 
         return Ok(());
     }
     let (at, width) = pe.image_base_at();
-    let old = if pe.plus {
-        u64::from_le_bytes(p.get(at, 8)?.try_into().unwrap())
-    } else {
-        u64::from(p.u32(at)?)
-    };
+    let old = p.word(at, pe.plus)?;
     let new: u64 = if pe.plus { 0x1_8000_0000 } else { 0x1000_0000 };
     if old == new {
         return Ok(());
@@ -65,7 +61,7 @@ pub(super) fn image_base(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> 
     let mut n = 0;
     for (off, kind) in targets {
         if kind == REL_DIR64 {
-            let v = u64::from_le_bytes(p.get(off, 8)?.try_into().unwrap());
+            let v = p.word(off, true)?;
             n += p.overwrite(off, &v.wrapping_add(delta).to_le_bytes())?;
         } else {
             let v = p.u32(off)?.wrapping_add(delta as u32);

@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::parse::{LC_DYSYMTAB, LC_SYMTAB, MH_EXECUTE, MachO};
+use super::parse::{LC_DYSYMTAB, LC_SYMTAB, MH_EXECUTE, MachO, Segment};
 use crate::bytes::{Endian, align_up, cstr};
 use crate::ctx::Ctx;
 use crate::error::Result;
@@ -19,17 +19,30 @@ const N_WEAK_DEF: u16 = 0x80;
 const INDIRECT_SYMBOL_LOCAL: u32 = 0x8000_0000;
 const INDIRECT_SYMBOL_ABS: u32 = 0x4000_0000;
 
-/// Result of the rebuild: names of external symbols still defined (for trimming the export trie).
-pub(super) struct Outcome {
-    pub kept_exports: Option<HashSet<Vec<u8>>>,
-}
-
 fn dy(m: &MachO, di: usize, k: usize) -> u32 {
     m.get32(di, 8 + 4 * k)
 }
 
-pub(super) fn run(m: &mut MachO, p: &mut Patcher, ctx: &mut Ctx) -> Result<Outcome> {
-    let none = Outcome { kept_exports: None };
+/// The symbol `v` of an indirect symbol table entry refers to, unless it is local or absolute.
+fn indirect_symbol(v: u32, nsyms: usize) -> Option<usize> {
+    (v & (INDIRECT_SYMBOL_LOCAL | INDIRECT_SYMBOL_ABS) == 0 && (v as usize) < nsyms)
+        .then_some(v as usize)
+}
+
+/// The symbol an external relocation's second word refers to, when it is symbol-relative.
+fn reloc_symbol(w: u32, nsyms: usize) -> Option<usize> {
+    let idx = (w & 0xff_ffff) as usize;
+    ((w >> 27) & 1 == 1 && idx < nsyms).then_some(idx)
+}
+
+/// Rebuilds the symbol table. Returns the names of external symbols still defined when
+/// exported symbols are being removed (for trimming the export trie).
+pub(super) fn run(
+    m: &mut MachO,
+    p: &mut Patcher,
+    ctx: &mut Ctx,
+    segs: &[Segment],
+) -> Result<Option<HashSet<Vec<u8>>>> {
     let stabs = ctx.on(PassId::MachoStabs);
     let locals = ctx.on(PassId::MachoLocalSymbols);
     let exports = ctx.on(PassId::MachoExportedSymbols) && m.filetype == MH_EXECUTE;
@@ -40,17 +53,17 @@ pub(super) fn run(m: &mut MachO, p: &mut Patcher, ctx: &mut Ctx) -> Result<Outco
         );
     }
     if !(stabs || locals || exports) {
-        return Ok(none);
+        return Ok(None);
     }
     let (Some(si), Some(di)) = (m.find(LC_SYMTAB), m.find(LC_DYSYMTAB)) else {
-        return Ok(none);
+        return Ok(None);
     };
     let symoff = m.get32(si, 8) as usize;
     let nsyms = m.get32(si, 12) as usize;
     let stroff = m.get32(si, 16) as usize;
     let strsize = m.get32(si, 20) as usize;
     if nsyms == 0 {
-        return Ok(none);
+        return Ok(None);
     }
     let decline = |ctx: &mut Ctx, why: &str| {
         for (on, id) in [
@@ -68,20 +81,20 @@ pub(super) fn run(m: &mut MachO, p: &mut Patcher, ctx: &mut Ctx) -> Result<Outco
             ctx,
             "old-style dylib tables (TOC, module table) reference symbol indices",
         );
-        return Ok(none);
+        return Ok(None);
     }
-    if m.segments()
+    if segs
         .iter()
         .flat_map(|s| s.sections.iter())
         .any(|s| s.nreloc > 0)
     {
         decline(ctx, "section relocations reference symbol indices");
-        return Ok(none);
+        return Ok(None);
     }
     let nextrel = dy(m, di, 15) as usize;
     if nextrel > 0 && p.endian() == Endian::Big {
         decline(ctx, "big-endian external relocations are not supported");
-        return Ok(none);
+        return Ok(None);
     }
     let esz = if m.wide { 16 } else { 12 };
     let e = p.endian();
@@ -105,15 +118,14 @@ pub(super) fn run(m: &mut MachO, p: &mut Patcher, ctx: &mut Ctx) -> Result<Outco
         .map(|k| e.u32(p.bytes(), indoff + 4 * k))
         .collect::<Result<_>>()?;
     for &v in &indirect {
-        if v & (INDIRECT_SYMBOL_LOCAL | INDIRECT_SYMBOL_ABS) == 0 && (v as usize) < nsyms {
-            referenced[v as usize] = true;
+        if let Some(i) = indirect_symbol(v, nsyms) {
+            referenced[i] = true;
         }
     }
     let extreloff = dy(m, di, 14) as usize;
     for k in 0..nextrel {
-        let w = p.u32(extreloff + 8 * k + 4)?;
-        if (w >> 27) & 1 == 1 && ((w & 0xff_ffff) as usize) < nsyms {
-            referenced[(w & 0xff_ffff) as usize] = true;
+        if let Some(i) = reloc_symbol(p.u32(extreloff + 8 * k + 4)?, nsyms) {
+            referenced[i] = true;
         }
     }
 
@@ -155,7 +167,7 @@ pub(super) fn run(m: &mut MachO, p: &mut Patcher, ctx: &mut Ctx) -> Result<Outco
             .collect()
     });
     if n_stabs + n_locals + n_exports == 0 {
-        return Ok(Outcome { kept_exports });
+        return Ok(kept_exports);
     }
 
     // New symbol and string tables.
@@ -169,7 +181,6 @@ pub(super) fn run(m: &mut MachO, p: &mut Patcher, ctx: &mut Ctx) -> Result<Outco
     let mut offsets: HashMap<&[u8], u32> = HashMap::new();
     for i in (0..nsyms).filter(|&i| keep[i]) {
         map[i] = (new_syms.len() / esz) as u32;
-        let mut entry = syms[i * esz..(i + 1) * esz].to_vec();
         let n = name(i);
         let off = if strx(i) == 0 {
             0
@@ -181,25 +192,18 @@ pub(super) fn run(m: &mut MachO, p: &mut Patcher, ctx: &mut Ctx) -> Result<Outco
                 o
             })
         };
-        entry[..4].copy_from_slice(&e.bytes_u32(off));
-        new_syms.extend_from_slice(&entry);
+        let at = new_syms.len();
+        new_syms.extend_from_slice(&syms[i * esz..(i + 1) * esz]);
+        new_syms[at..at + 4].copy_from_slice(&e.bytes_u32(off));
     }
     let new_n = new_syms.len() / esz;
     if new_str.len() > strsize {
         decline(ctx, "the rebuilt string table would not fit");
-        return Ok(Outcome { kept_exports: None });
+        return Ok(None);
     }
     let new_ind: Vec<u8> = indirect
         .iter()
-        .flat_map(|&v| {
-            let nv =
-                if v & (INDIRECT_SYMBOL_LOCAL | INDIRECT_SYMBOL_ABS) != 0 || v as usize >= nsyms {
-                    v
-                } else {
-                    map[v as usize]
-                };
-            e.bytes_u32(nv)
-        })
+        .flat_map(|&v| e.bytes_u32(indirect_symbol(v, nsyms).map_or(v, |i| map[i])))
         .collect();
 
     // Compact symtab, indirect table and strings inside their old span when nothing else lives there.
@@ -213,7 +217,7 @@ pub(super) fn run(m: &mut MachO, p: &mut Patcher, ctx: &mut Ctx) -> Result<Outco
     if !others_inside && ind_between && stroff >= symoff + nsyms * esz {
         let ind_at = symoff + new_syms.len();
         let str_at = align_up((ind_at + new_ind.len()) as u64, m.w() as u64) as usize;
-        let mut out = new_syms.clone();
+        let mut out = new_syms;
         out.extend_from_slice(&new_ind);
         out.resize(str_at - symoff, 0);
         out.extend_from_slice(&new_str);
@@ -225,10 +229,10 @@ pub(super) fn run(m: &mut MachO, p: &mut Patcher, ctx: &mut Ctx) -> Result<Outco
             m.set32(di, 8 + 4 * 12, ind_at as u32);
         }
     } else {
-        let mut syms_out = new_syms.clone();
+        let mut syms_out = new_syms;
         syms_out.resize(nsyms * esz, 0);
         p.overwrite(symoff, &syms_out)?;
-        let mut str_out = new_str.clone();
+        let mut str_out = new_str;
         str_out.resize(strsize, 0);
         p.overwrite(stroff, &str_out)?;
         if nind > 0 {
@@ -239,8 +243,8 @@ pub(super) fn run(m: &mut MachO, p: &mut Patcher, ctx: &mut Ctx) -> Result<Outco
     for k in 0..nextrel {
         let at = extreloff + 8 * k + 4;
         let w = p.u32(at)?;
-        if (w >> 27) & 1 == 1 && ((w & 0xff_ffff) as usize) < nsyms {
-            p.set_u32(at, (w & !0xff_ffff) | map[(w & 0xff_ffff) as usize])?;
+        if let Some(i) = reloc_symbol(w, nsyms) {
+            p.set_u32(at, (w & !0xff_ffff) | map[i])?;
         }
     }
     // Group boundaries: the number of kept symbols before each old boundary.
@@ -268,5 +272,5 @@ pub(super) fn run(m: &mut MachO, p: &mut Patcher, ctx: &mut Ctx) -> Result<Outco
         format!("removed {n_exports} exported symbols"),
         n_exports * esz,
     );
-    Ok(Outcome { kept_exports })
+    Ok(kept_exports)
 }

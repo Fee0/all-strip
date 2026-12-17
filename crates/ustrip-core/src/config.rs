@@ -21,7 +21,7 @@ impl Preset {
     fn includes(self, risk: Risk) -> bool {
         match self {
             Preset::Minimal => risk == Risk::Safe,
-            Preset::Default => risk <= Risk::Tooling,
+            Preset::Default => risk.in_default(),
             Preset::Max => true,
         }
     }
@@ -87,10 +87,7 @@ impl Config {
                 .copied()
                 .filter(|p| preset.includes(p.info().risk))
                 .collect(),
-            explicit: BTreeSet::new(),
-            modes: BTreeMap::new(),
-            scrub_paths: Vec::new(),
-            validate: true,
+            ..Config::empty()
         }
     }
 

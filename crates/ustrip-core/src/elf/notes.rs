@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use super::parse::{Elf, PT_GNU_PROPERTY, PT_NOTE, SHF_ALLOC, SHT_NOTE};
+use super::parse::{Elf, PT_GNU_PROPERTY, PT_NOTE, SHT_NOTE};
 use crate::bytes::align_up;
 use crate::ctx::Ctx;
 use crate::error::Result;
@@ -71,7 +71,7 @@ pub fn loaded_notes(elf: &Elf, p: &Patcher) -> Vec<Note> {
     for sh in elf
         .shdrs
         .iter()
-        .filter(|s| s.sh_type == SHT_NOTE && s.flags & SHF_ALLOC != 0)
+        .filter(|s| s.sh_type == SHT_NOTE && s.alloc())
     {
         let start = sh.offset as usize;
         regions.push((

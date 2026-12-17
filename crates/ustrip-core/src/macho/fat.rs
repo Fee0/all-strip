@@ -17,14 +17,12 @@ pub(crate) fn run(input: &[u8], ctx: &mut Ctx) -> Result<(Patcher, usize)> {
     for k in 0..n {
         let at = 8 + k * entry;
         let cputype = p.u32(at)?;
-        let (off, size) = if wide {
-            (
-                p.word(at + 8, true)? as usize,
-                p.word(at + 16, true)? as usize,
-            )
-        } else {
-            (p.u32(at + 8)? as usize, p.u32(at + 12)? as usize)
-        };
+        // fat_arch(_64): cputype, cpusubtype, then offset and size as 32- or 64-bit words.
+        let w = if wide { 8 } else { 4 };
+        let (off, size) = (
+            p.word(at + 8, wide)? as usize,
+            p.word(at + 8 + w, wide)? as usize,
+        );
         let slice = p.get(off, size)?.to_vec();
         ctx.label = format!("[{}] ", arch_name(cputype));
         arches.push(arch_name(cputype));
@@ -36,11 +34,7 @@ pub(crate) fn run(input: &[u8], ctx: &mut Ctx) -> Result<(Patcher, usize)> {
         p.splice(off, &sub)?;
         if new_size < size {
             p.zero(off + new_size..off + size)?;
-            if wide {
-                p.set_word(at + 16, new_size as u64, true)?;
-            } else {
-                p.set_u32(at + 12, new_size as u32)?;
-            }
+            p.set_word(at + 8 + w, new_size as u64, wide)?;
         }
     }
     ctx.label.clear();

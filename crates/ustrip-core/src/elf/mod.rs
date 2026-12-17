@@ -8,8 +8,8 @@ mod sections;
 use std::ops::Range;
 
 use parse::{
-    ET_DYN, ET_EXEC, Elf, PT_DYNAMIC, PT_INTERP, PT_LOAD, PT_NOTE, SHF_ALLOC, SHF_EXECINSTR,
-    SHF_WRITE, SHT_PROGBITS,
+    ET_DYN, ET_EXEC, Elf, PT_DYNAMIC, PT_INTERP, PT_LOAD, PT_NOTE, SHF_EXECINSTR, SHF_WRITE,
+    SHT_PROGBITS,
 };
 
 use crate::bytes::Endian;
@@ -95,7 +95,6 @@ impl Container for Image {
             ".eh_frame and exception tables",
             "required for unwinding and exceptions",
         );
-        ctx.residue("string literals and code", "part of the program");
     }
 }
 
@@ -113,7 +112,7 @@ fn readonly_ranges(elf: &Elf, p: &Patcher) -> Vec<Range<usize>> {
             .iter()
             .filter(|s| {
                 s.sh_type == SHT_PROGBITS
-                    && s.flags & SHF_ALLOC != 0
+                    && s.alloc()
                     && s.flags & (SHF_WRITE | SHF_EXECINSTR) == 0
                     && !skip.contains(&s.name.as_slice())
             })

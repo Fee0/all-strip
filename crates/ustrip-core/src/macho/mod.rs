@@ -97,8 +97,7 @@ impl Container for Image {
     /// signature at its end goes.
     fn rebuild(&mut self, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
         let m = &mut self.m;
-        let outcome = symtab::run(m, p, ctx)?;
-        if let Some(keep) = outcome.kept_exports {
+        if let Some(keep) = symtab::run(m, p, ctx, &self.segs)? {
             linkedit::trim_exports(m, p, ctx, &keep)?;
         }
         linkedit::drop_tables(m, p, ctx)?;
@@ -153,6 +152,5 @@ impl Container for Image {
                 "read by the runtime",
             );
         }
-        ctx.residue("string literals and code", "part of the program");
     }
 }

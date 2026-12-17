@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use ustrip_core::{Config, PASSES, Preset, Risk, Target};
+use ustrip_core::{Config, PASSES, Preset, Target};
 
 struct Fixture {
     path: String,
@@ -97,7 +97,7 @@ fn variants(target: Target) -> Vec<(String, Config, bool)> {
         if target == Target::MachO && p.id != "macho.code-signature" {
             c.enable("macho.adhoc-signature").unwrap();
         }
-        v.push((p.id.to_string(), c, p.risk <= Risk::Tooling));
+        v.push((p.id.to_string(), c, p.default_on()));
     }
     v
 }

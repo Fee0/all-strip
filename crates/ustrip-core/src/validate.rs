@@ -11,6 +11,7 @@ use object::read::macho::{FatArch, MachOFatFile32, MachOFatFile64};
 
 use crate::detect::Format;
 use crate::error::{Error, Result};
+use crate::macho::parse::FAT_MAGIC_64;
 
 pub(crate) fn check_preserved(
     orig: &[u8],
@@ -59,7 +60,7 @@ pub(crate) fn check_parses(out: &[u8], format: Format) -> Result<()> {
     let fail = |e: object::Error| Error::Validation(format!("output does not parse: {e}"));
     match format {
         Format::MachOFat => {
-            let slices: Vec<(u64, u64)> = if out.get(..4) == Some(&[0xca, 0xfe, 0xba, 0xbf]) {
+            let slices: Vec<(u64, u64)> = if out.get(..4) == Some(&FAT_MAGIC_64.to_be_bytes()[..]) {
                 let f = MachOFatFile64::parse(out).map_err(fail)?;
                 f.arches().iter().map(|a| a.file_range()).collect()
             } else {

@@ -17,6 +17,11 @@ pub enum Risk {
 }
 
 impl Risk {
+    /// Whether the `default` preset includes passes of this tier.
+    pub fn in_default(self) -> bool {
+        self <= Risk::Tooling
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Risk::Safe => "safe",
@@ -68,7 +73,7 @@ pub struct PassInfo {
 impl PassInfo {
     /// Whether the `default` preset enables this pass.
     pub fn default_on(&self) -> bool {
-        self.risk <= Risk::Tooling
+        self.risk.in_default()
     }
 }
 

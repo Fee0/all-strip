@@ -88,6 +88,6 @@ impl<'a> Ctx<'a> {
 
     /// Whether any pass has changed the file so far.
     pub fn changed(&self) -> bool {
-        !self.report.changes.is_empty()
+        self.report.changed()
     }
 }

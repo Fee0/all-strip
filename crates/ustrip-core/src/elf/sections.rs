@@ -83,8 +83,9 @@ enum Action {
     Keep,
     /// No section headers: only the appended data from this offset goes.
     CutTrailing(usize),
-    /// Appended data keeps its offset: these sections' data and header entries become zeros.
-    ZeroInPlace(Vec<usize>),
+    /// Appended data keeps its offset: these sections' data and header entries become zeros,
+    /// each reported under its pass.
+    ZeroInPlace(Vec<(usize, PassId)>),
     /// The tail is rebuilt from the kept sections.
     Rebuild(Rebuild),
 }
@@ -258,7 +259,10 @@ impl SectionPlan {
             return plan(skips, Action::Keep);
         }
         if keep_layout && !drop_headers {
-            let zero = (0..n).filter(|&i| remove[i] && i != elf.shstrndx).collect();
+            let zero = (0..n)
+                .filter(|&i| remove[i] && i != elf.shstrndx)
+                .map(|i| (i, classify(&elf.shdrs[i].name, elf.shdrs[i].sh_type)))
+                .collect();
             return plan(skips, Action::ZeroInPlace(zero));
         }
 
@@ -344,7 +348,7 @@ impl SectionPlan {
                 p.replace_tail(at, &[]);
             }
             Action::ZeroInPlace(sections) => {
-                for i in sections {
+                for (i, pass) in sections {
                     let s = &elf.shdrs[i];
                     let mut n = 0;
                     if s.sh_type != SHT_NOBITS {
@@ -354,7 +358,7 @@ impl SectionPlan {
                     let at = elf.shoff as usize + i * elf.shentsize as usize;
                     n += p.zero(at..at + elf.shentsize as usize)?;
                     ctx.change(
-                        classify(&s.name, s.sh_type),
+                        pass,
                         format!(
                             "zeroed {} in place (appended data keeps its offset)",
                             String::from_utf8_lossy(&s.name)
