@@ -64,20 +64,18 @@ pub fn loaded_notes(elf: &Elf, p: &Patcher) -> Vec<Note> {
     // 8-byte aligned note segments and sections hold 8-byte aligned descriptors (GNU property
     // notes); everything else uses 4-byte alignment.
     let mut regions: Vec<(Range<usize>, u64)> = Vec::new();
+    // A note region the file does not hold completely is left alone.
     for ph in elf.phdrs.iter().filter(|ph| ph.p_type == PT_NOTE) {
-        let start = ph.offset as usize;
-        regions.push((start..start + ph.filesz as usize, note_align(elf, p, ph.at)));
+        if ph.data.len() as u64 == ph.filesz {
+            regions.push((ph.data.clone(), note_align(elf, p, ph.at)));
+        }
     }
     for sh in elf
         .shdrs
         .iter()
-        .filter(|s| s.sh_type == SHT_NOTE && s.alloc())
+        .filter(|s| s.sh_type == SHT_NOTE && s.alloc() && s.data.len() as u64 == s.size)
     {
-        let start = sh.offset as usize;
-        regions.push((
-            start..start + sh.size as usize,
-            if sh.addralign == 8 { 8 } else { 4 },
-        ));
+        regions.push((sh.data.clone(), if sh.addralign == 8 { 8 } else { 4 }));
     }
     let mut notes: Vec<Note> = Vec::new();
     for (r, align) in regions {

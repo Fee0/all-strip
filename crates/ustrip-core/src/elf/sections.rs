@@ -60,7 +60,7 @@ fn is_reloc(s: &Shdr) -> bool {
 }
 
 fn in_fixed(s: &Shdr, fixed_end: usize) -> bool {
-    (s.offset as usize) < fixed_end && s.sh_type != SHT_NOBITS && s.size > 0
+    s.data.start < fixed_end && !s.data.is_empty()
 }
 
 /// What the section passes will do, decided from the headers and the configuration before any
@@ -120,9 +120,8 @@ impl SectionPlan {
         // cover them completely.
         let mut fixed_end = image_end;
         for s in elf.shdrs.iter().skip(1) {
-            let r = s.file_range();
-            if (r.start as usize) < image_end && r.end > r.start {
-                fixed_end = fixed_end.max(r.end as usize);
+            if s.data.start < image_end && !s.data.is_empty() {
+                fixed_end = fixed_end.max(s.data.end);
             }
         }
         // Which unloaded sections the enabled passes remove.
@@ -193,7 +192,7 @@ impl SectionPlan {
         // Data after everything the headers describe: appended payloads.
         let mut covered_end = fixed_end;
         for s in &elf.shdrs {
-            covered_end = covered_end.max(s.file_range().end as usize);
+            covered_end = covered_end.max(s.data.end);
         }
         if has_headers {
             covered_end = covered_end.max(elf.shoff as usize + table_len);
@@ -351,10 +350,7 @@ impl SectionPlan {
                 for (i, pass) in sections {
                     let s = &elf.shdrs[i];
                     let mut n = 0;
-                    if s.sh_type != SHT_NOBITS {
-                        let r = s.file_range();
-                        n += p.zero(r.start as usize..(r.end as usize).min(p.len()))?;
-                    }
+                    n += p.zero(s.data.clone())?;
                     let at = elf.shoff as usize + i * elf.shentsize as usize;
                     n += p.zero(at..at + elf.shentsize as usize)?;
                     ctx.change(
@@ -410,7 +406,7 @@ impl Rebuild {
         if !drop_headers && !identity {
             for s in elf.shdrs.iter().filter(|s| s.sh_type == SHT_DYNSYM) {
                 for k in 0..(s.size as usize / ent) {
-                    let at = s.offset as usize + k * ent + shndx_at;
+                    let at = (s.offset as usize).saturating_add(k * ent + shndx_at);
                     let old = u32::from(p.u16(at)?);
                     let new = remap(old);
                     if new != old {
@@ -449,9 +445,8 @@ impl Rebuild {
                 let at = align_up(pos(&tail), align);
                 tail.resize((at - fixed_end as u64) as usize, 0);
                 placed[i] = Some(at);
-                let r = s.file_range();
                 let start = tail.len();
-                tail.extend_from_slice(&src[r.start as usize..r.end as usize]);
+                tail.extend_from_slice(&src[s.data.clone()]);
                 if s.sh_type == SHT_SYMTAB && !identity {
                     for k in 0..((tail.len() - start) / ent) {
                         let at = start + k * ent + shndx_at;

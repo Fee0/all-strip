@@ -1,6 +1,8 @@
 //! Minimal Mach-O model: the header and an editable list of load commands.
 
-use crate::bytes::{Endian, slice};
+use std::ops::Range;
+
+use crate::bytes::{Endian, slice, span};
 use crate::error::{Result, malformed};
 
 const F: &str = "Mach-O";
@@ -99,10 +101,10 @@ pub struct Cmd {
 #[derive(Clone, Debug)]
 pub struct Section {
     pub sectname: Vec<u8>,
-    pub size: u64,
-    pub offset: u32,
     pub nreloc: u32,
     pub flags: u32,
+    /// The part of the section's contents that the file holds; empty without an offset.
+    pub data: Range<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -122,6 +124,8 @@ pub struct MachO {
     pub hdr_size: usize,
     pub sizeofcmds: usize,
     pub cmds: Vec<Cmd>,
+    /// Length of the file the commands were parsed from.
+    pub file_len: usize,
 }
 
 fn name16(b: &[u8]) -> Vec<u8> {
@@ -213,6 +217,7 @@ impl MachO {
             hdr_size,
             sizeofcmds,
             cmds,
+            file_len: d.len(),
         })
     }
 
@@ -262,12 +267,16 @@ impl MachO {
                 if at + sect_size > d.len() {
                     break;
                 }
+                let (size, offset) = (word(at + 32 + w), e.u32(d, at + 32 + 2 * w).unwrap_or(0));
                 sections.push(Section {
                     sectname: name16(&d[at..at + 16]),
-                    size: word(at + 32 + w),
-                    offset: e.u32(d, at + 32 + 2 * w).unwrap_or(0),
                     nreloc: e.u32(d, at + 32 + 2 * w + 12).unwrap_or(0),
                     flags: e.u32(d, at + 32 + 2 * w + 16).unwrap_or(0),
+                    data: if offset == 0 {
+                        0..0
+                    } else {
+                        span(offset.into(), size, self.file_len)
+                    },
                 });
             }
             out.push(Segment {
@@ -296,17 +305,23 @@ impl MachO {
         (out.len() <= self.sizeofcmds).then_some(out)
     }
 
-    /// (dataoff, datasize) of a linkedit_data_command.
-    pub fn linkedit_data(&self, i: usize) -> (usize, usize) {
-        (self.get32(i, 8) as usize, self.get32(i, 12) as usize)
+    /// The part of a linkedit_data_command's data that the file holds.
+    pub fn linkedit_data(&self, i: usize) -> Range<usize> {
+        span(
+            self.get32(i, 8).into(),
+            self.get32(i, 12).into(),
+            self.file_len,
+        )
     }
 
-    /// File ranges of all __LINKEDIT data, by owner.
-    pub fn linkedit_ranges(&self) -> Vec<(&'static str, std::ops::Range<usize>)> {
+    /// The parts of all __LINKEDIT data that the file holds, by owner.
+    pub fn linkedit_ranges(&self) -> Vec<(&'static str, Range<usize>)> {
         let mut v = Vec::new();
-        let mut add = |what: &'static str, off: u32, size: u32| {
-            if size > 0 {
-                v.push((what, off as usize..off as usize + size as usize));
+        let len = self.file_len;
+        // `count` entries of `each` bytes.
+        let mut add = |what: &'static str, off: u32, count: u32, each: u64| {
+            if count > 0 {
+                v.push((what, span(off.into(), u64::from(count) * each, len)));
             }
         };
         for (i, c) in self.cmds.iter().enumerate() {
@@ -317,52 +332,35 @@ impl MachO {
                             "dyld info",
                             self.get32(i, 8 + 8 * k),
                             self.get32(i, 12 + 8 * k),
+                            1,
                         );
                     }
                 }
                 LC_SYMTAB => {
                     let esz = if self.wide { 16 } else { 12 };
-                    add(
-                        "symbols",
-                        self.get32(i, 8),
-                        self.get32(i, 12).saturating_mul(esz),
-                    );
-                    add("strings", self.get32(i, 16), self.get32(i, 20));
+                    add("symbols", self.get32(i, 8), self.get32(i, 12), esz);
+                    add("strings", self.get32(i, 16), self.get32(i, 20), 1);
                 }
                 LC_DYSYMTAB => {
-                    add(
-                        "toc",
-                        self.get32(i, 8 + 4 * 6),
-                        self.get32(i, 8 + 4 * 7) * 8,
-                    );
-                    add(
-                        "modtab",
-                        self.get32(i, 8 + 4 * 8),
-                        self.get32(i, 8 + 4 * 9) * if self.wide { 56 } else { 52 },
-                    );
-                    add(
-                        "extref",
-                        self.get32(i, 8 + 4 * 10),
-                        self.get32(i, 8 + 4 * 11) * 4,
-                    );
-                    add(
-                        "indirect symbols",
-                        self.get32(i, 8 + 4 * 12),
-                        self.get32(i, 8 + 4 * 13) * 4,
-                    );
-                    add(
-                        "external relocations",
-                        self.get32(i, 8 + 4 * 14),
-                        self.get32(i, 8 + 4 * 15) * 8,
-                    );
-                    add(
-                        "local relocations",
-                        self.get32(i, 8 + 4 * 16),
-                        self.get32(i, 8 + 4 * 17) * 8,
-                    );
+                    let modtab = if self.wide { 56 } else { 52 };
+                    for (k, what, each) in [
+                        (6, "toc", 8),
+                        (8, "modtab", modtab),
+                        (10, "extref", 4),
+                        (12, "indirect symbols", 4),
+                        (14, "external relocations", 8),
+                        (16, "local relocations", 8),
+                    ] {
+                        add(
+                            what,
+                            self.get32(i, 8 + 4 * k),
+                            self.get32(i, 12 + 4 * k),
+                            each,
+                        );
+                    }
                 }
                 c if LINKEDIT_DATA_CMDS.contains(&c) => {
-                    add("linkedit data", self.get32(i, 8), self.get32(i, 12))
+                    add("linkedit data", self.get32(i, 8), self.get32(i, 12), 1)
                 }
                 _ => {}
             }

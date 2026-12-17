@@ -3,6 +3,7 @@
 use std::ops::Range;
 
 use super::parse::{DEBUG_ENTRY_SIZE, DIR_DEBUG, Pe};
+use crate::bytes::span;
 use crate::ctx::Ctx;
 use crate::error::Result;
 use crate::pass::PassId;
@@ -32,17 +33,16 @@ pub(super) fn debug_directory(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result
         let at = off + i * DEBUG_ENTRY_SIZE;
         let entry = p.get(at, DEBUG_ENTRY_SIZE)?.to_vec();
         let ty = p.u32(at + 12)?;
-        let data_size = p.u32(at + 16)? as usize;
-        let ptr = p.u32(at + 24)? as usize;
+        let payload = span(p.u32(at + 24)?.into(), p.u32(at + 16)?.into(), p.len());
         let pass = if ty == DEBUG_TYPE_EX_DLLCHARACTERISTICS {
             PassId::PeCetDebugEntry
         } else {
             PassId::PeDebugDirectory
         };
         if ctx.on(pass) {
-            removed.push((pass, ty, ptr..(ptr + data_size).min(p.len())));
+            removed.push((pass, ty, payload));
         } else {
-            kept.push((entry, ptr..ptr + data_size));
+            kept.push((entry, payload));
         }
     }
     if removed.is_empty() {

@@ -46,9 +46,7 @@ fn zero_segment(
         .filter(|s| s.name == seg)
         .flat_map(|s| s.sections.iter())
     {
-        if s.offset > 0 && s.size > 0 {
-            n += p.zero(s.offset as usize..(s.offset as usize + s.size as usize).min(p.len()))?;
-        }
+        n += p.zero(s.data.clone())?;
     }
     ctx.change(id, format!("zeroed {what} sections"), n);
     Ok(())
@@ -66,8 +64,8 @@ pub(super) fn readonly_ranges(segs: &[Segment]) -> Vec<Range<usize>> {
     segs.iter()
         .filter(|s| s.name == b"__TEXT" || s.name == b"__DATA_CONST")
         .flat_map(|s| s.sections.iter())
-        .filter(|s| s.offset > 0 && !s.has_instructions() && !s.is_zerofill())
+        .filter(|s| !s.data.is_empty() && !s.has_instructions() && !s.is_zerofill())
         .filter(|s| !SKIP.contains(&s.sectname.as_slice()))
-        .map(|s| s.offset as usize..s.offset as usize + s.size as usize)
+        .map(|s| s.data.clone())
         .collect()
 }

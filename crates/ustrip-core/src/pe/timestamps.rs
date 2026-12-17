@@ -1,8 +1,8 @@
 //! Build times: the COFF header stamp and the stamps inside data directories.
 
 use super::parse::{
-    DEBUG_ENTRY_SIZE, DIR_DEBUG, DIR_DELAY_IMPORT, DIR_EXPORT, DIR_LOAD_CONFIG, DIR_RESOURCE,
-    DIR_SECURITY, Pe, coff_hdr,
+    DEBUG_ENTRY_SIZE, DIR_DEBUG, DIR_DELAY_IMPORT, DIR_EXPORT, DIR_LOAD_CONFIG, DIR_RESOURCE, Pe,
+    coff_hdr,
 };
 use super::resources::walk;
 use crate::ctx::Ctx;
@@ -39,11 +39,13 @@ fn stamp_digest(pe: &Pe, data: &[u8]) -> [u8; 32] {
     let mut exclude = vec![at..at + 4, pe.checksum_at()..pe.checksum_at() + 4];
     // The hashed body: the file without the certificate table, as (before, after) slices.
     let (mut head, mut tail): (&[u8], &[u8]) = (data, &[]);
-    if let Some((dir_at, off, size)) = pe.dir(data, DIR_SECURITY) {
+    if let Some((dir_at, cert)) = pe.cert(data) {
         exclude.push(dir_at..dir_at + 8);
-        let (start, end) = (off as usize, (off as usize + size as usize).min(data.len()));
-        if start >= pe.image_end() && start <= end {
-            (head, tail) = (hash::trim_trailing_zeros(&data[..start]), &data[end..]);
+        if cert.start >= pe.image_end() {
+            (head, tail) = (
+                hash::trim_trailing_zeros(&data[..cert.start]),
+                &data[cert.end..],
+            );
         }
     }
     // Trailing zeros of the whole body: the tail's, or the head's when the tail is all zeros.

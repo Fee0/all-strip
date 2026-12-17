@@ -54,8 +54,8 @@ impl Container for Image {
         }
         let segs = m.segments();
         let signature = m.find(LC_CODE_SIGNATURE).and_then(|i| {
-            let (o, s) = m.linkedit_data(i);
-            sig::parse(data, o, s)
+            let r = m.linkedit_data(i);
+            sig::parse(data, r.start, r.len())
         });
         Ok(Image {
             m,
@@ -114,10 +114,7 @@ impl Container for Image {
     fn finalize(&mut self, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
         self.m = MachO::parse(p.bytes())?;
         let m = &self.m;
-        let sig_range = m.find(LC_CODE_SIGNATURE).map(|i| {
-            let (o, s) = m.linkedit_data(i);
-            o..(o + s).min(p.len())
-        });
+        let sig_range = m.find(LC_CODE_SIGNATURE).map(|i| m.linkedit_data(i));
         uuid::replace_with_hash(m, p, ctx, sig_range.clone())?;
         if let (Some(s), Some(_)) = (&self.signature, &sig_range) {
             let changed = ctx.report.changes.len() > self.changes_before;

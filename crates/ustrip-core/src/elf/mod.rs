@@ -116,7 +116,7 @@ fn readonly_ranges(elf: &Elf, p: &Patcher) -> Vec<Range<usize>> {
                     && s.flags & (SHF_WRITE | SHF_EXECINSTR) == 0
                     && !skip.contains(&s.name.as_slice())
             })
-            .map(|s| s.offset as usize..(s.offset + s.size) as usize)
+            .map(|s| s.data.clone())
             .collect();
     }
     // Without section headers: read-only, non-executable PT_LOAD segments, minus the headers
@@ -127,14 +127,14 @@ fn readonly_ranges(elf: &Elf, p: &Patcher) -> Vec<Range<usize>> {
         .phdrs
         .iter()
         .filter(|ph| matches!(ph.p_type, PT_INTERP | PT_DYNAMIC | PT_NOTE))
-        .map(|ph| ph.offset as usize..(ph.offset + ph.filesz) as usize)
+        .map(|ph| ph.data.clone())
         .collect();
     holes.extend(dynamic::dynstr_range(elf, p));
     let loads = elf
         .phdrs
         .iter()
         .filter(|ph| ph.p_type == PT_LOAD && ph.flags & 0x3 == 0)
-        .map(|ph| (ph.offset as usize).max(headers_end)..(ph.offset + ph.filesz) as usize);
+        .map(|ph| ph.data.start.max(headers_end)..ph.data.end);
     subtract(loads.collect(), &holes)
 }
 

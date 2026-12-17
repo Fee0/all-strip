@@ -25,7 +25,8 @@ pub(super) fn drop_tables(m: &mut MachO, p: &mut Patcher, ctx: &mut Ctx) -> Resu
     ] {
         if ctx.on(id) {
             while let Some(i) = m.find(cmd) {
-                let (o, s) = m.linkedit_data(i);
+                // As stored: a table past the end of the file is an error here.
+                let (o, s) = (m.get32(i, 8) as usize, m.get32(i, 12) as usize);
                 let n = p.zero(o..o + s)?;
                 let size = m.cmds.remove(i).data.len();
                 ctx.change(id, format!("removed {what}"), n + size);
@@ -43,7 +44,7 @@ pub(super) fn trim_exports(
     keep: &HashSet<Vec<u8>>,
 ) -> Result<()> {
     let loc = if let Some(i) = m.find(LC_DYLD_EXPORTS_TRIE) {
-        Some(m.linkedit_data(i))
+        Some((m.get32(i, 8) as usize, m.get32(i, 12) as usize))
     } else {
         m.find(LC_DYLD_INFO_ONLY)
             .or(m.find(LC_DYLD_INFO))

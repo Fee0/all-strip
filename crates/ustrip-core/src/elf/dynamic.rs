@@ -81,7 +81,8 @@ fn read_dynamic(elf: &Elf, p: &Patcher) -> Result<Option<Dynamic>> {
         return Ok(None);
     };
     let entsize = if elf.wide { 16 } else { 8 };
-    let start = ph.offset as usize;
+    // Past the end of the file the first read fails.
+    let start = ph.data.start;
     let capacity = ph.filesz as usize / entsize;
     let mut entries = Vec::new();
     for i in 0..capacity {

@@ -11,11 +11,11 @@ mod timestamps;
 use std::ops::Range;
 
 use parse::{
-    DIR_CLR, DIR_SECURITY, Pe, SCN_CNT_INITIALIZED_DATA, SCN_MEM_DISCARDABLE, SCN_MEM_EXECUTE,
-    SCN_MEM_WRITE, checksum,
+    DIR_CLR, Pe, SCN_CNT_INITIALIZED_DATA, SCN_MEM_DISCARDABLE, SCN_MEM_EXECUTE, SCN_MEM_WRITE,
+    checksum,
 };
 
-use crate::bytes::Endian;
+use crate::bytes::{Endian, span};
 use crate::ctx::Ctx;
 use crate::error::Result;
 use crate::pass::PassId;
@@ -82,7 +82,7 @@ impl Container for Image {
     }
 
     /// Read-only initialised data sections (where string literals live).
-    fn readonly_ranges(&self, _: &Patcher) -> Vec<Range<usize>> {
+    fn readonly_ranges(&self, p: &Patcher) -> Vec<Range<usize>> {
         self.pe
             .sections
             .iter()
@@ -91,7 +91,8 @@ impl Container for Image {
                     && s.chars & (SCN_MEM_WRITE | SCN_MEM_EXECUTE | SCN_MEM_DISCARDABLE) == 0
             })
             .map(|s| {
-                s.raw_ptr as usize..s.raw_ptr as usize + s.raw_size.min(s.vsize.max(1)) as usize
+                let size = s.raw_size.min(s.vsize.max(1));
+                span(s.raw_ptr.into(), size.into(), p.len())
             })
             .collect()
     }
@@ -116,7 +117,7 @@ impl Container for Image {
             let n = p.overwrite(pe.checksum_at(), &sum.to_le_bytes())?;
             ctx.change(PassId::PeChecksum, "checksum recomputed", n);
         }
-        if pe.dir(p.bytes(), DIR_SECURITY).is_some() && ctx.changed() {
+        if pe.cert(p.bytes()).is_some() && ctx.changed() {
             ctx.warn(
                 "the Authenticode signature is now invalid (enable pe.authenticode to remove it)",
             );

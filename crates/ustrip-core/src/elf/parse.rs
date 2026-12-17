@@ -1,6 +1,8 @@
 //! Minimal ELF header, program header and section header model with exact byte offsets.
 
-use crate::bytes::{Endian, cstr, slice};
+use std::ops::Range;
+
+use crate::bytes::{Endian, cstr, slice, span};
 use crate::error::{Result, malformed};
 
 pub const ET_EXEC: u16 = 2;
@@ -51,6 +53,8 @@ pub struct Phdr {
     pub offset: u64,
     pub vaddr: u64,
     pub filesz: u64,
+    /// The part of the segment's file data that the file holds.
+    pub data: Range<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -66,21 +70,14 @@ pub struct Shdr {
     pub info: u32,
     pub addralign: u64,
     pub entsize: u64,
+    /// The part of the section's contents that the file holds (empty for NOBITS), as parsed.
+    pub data: Range<usize>,
 }
 
 impl Shdr {
     pub fn alloc(&self) -> bool {
         self.flags & SHF_ALLOC != 0
     }
-    /// File range of the section's contents (empty for NOBITS).
-    pub fn file_range(&self) -> std::ops::Range<u64> {
-        if self.sh_type == SHT_NOBITS {
-            self.offset..self.offset
-        } else {
-            self.offset..self.offset + self.size
-        }
-    }
-
     pub fn to_bytes(&self, e: Endian, wide: bool) -> Vec<u8> {
         let mut v = Vec::with_capacity(64);
         v.extend_from_slice(&e.bytes_u32(self.name_off));
@@ -159,7 +156,7 @@ impl Elf {
                 let at = (phoff + i * phentsize) as usize;
                 slice(d, at, want_ph as usize)
                     .map_err(|_| malformed(F, "program headers past end of file"))?;
-                let ph = if wide {
+                let mut ph = if wide {
                     Phdr {
                         at,
                         p_type: e.u32(d, at)?,
@@ -167,6 +164,7 @@ impl Elf {
                         offset: e.u64(d, at + 8)?,
                         vaddr: e.u64(d, at + 16)?,
                         filesz: e.u64(d, at + 32)?,
+                        data: 0..0,
                     }
                 } else {
                     Phdr {
@@ -176,8 +174,10 @@ impl Elf {
                         vaddr: e.u32(d, at + 8)?.into(),
                         filesz: e.u32(d, at + 16)?.into(),
                         flags: e.u32(d, at + 24)?,
+                        data: 0..0,
                     }
                 };
+                ph.data = span(ph.offset, ph.filesz, d.len());
                 phdrs.push(ph);
             }
         }
@@ -187,11 +187,7 @@ impl Elf {
         let (mut has_soname, mut pie_flag) = (false, false);
         if let Some(dynamic) = phdrs.iter().find(|p| p.p_type == PT_DYNAMIC) {
             let ent = if wide { 16 } else { 8 };
-            let start = dynamic.offset as usize;
-            let end = dynamic
-                .offset
-                .saturating_add(dynamic.filesz)
-                .min(d.len() as u64) as usize;
+            let Range { start, end } = dynamic.data;
             let mut at = start;
             while at + ent <= end {
                 let (tag, val) = if wide {
@@ -219,7 +215,7 @@ impl Elf {
                 let at = (shoff + i * shentsize) as usize;
                 slice(d, at, want_sh as usize)
                     .map_err(|_| malformed(F, "section headers past end of file"))?;
-                Ok(if wide {
+                let mut s = if wide {
                     Shdr {
                         name_off: e.u32(d, at)?,
                         name: Vec::new(),
@@ -232,6 +228,7 @@ impl Elf {
                         info: e.u32(d, at + 44)?,
                         addralign: e.u64(d, at + 48)?,
                         entsize: e.u64(d, at + 56)?,
+                        data: 0..0,
                     }
                 } else {
                     Shdr {
@@ -246,8 +243,12 @@ impl Elf {
                         info: e.u32(d, at + 28)?,
                         addralign: e.u32(d, at + 32)?.into(),
                         entsize: e.u32(d, at + 36)?.into(),
+                        data: 0..0,
                     }
-                })
+                };
+                let size = if s.sh_type == SHT_NOBITS { 0 } else { s.size };
+                s.data = span(s.offset, size, d.len());
+                Ok(s)
             };
             let first = read(0)?;
             if shnum == 0 {
@@ -262,11 +263,10 @@ impl Elf {
             for i in 0..shnum {
                 shdrs.push(read(i)?);
             }
-            if let Some(strtab) = shdrs.get(shstrndx as usize).cloned() {
-                let end = strtab.offset.saturating_add(strtab.size) as usize;
+            if let Some(strtab) = shdrs.get(shstrndx as usize).map(|s| s.data.clone()) {
                 for s in &mut shdrs {
-                    let at = strtab.offset as usize + s.name_off as usize;
-                    s.name = cstr(d, at, end).unwrap_or_default().to_vec();
+                    let at = strtab.start.saturating_add(s.name_off as usize);
+                    s.name = cstr(d, at, strtab.end).unwrap_or_default().to_vec();
                 }
             }
         }
@@ -314,7 +314,7 @@ impl Elf {
         end = end.max(self.phoff + self.phentsize * self.phdrs.len() as u64);
         for p in &self.phdrs {
             if p.p_type != PT_NULL {
-                end = end.max(p.offset + p.filesz);
+                end = end.max(p.data.end as u64);
             }
         }
         end.min(self.file_len)
@@ -333,8 +333,9 @@ impl Elf {
         self.phdrs
             .iter()
             .filter(|p| p.p_type == PT_LOAD)
-            .find(|p| v >= p.vaddr && v < p.vaddr + p.filesz)
-            .map(|p| (p.offset + (v - p.vaddr)) as usize)
+            .find(|p| v >= p.vaddr && v - p.vaddr < p.filesz)
+            .and_then(|p| p.offset.checked_add(v - p.vaddr))
+            .map(|o| o as usize)
     }
 
     pub fn describe(&self) -> String {

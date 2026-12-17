@@ -1,5 +1,7 @@
 //! Endian-aware byte access and small byte-search helpers.
 
+use std::ops::Range;
+
 use crate::error::{Error, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +79,16 @@ impl Endian {
     }
 }
 
+/// The part of `[off, off + len)` that a file of `total` bytes holds: both ends clamped to the
+/// file, never overflowing. Header values of malformed files can point anywhere; an empty range
+/// means the file holds none of it.
+pub(crate) fn span(off: u64, len: u64, total: usize) -> Range<usize> {
+    let total = total as u64;
+    let start = off.min(total);
+    let end = off.saturating_add(len).min(total);
+    start as usize..end as usize
+}
+
 pub(crate) fn align_up(v: u64, a: u64) -> u64 {
     if a <= 1 { v } else { v.div_ceil(a) * a }
 }
@@ -121,6 +133,16 @@ mod tests {
         assert!(find_all(b"ab", b"abc").is_empty());
         assert!(find_all(b"ab", b"").is_empty());
         assert!(contains(b"xxabc", b"abc") && !contains(b"xxab", b"abc"));
+    }
+
+    #[test]
+    fn span_stays_inside_the_file() {
+        assert_eq!(span(2, 3, 10), 2..5);
+        assert_eq!(span(8, 3, 10), 8..10);
+        assert_eq!(span(12, 3, 10), 10..10);
+        assert_eq!(span(4, u64::MAX, 10), 4..10);
+        assert_eq!(span(u64::MAX, u64::MAX, 10), 10..10);
+        assert_eq!(span(3, 0, 10), 3..3);
     }
 
     #[test]

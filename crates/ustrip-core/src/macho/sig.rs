@@ -168,7 +168,8 @@ pub(super) fn remove(
         remove_sig = false;
     }
     if let (true, Some(i)) = (remove_sig, m.find(LC_CODE_SIGNATURE)) {
-        let (o, s) = m.linkedit_data(i);
+        let sig = m.linkedit_data(i);
+        let o = sig.start;
         let others_end = m
             .linkedit_ranges()
             .into_iter()
@@ -177,7 +178,7 @@ pub(super) fn remove(
             .max()
             .unwrap_or(0);
         let size = m.cmds.remove(i).data.len();
-        if o + s + 16 >= p.len() && others_end <= o {
+        if sig.end + 16 >= p.len() && others_end <= o {
             truncate_at = Some(o);
             if let Some(le) = segs.iter().find(|s| s.name == b"__LINKEDIT") {
                 let Some(filesize) = (o as u64).checked_sub(le.fileoff) else {
@@ -188,12 +189,12 @@ pub(super) fn remove(
                 m.set_word(le.cmd, vs, align_up(filesize, m.page_size()));
             }
         } else {
-            p.zero(o..(o + s).min(p.len()))?;
+            p.zero(sig.clone())?;
         }
         ctx.change(
             PassId::MachoCodeSignature,
             "removed the code signature",
-            s + size,
+            sig.len() + size,
         );
     }
     Ok(truncate_at)
@@ -253,8 +254,8 @@ mod tests {
         ] {
             let d = std::fs::read(format!("{dir}{f}")).unwrap();
             let m = MachO::parse(&d).unwrap();
-            let (o, s) = m.linkedit_data(m.find(LC_CODE_SIGNATURE).unwrap());
-            let sig = parse(&d, o, s).unwrap();
+            let r = m.linkedit_data(m.find(LC_CODE_SIGNATURE).unwrap());
+            let sig = parse(&d, r.start, r.len()).unwrap();
             assert!(sig.adhoc, "{f}: not ad-hoc");
             let mut p = Patcher::new(d.clone(), Endian::Little);
             assert_eq!(

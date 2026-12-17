@@ -1,6 +1,8 @@
 //! Minimal PE/COFF model with exact byte offsets.
 
-use crate::bytes::{Endian, slice};
+use std::ops::Range;
+
+use crate::bytes::{Endian, slice, span};
 use crate::error::{Result, malformed};
 
 const F: &str = "PE";
@@ -66,15 +68,13 @@ pub struct Section {
     pub raw_size: u32,
     pub raw_ptr: u32,
     pub chars: u32,
+    /// The part of the raw data that the file holds; `0..0` without raw data.
+    pub raw: Range<usize>,
 }
 
 impl Section {
     pub fn raw_end(&self) -> usize {
-        if self.raw_size == 0 {
-            0
-        } else {
-            self.raw_ptr as usize + self.raw_size as usize
-        }
+        self.raw.end
     }
     pub fn mem_end(&self) -> u32 {
         self.va.saturating_add(self.vsize.max(self.raw_size))
@@ -158,14 +158,20 @@ impl Pe {
             } else {
                 short
             };
+            let (raw_size, raw_ptr) = (LE.u32(d, at + 16)?, LE.u32(d, at + 20)?);
             sections.push(Section {
                 hdr_at: at,
                 name,
                 vsize: LE.u32(d, at + 8)?,
                 va: LE.u32(d, at + 12)?,
-                raw_size: LE.u32(d, at + 16)?,
-                raw_ptr: LE.u32(d, at + 20)?,
+                raw_size,
+                raw_ptr,
                 chars: LE.u32(d, at + 36)?,
+                raw: if raw_size == 0 {
+                    0..0
+                } else {
+                    span(raw_ptr.into(), raw_size.into(), d.len())
+                },
             });
         }
         Ok(Pe {
@@ -222,6 +228,13 @@ impl Pe {
         } else {
             Some((at, rva, size))
         }
+    }
+
+    /// The certificate table: (offset of the directory entry, the part of the table the file
+    /// holds). Its directory entry holds a file offset, not an RVA.
+    pub fn cert(&self, d: &[u8]) -> Option<(usize, Range<usize>)> {
+        self.dir(d, DIR_SECURITY)
+            .map(|(at, off, size)| (at, span(off.into(), size.into(), d.len())))
     }
 
     /// File offset of an RVA, if `len` bytes from it are backed by file data.

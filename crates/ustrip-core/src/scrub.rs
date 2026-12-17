@@ -12,12 +12,10 @@ use crate::error::Result;
 use crate::pass::{PassId, ScrubPathsMode};
 use crate::patcher::Patcher;
 
+/// `ranges` come from the parsed models, which keep them inside the file.
 pub(crate) fn run(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> {
-    let ranges: Vec<Range<usize>> = ranges
-        .iter()
-        .map(|r| r.start.min(p.len())..r.end.min(p.len()))
-        .filter(|r| r.start < r.end)
-        .collect();
+    debug_assert!(ranges.iter().all(|r| r.end <= p.len()), "{ranges:?}");
+    let ranges: Vec<Range<usize>> = ranges.iter().filter(|r| r.start < r.end).cloned().collect();
     compiler_ident(p, ctx, &ranges)?;
     rustc_commit(p, ctx, &ranges)?;
     paths(p, ctx, &ranges)?;

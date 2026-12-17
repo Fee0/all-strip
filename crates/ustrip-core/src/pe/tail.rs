@@ -7,8 +7,8 @@
 
 use std::ops::Range;
 
-use super::parse::{DIR_SECURITY, Pe, SCN_MEM_DISCARDABLE, Section, coff_hdr, opt_hdr};
-use crate::bytes::align_up;
+use super::parse::{Pe, SCN_MEM_DISCARDABLE, Section, coff_hdr, opt_hdr};
+use crate::bytes::{align_up, span};
 use crate::config::Config;
 use crate::ctx::Ctx;
 use crate::error::Result;
@@ -104,17 +104,14 @@ impl TailPlan {
     pub(super) fn new(pe: &Pe, data: &[u8], cfg: &Config) -> TailPlan {
         let len = data.len();
         let image_end = pe.image_end().min(len);
-        let cert = pe
-            .dir(data, DIR_SECURITY)
-            .map(|(at, off, size)| (at, off as usize..(off as usize + size as usize).min(len)));
+        let cert = pe.cert(data);
         let symtab = (pe.symtab_ptr != 0).then(|| {
-            let start = pe.symtab_ptr as usize;
-            let strtab = start + pe.nsyms as usize * 18;
+            // The symbols, then the string table, which starts with its own size.
+            let syms = u64::from(pe.nsyms) * 18;
             let strsize = crate::bytes::Endian::Little
-                .u32(data, strtab)
-                .map(|s| s as usize)
+                .u32(data, (u64::from(pe.symtab_ptr) + syms) as usize)
                 .unwrap_or(0);
-            start..(strtab + strsize.max(4)).min(len)
+            span(pe.symtab_ptr.into(), syms + u64::from(strsize.max(4)), len)
         });
         let syms_on = cfg.on(PassId::PeCoffSymbols);
         let drop_cert = cert.is_some() && cfg.on(PassId::PeAuthenticode);
@@ -225,10 +222,9 @@ impl TailPlan {
                 None,
             );
         }
-        let len = p.len();
         for &i in &self.zero_sections {
             let s = &pe.sections[i];
-            let n = p.zero(s.raw_ptr as usize..s.raw_end().min(len))?;
+            let n = p.zero(s.raw.clone())?;
             ctx.change(
                 PassId::PeCoffSymbols,
                 format!("zeroed {}", String::from_utf8_lossy(&s.name)),
@@ -358,8 +354,8 @@ fn remove_sections(
             s.raw_size as usize,
         );
         p.zero(s.hdr_at..s.hdr_at + 40)?;
-        if s.raw_size > 0 && (s.raw_ptr as usize) < kept_end {
-            p.zero(s.raw_ptr as usize..s.raw_end().min(kept_end))?;
+        if s.raw.start < kept_end {
+            p.zero(s.raw.start..s.raw.end.min(kept_end))?;
         }
     }
     p.set_u16(

@@ -92,11 +92,10 @@ pub(super) fn write_back(
         let first = segs
             .iter()
             .flat_map(|s| s.sections.iter())
-            .filter(|s| s.offset > 0 && s.size > 0 && !s.is_zerofill())
-            .map(|s| s.offset as usize)
+            .filter(|s| !s.data.is_empty() && !s.is_zerofill())
+            .map(|s| s.data.start)
             .min()
-            .unwrap_or(old_end)
-            .min(p.len());
+            .unwrap_or(old_end);
         if first > old_end {
             let n = p.zero(old_end..first)?;
             ctx.change(PassId::MachoHeaderPadding, "header padding zeroed", n);
