@@ -601,8 +601,8 @@ impl Rebuild {
 mod tests {
     use super::{Action, SectionPlan, classify};
     use crate::config::{Config, Preset};
-    use crate::env::Env;
     use crate::elf::parse::Elf;
+    use crate::env::Env;
     use crate::pass::PassId;
 
     fn fixture(rel: &str) -> Vec<u8> {
