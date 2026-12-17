@@ -3,6 +3,7 @@
 use crate::bytes::{Patcher, find_all};
 use crate::ctx::Ctx;
 use crate::error::Result;
+use crate::pass::PassId;
 
 const GO_BUILDID: &[u8] = b"\xff Go build ID: \"";
 const GO_BUILDINFO: &[u8] = b"\xff Go buildinf:";
@@ -137,7 +138,7 @@ fn go_buildid(p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
     if ids.is_empty() {
         return Ok(());
     }
-    if !ctx.on("go.buildid") {
+    if !ctx.on(PassId::GoBuildid) {
         ctx.residue("Go build ID", "kept (enable go.buildid)");
         return Ok(());
     }
@@ -151,7 +152,7 @@ fn go_buildid(p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
             n += p.overwrite(hit, &blank)?;
         }
     }
-    ctx.change("go.buildid", "Go build ID zeroed", n);
+    ctx.change(PassId::GoBuildid, "Go build ID zeroed", n);
     Ok(())
 }
 
@@ -176,7 +177,7 @@ fn go_buildinfo(p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
     if spans.is_empty() {
         return Ok(());
     }
-    if !ctx.on("go.buildinfo") {
+    if !ctx.on(PassId::GoBuildinfo) {
         ctx.residue(
             "Go build info (module path, dependency versions, VCS revision, build flags)",
             "kept (enable go.buildinfo; `go version -m` and debug.ReadBuildInfo then show none)",
@@ -187,6 +188,6 @@ fn go_buildinfo(p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
     for r in spans {
         n += p.fill(r, b'\n')?;
     }
-    ctx.change("go.buildinfo", "Go module information blanked", n);
+    ctx.change(PassId::GoBuildinfo, "Go module information blanked", n);
     Ok(())
 }

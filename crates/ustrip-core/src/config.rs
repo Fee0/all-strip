@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{Error, Result};
-use crate::pass::{PASSES, PassInfo, Risk, glob_match};
+use crate::pass::{Mode, PassId, Risk, glob_match};
 
 /// Named starting points for the set of enabled passes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,9 +48,10 @@ pub struct ScrubPath {
 /// The configuration for one strip run.
 #[derive(Clone, Debug)]
 pub struct Config {
-    enabled: BTreeSet<&'static str>,
-    explicit: BTreeSet<&'static str>,
-    modes: BTreeMap<&'static str, &'static str>,
+    enabled: BTreeSet<PassId>,
+    explicit: BTreeSet<PassId>,
+    /// Index into the pass's mode names.
+    modes: BTreeMap<PassId, usize>,
     scrub_paths: Vec<ScrubPath>,
     /// Run the post-strip safety checks (on by default).
     pub validate: bool,
@@ -62,10 +63,11 @@ impl Default for Config {
     }
 }
 
-fn matching(pattern: &str) -> Result<Vec<&'static PassInfo>> {
-    let hits: Vec<_> = PASSES
+fn matching(pattern: &str) -> Result<Vec<PassId>> {
+    let hits: Vec<_> = PassId::ALL
         .iter()
-        .filter(|p| glob_match(pattern, p.id))
+        .copied()
+        .filter(|p| glob_match(pattern, p.as_str()))
         .collect();
     if hits.is_empty() {
         return Err(Error::UnknownPass(pattern.to_string()));
@@ -77,10 +79,10 @@ impl Config {
     /// Starts from a preset.
     pub fn preset(preset: Preset) -> Self {
         Config {
-            enabled: PASSES
+            enabled: PassId::ALL
                 .iter()
-                .filter(|p| preset.includes(p.risk))
-                .map(|p| p.id)
+                .copied()
+                .filter(|p| preset.includes(p.info().risk))
                 .collect(),
             explicit: BTreeSet::new(),
             modes: BTreeMap::new(),
@@ -106,9 +108,9 @@ impl Config {
     pub fn enable(&mut self, pattern: &str) -> Result<()> {
         let exact = !pattern.contains(['*', '?']);
         for p in matching(pattern)? {
-            self.enabled.insert(p.id);
+            self.enabled.insert(p);
             if exact {
-                self.explicit.insert(p.id);
+                self.explicit.insert(p);
             }
         }
         Ok(())
@@ -117,19 +119,20 @@ impl Config {
     /// Disables the passes matching `pattern`.
     pub fn disable(&mut self, pattern: &str) -> Result<()> {
         for p in matching(pattern)? {
-            self.enabled.remove(p.id);
-            self.explicit.remove(p.id);
+            self.enabled.remove(&p);
+            self.explicit.remove(&p);
         }
         Ok(())
     }
 
     /// Sets the mode of one pass (exact id).
     pub fn set_mode(&mut self, id: &str, mode: &str) -> Result<()> {
-        let pass = crate::pass::find_pass(id).ok_or_else(|| Error::UnknownPass(id.to_string()))?;
+        let pid = PassId::from_id(id).ok_or_else(|| Error::UnknownPass(id.to_string()))?;
+        let pass = pid.info();
         let m = pass
             .modes
             .iter()
-            .find(|m| **m == mode)
+            .position(|m| *m == mode)
             .ok_or_else(|| Error::InvalidMode {
                 pass: id.to_string(),
                 mode: mode.to_string(),
@@ -139,7 +142,7 @@ impl Config {
                     pass.modes.join(", ")
                 },
             })?;
-        self.modes.insert(pass.id, m);
+        self.modes.insert(pid, m);
         Ok(())
     }
 
@@ -160,8 +163,8 @@ impl Config {
             from: from.to_string(),
             to: to.to_string(),
         });
-        self.enabled.insert("scrub.paths");
-        self.explicit.insert("scrub.paths");
+        self.enabled.insert(PassId::ScrubPaths);
+        self.explicit.insert(PassId::ScrubPaths);
         Ok(())
     }
 
@@ -169,27 +172,44 @@ impl Config {
         &self.scrub_paths
     }
 
+    /// Whether the pass with this id is enabled (false for unknown ids).
     pub fn is_enabled(&self, id: &str) -> bool {
-        self.enabled.contains(id)
+        PassId::from_id(id).is_some_and(|p| self.on(p))
     }
 
+    /// Whether the pass with this id was enabled by its exact id (false for unknown ids).
     pub fn is_explicit(&self, id: &str) -> bool {
-        self.explicit.contains(id)
+        PassId::from_id(id).is_some_and(|p| self.explicit.contains(&p))
     }
 
-    /// The configured mode of a pass, or its default mode.
+    /// The configured mode of a pass, or its default mode ("" for passes without modes).
     pub fn mode(&self, id: &str) -> &'static str {
-        if let Some(m) = self.modes.get(id) {
-            return m;
-        }
-        crate::pass::find_pass(id)
-            .and_then(|p| p.modes.first().copied())
+        let Some(p) = PassId::from_id(id) else {
+            return "";
+        };
+        let names = p.info().modes;
+        names
+            .get(self.modes.get(&p).copied().unwrap_or(0))
+            .copied()
             .unwrap_or("")
     }
 
-    /// Ids of all enabled passes, sorted.
+    /// Ids of all enabled passes, in registry order.
     pub fn enabled(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.enabled.iter().copied()
+        self.enabled.iter().map(|p| p.as_str())
+    }
+
+    pub(crate) fn on(&self, pass: PassId) -> bool {
+        self.enabled.contains(&pass)
+    }
+
+    pub(crate) fn explicit(&self, pass: PassId) -> bool {
+        self.explicit.contains(&pass)
+    }
+
+    /// The configured mode of the pass that `M` belongs to.
+    pub(crate) fn mode_of<M: Mode>(&self) -> M {
+        M::from_index(self.modes.get(&M::PASS).copied().unwrap_or(0))
     }
 }
 

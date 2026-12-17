@@ -72,119 +72,234 @@ impl PassInfo {
     }
 }
 
-macro_rules! pass {
-    ($id:literal, $t:ident, $r:ident, $leaks:literal, $action:literal) => {
-        pass!($id, $t, $r, $leaks, $action, [])
-    };
-    ($id:literal, $t:ident, $r:ident, $leaks:literal, $action:literal, [$($m:literal),*]) => {
-        PassInfo {
-            id: $id,
-            target: Target::$t,
-            risk: Risk::$r,
-            leaks: $leaks,
-            action: $action,
-            modes: &[$($m),*],
+/// The modes of one pass, as a closed set. The registry takes the mode names from here, and a
+/// pass reads its configured mode as this type, so neither can name a mode the other lacks.
+pub(crate) trait Mode: Copy + 'static {
+    const PASS: PassId;
+    /// Mode names as given on the command line; the first is the default.
+    const NAMES: &'static [&'static str];
+    fn from_index(i: usize) -> Self;
+    /// The name of this mode.
+    fn name(self) -> &'static str;
+}
+
+macro_rules! modes {
+    ($(#[$doc:meta])* $name:ident for $pass:ident { $($var:ident = $s:literal),+ $(,)? }) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(crate) enum $name {
+            $($var),+
+        }
+        impl Mode for $name {
+            const PASS: PassId = PassId::$pass;
+            const NAMES: &'static [&'static str] = &[$($s),+];
+            fn from_index(i: usize) -> Self {
+                const ALL: &[$name] = &[$($name::$var),+];
+                ALL[i]
+            }
+            fn name(self) -> &'static str {
+                Self::NAMES[self as usize]
+            }
         }
     };
 }
 
-/// Every pass ustrip knows, grouped by format.
-pub static PASSES: &[PassInfo] = &[
+modes!(
+    /// How `elf.build-id` replaces the build ID.
+    BuildIdMode for ElfBuildId { Hash = "hash", Zero = "zero", Random = "random" }
+);
+modes!(
+    /// Which RPATH/RUNPATH components `elf.rpath` removes.
+    ElfRpathMode for ElfRpath { DropAbsolute = "drop-absolute", Remove = "remove" }
+);
+modes!(
+    /// What `pe.timestamp` writes.
+    TimestampMode for PeTimestamp { Hash = "hash", Zero = "zero" }
+);
+modes!(
+    /// What `macho.uuid` writes.
+    UuidMode for MachoUuid { Hash = "hash", Random = "random", Zero = "zero" }
+);
+modes!(
+    /// Which LC_RPATH commands `macho.rpath` removes.
+    MachoRpathMode for MachoRpath { DropAbsolute = "drop-absolute", Remove = "remove" }
+);
+modes!(
+    /// Which paths `scrub.paths` overwrites: home directories and `--scrub-path` strings, or
+    /// only the latter.
+    ScrubPathsMode for ScrubPaths { Auto = "auto", Explicit = "explicit" }
+);
+
+/// Defines [`PassId`] and [`PASSES`] from one list, in the same order, so every id has exactly
+/// one registry entry and code can only name registered passes.
+macro_rules! passes {
+    ($($var:ident: ($id:literal, $t:ident, $r:ident, $leaks:literal, $action:literal $(, $modes:ty)? $(,)?)),+ $(,)?) => {
+        /// A registered pass. Its string form is the id used on the command line and in reports.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum PassId {
+            $($var),+
+        }
+
+        impl PassId {
+            /// Every pass, in registry order.
+            pub const ALL: &'static [PassId] = &[$(PassId::$var),+];
+
+            /// The stable id, e.g. `elf.build-id`.
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(PassId::$var => $id),+
+                }
+            }
+        }
+
+        /// Every pass ustrip knows, grouped by format.
+        pub static PASSES: &[PassInfo] = &[
+            $(PassInfo {
+                id: $id,
+                target: Target::$t,
+                risk: Risk::$r,
+                leaks: $leaks,
+                action: $action,
+                modes: passes!(@modes $($modes)?),
+            }),+
+        ];
+    };
+    (@modes) => { &[] };
+    (@modes $m:ty) => { <$m as Mode>::NAMES };
+}
+
+impl PassId {
+    /// The registry entry of this pass.
+    pub fn info(self) -> &'static PassInfo {
+        &PASSES[self as usize]
+    }
+
+    /// Looks up a pass by exact id.
+    pub fn from_id(id: &str) -> Option<PassId> {
+        PassId::ALL.iter().copied().find(|p| p.as_str() == id)
+    }
+}
+
+impl std::fmt::Display for PassId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.pad(self.as_str())
+    }
+}
+
+impl PartialEq<str> for PassId {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for PassId {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl Serialize for PassId {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+passes! {
     // ---- ELF ----
-    pass!(
+    ElfSymtab: (
         "elf.symtab",
         Elf,
         Safe,
         "function, variable and source file names",
         "remove .symtab, .strtab and .symtab_shndx"
     ),
-    pass!(
+    ElfDebug: (
         "elf.debug",
         Elf,
         Safe,
         "source paths, compiler flags, type and variable names",
         "remove DWARF (.debug_*, .zdebug_*), .gdb_index and stabs sections"
     ),
-    pass!(
+    ElfComment: (
         "elf.comment",
         Elf,
         Safe,
         "compiler and linker name and exact version",
         "remove .comment"
     ),
-    pass!(
+    ElfDebuglink: (
         "elf.debuglink",
         Elf,
         Tooling,
         "separate debug file name and CRC, dwz file build-id",
         "remove .gnu_debuglink and .gnu_debugaltlink"
     ),
-    pass!(
+    ElfBuildFlags: (
         "elf.build-flags",
         Elf,
         Safe,
         "full compiler command line and hardening flags",
         "remove .GCC.command.line and annobin build notes"
     ),
-    pass!(
+    ElfOtherNonalloc: (
         "elf.other-nonalloc",
         Elf,
         Tooling,
         "toolchain-specific metadata in unloaded sections (.gnu_debugdata, attributes, notes)",
         "remove every remaining section the loader never maps"
     ),
-    pass!(
+    ElfBuildId: (
         "elf.build-id",
         Elf,
         Tooling,
         "a per-build ID that links the binary to its debug info and build",
         "overwrite the NT_GNU_BUILD_ID note in place",
-        ["hash", "zero", "random"]
+        BuildIdMode
     ),
-    pass!(
+    ElfPackageNote: (
         "elf.package-note",
         Elf,
         Tooling,
         "distribution, package name and exact version (.note.package)",
         "blank the FDO package metadata note in place"
     ),
-    pass!(
+    ElfSectionHeaders: (
         "elf.section-headers",
         Elf,
         Tooling,
         "section inventory and section names",
         "remove the section header table and .shstrtab (executables only unless enabled explicitly)"
     ),
-    pass!(
+    ElfDynstrSlack: (
         "elf.dynstr-slack",
         Elf,
         Safe,
         "stale strings in .dynstr, such as old RPATHs left by patchelf",
         "zero .dynstr bytes that no dynamic entry, symbol or version record references"
     ),
-    pass!(
+    ElfTrailingData: (
         "elf.trailing-data",
         Elf,
         Risky,
         "data appended after the last segment and section",
         "truncate bytes that no segment or section covers (breaks self-extracting payloads)"
     ),
-    pass!(
+    ElfRpath: (
         "elf.rpath",
         Elf,
         Risky,
         "build directories and user names in RPATH/RUNPATH",
         "drop absolute RPATH/RUNPATH components, or the whole entry, and zero the string",
-        ["drop-absolute", "remove"]
+        ElfRpathMode
     ),
-    pass!(
+    ElfAbiNote: (
         "elf.abi-note",
         Elf,
         Risky,
         "minimum kernel version from the toolchain (.note.ABI-tag)",
         "zero the kernel version in the ABI tag note"
     ),
-    pass!(
+    ElfGnuProperty: (
         "elf.gnu-property",
         Elf,
         Risky,
@@ -192,99 +307,99 @@ pub static PASSES: &[PassInfo] = &[
         "neutralise .note.gnu.property and PT_GNU_PROPERTY (disables shadow stack / BTI enforcement)"
     ),
     // ---- PE ----
-    pass!(
+    PeRichHeader: (
         "pe.rich-header",
         Pe,
         Safe,
         "MSVC tool build numbers and object counts (build-environment fingerprint)",
         "zero the Rich header"
     ),
-    pass!(
+    PeDosStub: (
         "pe.dos-stub",
         Pe,
         Safe,
         "linker family via a custom or non-standard DOS stub",
         "replace the DOS header and stub with the canonical Microsoft ones (e_lfanew kept)"
     ),
-    pass!(
+    PeTimestamp: (
         "pe.timestamp",
         Pe,
         Tooling,
         "build time in the COFF header",
         "replace the COFF TimeDateStamp (a hash of the output keeps DLL bound-import checks meaningful)",
-        ["hash", "zero"]
+        TimestampMode
     ),
-    pass!(
+    PeDirTimestamps: (
         "pe.dir-timestamps",
         Pe,
         Safe,
         "build time in export, resource, debug, load-config and delay-import structures",
         "zero the timestamps in those directories"
     ),
-    pass!(
+    PeDebugDirectory: (
         "pe.debug-directory",
         Pe,
         Tooling,
         "PDB path (often with user name), PDB GUID/age, POGO and VC feature data, REPRO hash",
         "remove debug directory entries and zero their payloads (the CET entry is kept)"
     ),
-    pass!(
+    PeLinkerVersion: (
         "pe.linker-version",
         Pe,
         Safe,
         "linker family and version",
         "set the linker version to 14.0 (0.0 breaks Authenticode on Windows 7)"
     ),
-    pass!(
+    PeCoffSymbols: (
         "pe.coff-symbols",
         Pe,
         Tooling,
         "function and file names from MinGW/GCC builds, DWARF debug info",
         "remove the COFF symbol and string tables and MinGW .debug_* sections"
     ),
-    pass!(
+    PeChecksum: (
         "pe.checksum",
         Pe,
         Safe,
         "a stale checksum shows the file was edited after linking",
         "recompute the optional-header checksum (only when it was non-zero, unless enabled explicitly)"
     ),
-    pass!(
+    PeImageBase: (
         "pe.image-base",
         Pe,
         Tooling,
         "DLL image base chosen by GNU ld from a hash of the output path (which names the build directory)",
         "rebase ASLR DLLs to the standard base by applying their base relocations"
     ),
-    pass!(
+    PeAuthenticode: (
         "pe.authenticode",
         Pe,
         Risky,
         "signer identity, certificate chain and signing time",
         "remove the Authenticode certificate table (the file becomes unsigned)"
     ),
-    pass!(
+    PeVersionInfo: (
         "pe.version-info",
         Pe,
         Diagnostic,
         "company, product, original file name and version strings",
         "remove the VS_VERSIONINFO resource"
     ),
-    pass!(
+    PeOverlay: (
         "pe.overlay",
         Pe,
         Risky,
         "data appended after the image (installer payloads, debug data)",
         "truncate the overlay (breaks self-extracting installers)"
     ),
-    pass!(
+    PeImageVersion: (
         "pe.image-version",
         Pe,
         Diagnostic,
         "user-set image version",
         "zero the image version in the optional header"
     ),
-    pass!(
+    PeCetDebugEntry: (
         "pe.cet-debug-entry",
         Pe,
         Risky,
@@ -292,107 +407,107 @@ pub static PASSES: &[PassInfo] = &[
         "remove the EX_DLLCHARACTERISTICS debug entry (drops the CET shadow-stack opt-in)"
     ),
     // ---- Mach-O ----
-    pass!(
+    MachoStabs: (
         "macho.stabs",
         MachO,
         Tooling,
         "absolute source and object file paths and their modification times (debug map)",
         "remove STAB symbol table entries"
     ),
-    pass!(
+    MachoLocalSymbols: (
         "macho.local-symbols",
         MachO,
         Tooling,
         "internal function and variable names",
         "remove local (non-external) symbols that nothing references"
     ),
-    pass!(
+    MachoDwarf: (
         "macho.dwarf",
         MachO,
         Tooling,
         "DWARF debug info: source paths, types, compiler flags",
         "zero the contents of __DWARF sections"
     ),
-    pass!(
+    MachoBitcode: (
         "macho.bitcode",
         MachO,
         Safe,
         "embedded LLVM bitcode and compiler command lines",
         "zero the contents of __LLVM sections"
     ),
-    pass!(
+    MachoUuid: (
         "macho.uuid",
         MachO,
         Tooling,
         "a stable per-build UUID that links the binary to its dSYM",
         "replace LC_UUID in place (it is not removed: macOS 15 needs it for local network access)",
-        ["hash", "random", "zero"]
+        UuidMode
     ),
-    pass!(
+    MachoToolVersions: (
         "macho.tool-versions",
         MachO,
         Safe,
         "exact clang, swift and ld versions in LC_BUILD_VERSION",
         "drop the tool entries from LC_BUILD_VERSION"
     ),
-    pass!(
+    MachoSourceVersion: (
         "macho.source-version",
         MachO,
         Safe,
         "project source version",
         "zero LC_SOURCE_VERSION"
     ),
-    pass!(
+    MachoDylibTimestamps: (
         "macho.dylib-timestamps",
         MachO,
         Safe,
         "build times of linked libraries",
         "set dylib load command timestamps to the values modern ld64 writes"
     ),
-    pass!(
+    MachoHeaderPadding: (
         "macho.header-padding",
         MachO,
         Safe,
         "stale bytes left in the header slack by earlier edits",
         "zero the padding between the load commands and the first section"
     ),
-    pass!(
+    MachoFunctionStarts: (
         "macho.function-starts",
         MachO,
         Risky,
         "function boundaries",
         "remove LC_FUNCTION_STARTS and zero its data (profilers and some crash tools use it)"
     ),
-    pass!(
+    MachoDataInCode: (
         "macho.data-in-code",
         MachO,
         Risky,
         "locations of data embedded in code",
         "remove LC_DATA_IN_CODE and zero its data"
     ),
-    pass!(
+    MachoCodeSignature: (
         "macho.code-signature",
         MachO,
         Risky,
         "signing identifier, Team ID, certificate chain, entitlements",
         "remove LC_CODE_SIGNATURE and the signature (arm64 binaries will not run until re-signed)"
     ),
-    pass!(
+    MachoAdhocSignature: (
         "macho.adhoc-signature",
         MachO,
         Safe,
         "nothing; keeps edited arm64 binaries launchable",
         "recompute the page hashes of an ad-hoc (linker) signature after other edits; other signatures are left invalid with a warning"
     ),
-    pass!(
+    MachoRpath: (
         "macho.rpath",
         MachO,
         Risky,
         "build directories and user names in LC_RPATH",
         "remove absolute LC_RPATH entries, or all of them",
-        ["drop-absolute", "remove"]
+        MachoRpathMode
     ),
-    pass!(
+    MachoExportedSymbols: (
         "macho.exported-symbols",
         MachO,
         Risky,
@@ -400,47 +515,47 @@ pub static PASSES: &[PassInfo] = &[
         "remove external symbols from the symbol table of executables (dlsym from plugins may break)"
     ),
     // ---- cross-format ----
-    pass!(
+    ScrubPaths: (
         "scrub.paths",
         Any,
         Diagnostic,
         "user names and directory layout in embedded source paths (panic locations, __FILE__)",
         "overwrite home-directory prefixes and --scrub-path strings in read-only data, same length (a program that opens files under a hard-coded home path stops finding them)",
-        ["auto", "explicit"]
+        ScrubPathsMode
     ),
-    pass!(
+    ScrubCompilerIdent: (
         "scrub.compiler-ident",
         Any,
         Tooling,
         "exact GCC version (`GCC: (GNU) 13.2.0` ident strings MinGW links into .rdata)",
         "zero the unreferenced compiler ident strings in read-only data"
     ),
-    pass!(
+    ScrubRustcCommit: (
         "scrub.rustc-commit",
         Any,
         Diagnostic,
         "exact Rust compiler commit in /rustc/<hash>/ paths",
         "replace the commit hash with zeros in read-only data"
     ),
-    pass!(
+    GoBuildid: (
         "go.buildid",
         Any,
         Tooling,
         "Go build ID (action and content hashes of the build)",
         "overwrite the Go build ID string and note in place"
     ),
-    pass!(
+    GoBuildinfo: (
         "go.buildinfo",
         Any,
         Diagnostic,
         "Go main module path, every dependency and version, VCS revision, build flags",
         "blank the module info in place (runtime/debug.ReadBuildInfo returns an empty result)"
     ),
-];
+}
 
 /// Looks up a pass by exact id.
 pub fn find_pass(id: &str) -> Option<&'static PassInfo> {
-    PASSES.iter().find(|p| p.id == id)
+    PassId::from_id(id).map(PassId::info)
 }
 
 /// Matches a pass id against a pattern where `*` matches any run of characters.
@@ -473,6 +588,15 @@ pub(crate) fn glob_match(pattern: &str, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ids_match_registry_entries() {
+        assert_eq!(PassId::ALL.len(), PASSES.len());
+        for (id, info) in PassId::ALL.iter().zip(PASSES) {
+            assert_eq!(id.as_str(), info.id);
+            assert!(std::ptr::eq(id.info(), info));
+        }
+    }
 
     #[test]
     fn ids_are_unique_and_prefixed() {

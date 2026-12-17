@@ -2,10 +2,12 @@
 
 use serde::Serialize;
 
+use crate::pass::PassId;
+
 /// One modification made by a pass.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct Change {
-    pub pass: String,
+    pub pass: PassId,
     pub what: String,
     /// Bytes removed or overwritten.
     pub bytes: usize,
@@ -14,7 +16,7 @@ pub struct Change {
 /// A pass that was enabled but did not run, or ran only partly.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct Skip {
-    pub pass: String,
+    pub pass: PassId,
     pub reason: String,
 }
 

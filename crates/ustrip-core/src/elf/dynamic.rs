@@ -6,6 +6,7 @@ use super::parse::{EM_AARCH64, EM_MIPS, EM_PPC, EM_PPC64, Elf, PT_DYNAMIC, SHT_D
 use crate::bytes::Patcher;
 use crate::ctx::Ctx;
 use crate::error::Result;
+use crate::pass::{ElfRpathMode, PassId};
 
 const DT_NULL: u64 = 0;
 const DT_NEEDED: u64 = 1;
@@ -334,7 +335,7 @@ fn rewrite_entries(elf: &Elf, p: &mut Patcher, dynm: &Dynamic, drop: &[usize]) -
 
 /// Runs `elf.rpath` and `elf.dynstr-slack`.
 pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
-    let (rpath_on, slack_on) = (ctx.on("elf.rpath"), ctx.on("elf.dynstr-slack"));
+    let (rpath_on, slack_on) = (ctx.on(PassId::ElfRpath), ctx.on(PassId::ElfDynstrSlack));
     if !rpath_on && !slack_on {
         return Ok(());
     }
@@ -344,7 +345,7 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
     let strtab = dynm.strtab.clone();
 
     if rpath_on {
-        let remove_all = ctx.mode("elf.rpath") == "remove";
+        let remove_all = ctx.mode::<ElfRpathMode>() == ElfRpathMode::Remove;
         let mut drop = Vec::new();
         let mut cleared: Vec<Range<usize>> = Vec::new();
         let mut done: Vec<u64> = Vec::new();
@@ -380,7 +381,7 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
                 drop.push(i);
                 cleared.push(val as usize..val as usize + s.len());
                 ctx.change(
-                    "elf.rpath",
+                    PassId::ElfRpath,
                     format!("{label} `{}` removed", String::from_utf8_lossy(&s)),
                     s.len(),
                 );
@@ -393,7 +394,7 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
                 };
                 if shared {
                     ctx.skip(
-                        "elf.rpath",
+                        PassId::ElfRpath,
                         format!(
                             "{label} `{}` kept: other dynamic strings share its bytes, or their use is unknown",
                             String::from_utf8_lossy(&s)
@@ -407,7 +408,7 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
                 let tail = start + new.len()..start + s.len();
                 let z = p.zero(tail)?;
                 ctx.change(
-                    "elf.rpath",
+                    PassId::ElfRpath,
                     format!(
                         "{label} `{}` -> `{}`",
                         String::from_utf8_lossy(&s),
@@ -421,7 +422,7 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
         if !drop.is_empty() {
             let n = rewrite_entries(elf, p, &dynm, &drop)?;
             ctx.change(
-                "elf.rpath",
+                PassId::ElfRpath,
                 "dynamic entries compacted",
                 n.min(dynm.entsize * drop.len()),
             );
@@ -430,11 +431,11 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
                     let used = used_bytes(p, &strtab, &refs);
                     for r in cleared {
                         let n = zero_unused(p, &strtab, &used, r.start..r.end + 1)?;
-                        ctx.change("elf.rpath", "old path string zeroed in .dynstr", n);
+                        ctx.change(PassId::ElfRpath, "old path string zeroed in .dynstr", n);
                     }
                 }
                 None => ctx.skip(
-                    "elf.rpath",
+                    PassId::ElfRpath,
                     "old RPATH string left in .dynstr: the dynamic section has tags whose string use is unknown",
                 ),
             }
@@ -449,10 +450,14 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
             Some(refs) => {
                 let used = used_bytes(p, &strtab, &refs);
                 let n = zero_unused(p, &strtab, &used, 0..strtab.len())?;
-                ctx.change("elf.dynstr-slack", "unreferenced .dynstr bytes zeroed", n);
+                ctx.change(
+                    PassId::ElfDynstrSlack,
+                    "unreferenced .dynstr bytes zeroed",
+                    n,
+                );
             }
             None => ctx.skip(
-                "elf.dynstr-slack",
+                PassId::ElfDynstrSlack,
                 "the dynamic section has tags whose string use is unknown; .dynstr left as is",
             ),
         }

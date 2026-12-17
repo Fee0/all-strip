@@ -37,7 +37,7 @@ pub fn preset(p: Preset) -> Config {
 }
 
 pub fn passes_run(r: &Report) -> Vec<String> {
-    let mut v: Vec<String> = r.changes.iter().map(|c| c.pass.clone()).collect();
+    let mut v: Vec<String> = r.changes.iter().map(|c| c.pass.to_string()).collect();
     v.dedup();
     v
 }

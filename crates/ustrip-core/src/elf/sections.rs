@@ -10,16 +10,17 @@ use super::parse::{
 use crate::bytes::{Patcher, align_up};
 use crate::ctx::Ctx;
 use crate::error::Result;
+use crate::pass::PassId;
 
 /// The pass that owns an unloaded section.
-fn classify(name: &[u8], sh_type: u32) -> &'static str {
+fn classify(name: &[u8], sh_type: u32) -> PassId {
     let starts = |p: &[u8]| name.starts_with(p);
     if sh_type == SHT_SYMTAB
         || sh_type == SHT_SYMTAB_SHNDX
         || name == b".symtab"
         || name == b".strtab"
     {
-        "elf.symtab"
+        PassId::ElfSymtab
     } else if starts(b".debug")
         || starts(b".zdebug")
         || starts(b".rel.debug")
@@ -28,22 +29,22 @@ fn classify(name: &[u8], sh_type: u32) -> &'static str {
         || starts(b".stab")
         || name == b".line"
     {
-        "elf.debug"
+        PassId::ElfDebug
     } else if name == b".comment" {
-        "elf.comment"
+        PassId::ElfComment
     } else if name == b".gnu_debuglink" || name == b".gnu_debugaltlink" {
-        "elf.debuglink"
+        PassId::ElfDebuglink
     } else if name == b".GCC.command.line"
         || starts(b".gnu.build.attributes")
         || starts(b".annobin")
     {
-        "elf.build-flags"
+        PassId::ElfBuildFlags
     } else if name == b".note.gnu.build-id" {
-        "elf.build-id"
+        PassId::ElfBuildId
     } else if name == b".note.package" {
-        "elf.package-note"
+        PassId::ElfPackageNote
     } else {
-        "elf.other-nonalloc"
+        PassId::ElfOtherNonalloc
     }
 }
 
@@ -120,7 +121,7 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
     }
     for s in stuck {
         ctx.skip(
-            "elf.other-nonalloc",
+            PassId::ElfOtherNonalloc,
             format!("{s} lies inside the loaded image; left in place"),
         );
     }
@@ -139,7 +140,7 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
     }
     let covered_end = covered_end.min(p.len());
     let trailing = covered_end..p.len();
-    let drop_trailing = !trailing.is_empty() && ctx.on("elf.trailing-data");
+    let drop_trailing = !trailing.is_empty() && ctx.on(PassId::ElfTrailingData);
     // Appended data that stays must keep its offset: self-extracting programs and AppImages
     // find it from the end of the section header table or by absolute offsets.
     let keep_layout = !trailing.is_empty() && !drop_trailing;
@@ -148,7 +149,7 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
         // Nothing to rebuild; only the appended data can go.
         if drop_trailing {
             ctx.change(
-                "elf.trailing-data",
+                PassId::ElfTrailingData,
                 "removed data appended after the image",
                 trailing.len(),
             );
@@ -158,15 +159,15 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
     }
 
     let mut drop_headers = false;
-    if ctx.on("elf.section-headers") {
-        if elf.is_library() && !ctx.explicit("elf.section-headers") {
+    if ctx.on(PassId::ElfSectionHeaders) {
+        if elf.is_library() && !ctx.explicit(PassId::ElfSectionHeaders) {
             ctx.skip(
-                "elf.section-headers",
+                PassId::ElfSectionHeaders,
                 "shared library: linkers need its section headers (enable the pass explicitly to remove them)",
             );
-        } else if keep_layout && !ctx.explicit("elf.section-headers") {
+        } else if keep_layout && !ctx.explicit(PassId::ElfSectionHeaders) {
             ctx.skip(
-                "elf.section-headers",
+                PassId::ElfSectionHeaders,
                 "data is appended after the image and would move (enable elf.trailing-data to remove it, or this pass explicitly)",
             );
         } else {
@@ -183,7 +184,7 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
     }
     if table_in_image && elf.shoff as usize + table_len > fixed_end {
         ctx.skip(
-            "elf.section-headers",
+            PassId::ElfSectionHeaders,
             "the section header table straddles the end of the loaded image",
         );
         return Ok(fixed_end);
@@ -237,7 +238,7 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
             .map(|x| x.1)
         {
             ctx.skip(
-                "elf.other-nonalloc",
+                PassId::ElfOtherNonalloc,
                 format!(
                     "section group {} would need renumbering; sections not removed",
                     String::from_utf8_lossy(&s.name)
@@ -258,7 +259,7 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
     for (i, s) in elf.shdrs.iter().enumerate() {
         if remove[i] && i != elf.shstrndx {
             let pass = if drop_headers && !ctx.on(classify(&s.name, s.sh_type)) {
-                "elf.section-headers"
+                PassId::ElfSectionHeaders
             } else {
                 classify(&s.name, s.sh_type)
             };
@@ -428,7 +429,7 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
             p.zero(at..at + table_len)?;
         }
         ctx.change(
-            "elf.section-headers",
+            PassId::ElfSectionHeaders,
             "removed the section header table and .shstrtab",
             (elf.shentsize * n as u64) as usize,
         );
@@ -437,7 +438,7 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
     if !trailing.is_empty() {
         if drop_trailing {
             ctx.change(
-                "elf.trailing-data",
+                PassId::ElfTrailingData,
                 "removed data appended after the image",
                 trailing.len(),
             );
@@ -458,16 +459,17 @@ fn new_count(remove: &[bool]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::classify;
+    use crate::pass::PassId;
 
     #[test]
     fn classification() {
-        assert_eq!(classify(b".symtab", 2), "elf.symtab");
-        assert_eq!(classify(b".strtab", 3), "elf.symtab");
-        assert_eq!(classify(b".debug_info", 1), "elf.debug");
-        assert_eq!(classify(b".zdebug_line", 1), "elf.debug");
-        assert_eq!(classify(b".comment", 1), "elf.comment");
-        assert_eq!(classify(b".gnu_debuglink", 1), "elf.debuglink");
-        assert_eq!(classify(b".GCC.command.line", 1), "elf.build-flags");
-        assert_eq!(classify(b".gnu_debugdata", 1), "elf.other-nonalloc");
+        assert_eq!(classify(b".symtab", 2), PassId::ElfSymtab);
+        assert_eq!(classify(b".strtab", 3), PassId::ElfSymtab);
+        assert_eq!(classify(b".debug_info", 1), PassId::ElfDebug);
+        assert_eq!(classify(b".zdebug_line", 1), PassId::ElfDebug);
+        assert_eq!(classify(b".comment", 1), PassId::ElfComment);
+        assert_eq!(classify(b".gnu_debuglink", 1), PassId::ElfDebuglink);
+        assert_eq!(classify(b".GCC.command.line", 1), PassId::ElfBuildFlags);
+        assert_eq!(classify(b".gnu_debugdata", 1), PassId::ElfOtherNonalloc);
     }
 }

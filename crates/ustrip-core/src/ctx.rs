@@ -1,6 +1,7 @@
 //! Per-run context handed to passes: configuration lookups and report recording.
 
 use crate::config::Config;
+use crate::pass::{Mode, PassId};
 use crate::report::{Change, Report, Residue, Skip};
 
 pub(crate) struct Ctx<'a> {
@@ -19,36 +20,33 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    pub fn on(&self, id: &str) -> bool {
-        debug_assert!(
-            crate::pass::find_pass(id).is_some(),
-            "unregistered pass {id}"
-        );
-        self.cfg.is_enabled(id)
+    pub fn on(&self, pass: PassId) -> bool {
+        self.cfg.on(pass)
     }
 
-    pub fn explicit(&self, id: &str) -> bool {
-        self.cfg.is_explicit(id)
+    pub fn explicit(&self, pass: PassId) -> bool {
+        self.cfg.explicit(pass)
     }
 
-    pub fn mode(&self, id: &str) -> &'static str {
-        self.cfg.mode(id)
+    /// The configured mode of the pass that `M` belongs to.
+    pub fn mode<M: Mode>(&self) -> M {
+        self.cfg.mode_of::<M>()
     }
 
-    pub fn change(&mut self, pass: &str, what: impl Into<String>, bytes: usize) {
+    pub fn change(&mut self, pass: PassId, what: impl Into<String>, bytes: usize) {
         if bytes == 0 {
             return;
         }
         self.report.changes.push(Change {
-            pass: pass.to_string(),
+            pass,
             what: format!("{}{}", self.label, what.into()),
             bytes,
         });
     }
 
-    pub fn skip(&mut self, pass: &str, reason: impl Into<String>) {
+    pub fn skip(&mut self, pass: PassId, reason: impl Into<String>) {
         self.report.skipped.push(Skip {
-            pass: pass.to_string(),
+            pass,
             reason: format!("{}{}", self.label, reason.into()),
         });
     }

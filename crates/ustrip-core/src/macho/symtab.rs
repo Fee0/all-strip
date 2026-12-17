@@ -10,6 +10,7 @@ use super::parse::{LC_DYSYMTAB, LC_SYMTAB, MH_EXECUTE, MachO};
 use crate::bytes::{Endian, Patcher, align_up, cstr};
 use crate::ctx::Ctx;
 use crate::error::Result;
+use crate::pass::PassId;
 
 const N_STAB: u8 = 0xe0;
 const REFERENCED_DYNAMICALLY: u16 = 0x10;
@@ -28,12 +29,12 @@ fn dy(m: &MachO, di: usize, k: usize) -> u32 {
 
 pub(super) fn run(m: &mut MachO, p: &mut Patcher, ctx: &mut Ctx) -> Result<Outcome> {
     let none = Outcome { kept_exports: None };
-    let stabs = ctx.on("macho.stabs");
-    let locals = ctx.on("macho.local-symbols");
-    let exports = ctx.on("macho.exported-symbols") && m.filetype == MH_EXECUTE;
-    if ctx.on("macho.exported-symbols") && m.filetype != MH_EXECUTE {
+    let stabs = ctx.on(PassId::MachoStabs);
+    let locals = ctx.on(PassId::MachoLocalSymbols);
+    let exports = ctx.on(PassId::MachoExportedSymbols) && m.filetype == MH_EXECUTE;
+    if ctx.on(PassId::MachoExportedSymbols) && m.filetype != MH_EXECUTE {
         ctx.skip(
-            "macho.exported-symbols",
+            PassId::MachoExportedSymbols,
             "only executables; a library's exports are its interface",
         );
     }
@@ -52,9 +53,9 @@ pub(super) fn run(m: &mut MachO, p: &mut Patcher, ctx: &mut Ctx) -> Result<Outco
     }
     let decline = |ctx: &mut Ctx, why: &str| {
         for (on, id) in [
-            (stabs, "macho.stabs"),
-            (locals, "macho.local-symbols"),
-            (exports, "macho.exported-symbols"),
+            (stabs, PassId::MachoStabs),
+            (locals, PassId::MachoLocalSymbols),
+            (exports, PassId::MachoExportedSymbols),
         ] {
             if on {
                 ctx.skip(id, why.to_string());
@@ -252,17 +253,17 @@ pub(super) fn run(m: &mut MachO, p: &mut Patcher, ctx: &mut Ctx) -> Result<Outco
     }
 
     ctx.change(
-        "macho.stabs",
+        PassId::MachoStabs,
         format!("removed {n_stabs} STAB entries (debug map)"),
         n_stabs * esz,
     );
     ctx.change(
-        "macho.local-symbols",
+        PassId::MachoLocalSymbols,
         format!("removed {n_locals} local symbols"),
         n_locals * esz,
     );
     ctx.change(
-        "macho.exported-symbols",
+        PassId::MachoExportedSymbols,
         format!("removed {n_exports} exported symbols"),
         n_exports * esz,
     );

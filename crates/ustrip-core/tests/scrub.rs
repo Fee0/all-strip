@@ -146,7 +146,7 @@ fn own_constants_are_not_mistaken_for_payloads() {
     }
     for c in &report.changes {
         assert!(
-            !c.pass.starts_with("go.") && c.pass != "scrub.compiler-ident",
+            !c.pass.as_str().starts_with("go.") && c.pass != "scrub.compiler-ident",
             "false match: {} {}",
             c.pass,
             c.what

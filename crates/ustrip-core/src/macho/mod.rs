@@ -21,6 +21,7 @@ use crate::bytes::{Endian, Patcher, align_up};
 use crate::ctx::Ctx;
 use crate::error::{Error, Result};
 use crate::hash;
+use crate::pass::{MachoRpathMode, Mode, PassId, UuidMode};
 
 /// Runs all enabled Mach-O passes on a thin file.
 pub(crate) fn run_thin(input: &[u8], ctx: &mut Ctx) -> Result<(Patcher, usize)> {
@@ -96,7 +97,7 @@ fn run_slice(data: Vec<u8>, ctx: &mut Ctx, top: bool) -> Result<(Patcher, usize)
     });
 
     // Section data.
-    zero_segment(p, ctx, &segs, b"__DWARF", "macho.dwarf", "DWARF")?;
+    zero_segment(p, ctx, &segs, b"__DWARF", PassId::MachoDwarf, "DWARF")?;
     if segs.iter().any(|s| s.name == b"__DWARF") {
         ctx.residue(
             "__DWARF section sizes (compressed DWARF is as long as the paths it held compress to)",
@@ -108,7 +109,7 @@ fn run_slice(data: Vec<u8>, ctx: &mut Ctx, top: bool) -> Result<(Patcher, usize)
         ctx,
         &segs,
         b"__LLVM",
-        "macho.bitcode",
+        PassId::MachoBitcode,
         "embedded bitcode",
     )?;
     crate::scrub::run(p, ctx, &readonly_ranges(&segs))?;
@@ -122,10 +123,10 @@ fn run_slice(data: Vec<u8>, ctx: &mut Ctx, top: bool) -> Result<(Patcher, usize)
     for (cmd, id, what) in [
         (
             LC_FUNCTION_STARTS,
-            "macho.function-starts",
+            PassId::MachoFunctionStarts,
             "LC_FUNCTION_STARTS",
         ),
-        (LC_DATA_IN_CODE, "macho.data-in-code", "LC_DATA_IN_CODE"),
+        (LC_DATA_IN_CODE, PassId::MachoDataInCode, "LC_DATA_IN_CODE"),
     ] {
         if ctx.on(id) {
             while let Some(i) = m.find(cmd) {
@@ -138,19 +139,23 @@ fn run_slice(data: Vec<u8>, ctx: &mut Ctx, top: bool) -> Result<(Patcher, usize)
     }
 
     // Load commands.
-    let uuid_mode = ctx.mode("macho.uuid");
-    if ctx.on("macho.uuid") && uuid_mode != "hash" {
+    let uuid_mode = ctx.mode::<UuidMode>();
+    if ctx.on(PassId::MachoUuid) && uuid_mode != UuidMode::Hash {
         if let Some(i) = m.find(LC_UUID) {
-            let v = if uuid_mode == "random" {
+            let v = if uuid_mode == UuidMode::Random {
                 hash::random_bytes(16)
             } else {
                 vec![0; 16]
             };
             m.cmds[i].data[8..24].copy_from_slice(&v);
-            ctx.change("macho.uuid", format!("LC_UUID set ({uuid_mode})"), 16);
+            ctx.change(
+                PassId::MachoUuid,
+                format!("LC_UUID set ({})", uuid_mode.name()),
+                16,
+            );
         }
     }
-    if ctx.on("macho.tool-versions") {
+    if ctx.on(PassId::MachoToolVersions) {
         if let Some(i) = m.find(LC_BUILD_VERSION) {
             let ntools = m.get32(i, 20) as usize;
             if ntools > 0 {
@@ -158,22 +163,22 @@ fn run_slice(data: Vec<u8>, ctx: &mut Ctx, top: bool) -> Result<(Patcher, usize)
                 m.set32(i, 4, 24);
                 m.set32(i, 20, 0);
                 ctx.change(
-                    "macho.tool-versions",
+                    PassId::MachoToolVersions,
                     format!("removed {ntools} tool versions"),
                     8 * ntools,
                 );
             }
         }
     }
-    if ctx.on("macho.source-version") {
+    if ctx.on(PassId::MachoSourceVersion) {
         if let Some(i) = m.find(LC_SOURCE_VERSION) {
             if m.cmds[i].data[8..16].iter().any(|&b| b != 0) {
                 m.cmds[i].data[8..16].fill(0);
-                ctx.change("macho.source-version", "LC_SOURCE_VERSION zeroed", 8);
+                ctx.change(PassId::MachoSourceVersion, "LC_SOURCE_VERSION zeroed", 8);
             }
         }
     }
-    if ctx.on("macho.dylib-timestamps") {
+    if ctx.on(PassId::MachoDylibTimestamps) {
         let mut n = 0;
         for i in 0..m.cmds.len() {
             if MachO::is_dylib_cmd(m.cmds[i].cmd) {
@@ -184,10 +189,14 @@ fn run_slice(data: Vec<u8>, ctx: &mut Ctx, top: bool) -> Result<(Patcher, usize)
                 }
             }
         }
-        ctx.change("macho.dylib-timestamps", "dylib timestamps neutralised", n);
+        ctx.change(
+            PassId::MachoDylibTimestamps,
+            "dylib timestamps neutralised",
+            n,
+        );
     }
-    if ctx.on("macho.rpath") {
-        let all = ctx.mode("macho.rpath") == "remove";
+    if ctx.on(PassId::MachoRpath) {
+        let all = ctx.mode::<MachoRpathMode>() == MachoRpathMode::Remove;
         let mut i = 0;
         while i < m.cmds.len() {
             if m.cmds[i].cmd == LC_RPATH {
@@ -195,7 +204,7 @@ fn run_slice(data: Vec<u8>, ctx: &mut Ctx, top: bool) -> Result<(Patcher, usize)
                 if all || path.first() == Some(&b'/') {
                     let size = m.cmds.remove(i).data.len();
                     ctx.change(
-                        "macho.rpath",
+                        PassId::MachoRpath,
                         format!("removed LC_RPATH {}", String::from_utf8_lossy(&path)),
                         size,
                     );
@@ -209,14 +218,14 @@ fn run_slice(data: Vec<u8>, ctx: &mut Ctx, top: bool) -> Result<(Patcher, usize)
     // Code signature removal: the file is cut at the signature when it is the last thing in it.
     let mut truncate_at = None;
     let arm64 = matches!(m.cputype, 0x0100_000c | 0x0200_000c);
-    let mut remove_sig = ctx.on("macho.code-signature");
+    let mut remove_sig = ctx.on(PassId::MachoCodeSignature);
     if remove_sig
         && arm64
-        && !ctx.explicit("macho.code-signature")
+        && !ctx.explicit(PassId::MachoCodeSignature)
         && m.find(LC_CODE_SIGNATURE).is_some()
     {
         ctx.skip(
-            "macho.code-signature",
+            PassId::MachoCodeSignature,
             "arm64 code must be signed to run; enable the pass explicitly and re-sign afterwards",
         );
         remove_sig = false;
@@ -252,7 +261,7 @@ fn run_slice(data: Vec<u8>, ctx: &mut Ctx, top: bool) -> Result<(Patcher, usize)
             p.zero(o..(o + s).min(p.len()))?;
         }
         ctx.change(
-            "macho.code-signature",
+            PassId::MachoCodeSignature,
             "removed the code signature",
             s + size,
         );
@@ -268,7 +277,7 @@ fn run_slice(data: Vec<u8>, ctx: &mut Ctx, top: bool) -> Result<(Patcher, usize)
     p.overwrite(m.hdr_size, &area)?;
     p.set_u32(16, m.cmds.len() as u32)?;
     p.set_u32(20, new_sizeofcmds as u32)?;
-    if ctx.on("macho.header-padding") {
+    if ctx.on(PassId::MachoHeaderPadding) {
         let first = segs
             .iter()
             .flat_map(|s| s.sections.iter())
@@ -279,7 +288,7 @@ fn run_slice(data: Vec<u8>, ctx: &mut Ctx, top: bool) -> Result<(Patcher, usize)
             .min(p.len());
         if first > old_end {
             let n = p.zero(old_end..first)?;
-            ctx.change("macho.header-padding", "header padding zeroed", n);
+            ctx.change(PassId::MachoHeaderPadding, "header padding zeroed", n);
         }
     }
 
@@ -293,7 +302,7 @@ fn run_slice(data: Vec<u8>, ctx: &mut Ctx, top: bool) -> Result<(Patcher, usize)
         let (o, s) = m.linkedit_data(i);
         o..(o + s).min(p.len())
     });
-    if ctx.on("macho.uuid") && uuid_mode == "hash" {
+    if ctx.on(PassId::MachoUuid) && uuid_mode == UuidMode::Hash {
         if let Some(at) = cmd_offset(&m, LC_UUID) {
             let field = at + 8..at + 24;
             let d = uuid_digest(&m, p.bytes(), sig_range.clone());
@@ -301,15 +310,15 @@ fn run_slice(data: Vec<u8>, ctx: &mut Ctx, top: bool) -> Result<(Patcher, usize)
             u[6] = (u[6] & 0x0f) | 0x40;
             u[8] = (u[8] & 0x3f) | 0x80;
             let n = p.overwrite(field.start, &u)?;
-            ctx.change("macho.uuid", "LC_UUID replaced (content hash)", n);
+            ctx.change(PassId::MachoUuid, "LC_UUID replaced (content hash)", n);
         }
     }
     let changed = ctx.report.changes.len() > changes_before;
     // The signature never moves, so the parsed code directory offsets are still valid.
     if let (true, Some(s), true) = (changed, &signature, sig_range.is_some()) {
-        if s.adhoc && ctx.on("macho.adhoc-signature") {
+        if s.adhoc && ctx.on(PassId::MachoAdhocSignature) {
             match sig::rehash(p, s) {
-                Ok(n) => ctx.change("macho.adhoc-signature", "ad-hoc signature page hashes refreshed", n),
+                Ok(n) => ctx.change(PassId::MachoAdhocSignature, "ad-hoc signature page hashes refreshed", n),
                 Err(e) => ctx.warn(format!(
                     "the ad-hoc code signature could not be refreshed ({e}); re-sign with `codesign -s - -f`"
                 )),
@@ -433,7 +442,7 @@ fn zero_segment(
     ctx: &mut Ctx,
     segs: &[Segment],
     seg: &[u8],
-    id: &str,
+    id: PassId,
     what: &str,
 ) -> Result<()> {
     if !ctx.on(id) {
@@ -491,7 +500,10 @@ fn trim_exports(
         return Ok(());
     };
     let Some(entries) = trie::parse(p.get(off, size)?) else {
-        ctx.skip("macho.exported-symbols", "export trie could not be parsed");
+        ctx.skip(
+            PassId::MachoExportedSymbols,
+            "export trie could not be parsed",
+        );
         return Ok(());
     };
     let kept: Vec<_> = entries
@@ -505,7 +517,7 @@ fn trim_exports(
     let mut t = trie::build(&kept);
     if t.len() > size {
         ctx.skip(
-            "macho.exported-symbols",
+            PassId::MachoExportedSymbols,
             "rebuilt export trie would not fit",
         );
         return Ok(());
@@ -513,7 +525,7 @@ fn trim_exports(
     t.resize(size, 0);
     let n = p.overwrite(off, &t)?;
     ctx.change(
-        "macho.exported-symbols",
+        PassId::MachoExportedSymbols,
         format!(
             "removed {} names from the export trie",
             entries.len() - kept.len()

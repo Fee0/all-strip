@@ -9,6 +9,7 @@ use std::ops::Range;
 use crate::bytes::{Patcher, find_all};
 use crate::ctx::Ctx;
 use crate::error::Result;
+use crate::pass::{PassId, ScrubPathsMode};
 
 pub(crate) fn run(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> {
     let ranges: Vec<Range<usize>> = ranges
@@ -56,7 +57,7 @@ fn compiler_ident(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Re
     if hits.is_empty() {
         return Ok(());
     }
-    if !ctx.on("scrub.compiler-ident") {
+    if !ctx.on(PassId::ScrubCompilerIdent) {
         ctx.residue(
             format!("{} GCC version strings in read-only data", hits.len()),
             "kept (enable scrub.compiler-ident)",
@@ -68,7 +69,7 @@ fn compiler_ident(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Re
         n += p.zero(at..at + len)?;
     }
     ctx.change(
-        "scrub.compiler-ident",
+        PassId::ScrubCompilerIdent,
         format!("zeroed {} compiler version strings", hits.len()),
         n,
     );
@@ -100,7 +101,7 @@ fn rustc_commit(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Resu
     if hits.is_empty() {
         return Ok(());
     }
-    if !ctx.on("scrub.rustc-commit") {
+    if !ctx.on(PassId::ScrubRustcCommit) {
         ctx.residue(
             "Rust compiler commit hash in /rustc/<hash>/ paths",
             "kept (enable scrub.rustc-commit)",
@@ -112,7 +113,7 @@ fn rustc_commit(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Resu
         n += p.fill(at + 7..at + 47, b'0')?;
     }
     ctx.change(
-        "scrub.rustc-commit",
+        PassId::ScrubRustcCommit,
         format!("replaced {} rustc commit hashes", hits.len()),
         n,
     );
@@ -181,7 +182,7 @@ fn home_prefixes(p: &Patcher, ranges: &[Range<usize>]) -> Vec<(usize, usize, u8)
 
 fn paths(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> {
     let homes = home_prefixes(p, ranges);
-    if !ctx.on("scrub.paths") {
+    if !ctx.on(PassId::ScrubPaths) {
         if !homes.is_empty() {
             ctx.residue(
                 format!("{} home-directory paths in read-only data (panic locations, __FILE__, Go file names)", homes.len()),
@@ -206,7 +207,7 @@ fn paths(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> 
             count += 1;
         }
     }
-    if ctx.mode("scrub.paths") == "auto" {
+    if ctx.mode::<ScrubPathsMode>() == ScrubPathsMode::Auto {
         // Recomputed: explicit replacements may have covered some.
         for (at, len, sep) in home_prefixes(p, ranges) {
             let keep_drive = sep == b'\\' && p.bytes()[at + 1] == b':';
@@ -215,7 +216,11 @@ fn paths(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> 
             count += 1;
         }
     }
-    ctx.change("scrub.paths", format!("scrubbed {count} path prefixes"), n);
+    ctx.change(
+        PassId::ScrubPaths,
+        format!("scrubbed {count} path prefixes"),
+        n,
+    );
     Ok(())
 }
 

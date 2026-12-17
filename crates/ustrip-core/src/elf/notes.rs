@@ -7,6 +7,7 @@ use crate::bytes::{Patcher, align_up};
 use crate::ctx::Ctx;
 use crate::error::Result;
 use crate::hash;
+use crate::pass::{BuildIdMode, PassId};
 
 const NT_GNU_ABI_TAG: u32 = 1;
 const NT_GNU_BUILD_ID: u32 = 3;
@@ -107,48 +108,52 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<Option<Range<usi
     for note in loaded_notes(elf, p) {
         let gnu = note.name == b"GNU";
         let desc_len = note.desc.len();
-        if gnu && note.ntype == NT_GNU_BUILD_ID && ctx.on("elf.build-id") {
-            match ctx.mode("elf.build-id") {
-                "zero" => {
+        if gnu && note.ntype == NT_GNU_BUILD_ID && ctx.on(PassId::ElfBuildId) {
+            match ctx.mode::<BuildIdMode>() {
+                BuildIdMode::Zero => {
                     let n = p.zero(note.desc.clone())?;
-                    ctx.change("elf.build-id", "build-id zeroed", n);
+                    ctx.change(PassId::ElfBuildId, "build-id zeroed", n);
                 }
-                "random" => {
+                BuildIdMode::Random => {
                     let n = p.overwrite(note.desc.start, &hash::random_bytes(desc_len))?;
-                    ctx.change("elf.build-id", "build-id replaced with random bytes", n);
+                    ctx.change(PassId::ElfBuildId, "build-id replaced with random bytes", n);
                 }
-                _ => deferred = Some(note.desc.clone()),
+                BuildIdMode::Hash => deferred = Some(note.desc.clone()),
             }
         } else if note.name == b"FDO"
             && note.ntype == NT_FDO_PACKAGING_METADATA
-            && ctx.on("elf.package-note")
+            && ctx.on(PassId::ElfPackageNote)
         {
             let mut blank = vec![0u8; desc_len];
             if desc_len >= 3 {
                 blank[..2].copy_from_slice(b"{}");
             }
             let n = p.overwrite(note.desc.start, &blank)?;
-            ctx.change("elf.package-note", "package metadata note blanked", n);
-        } else if gnu && note.ntype == NT_GNU_ABI_TAG && desc_len >= 16 && ctx.on("elf.abi-note") {
+            ctx.change(PassId::ElfPackageNote, "package metadata note blanked", n);
+        } else if gnu
+            && note.ntype == NT_GNU_ABI_TAG
+            && desc_len >= 16
+            && ctx.on(PassId::ElfAbiNote)
+        {
             let n = p.zero(note.desc.start + 4..note.desc.start + 16)?;
-            ctx.change("elf.abi-note", "minimum kernel version zeroed", n);
-        } else if gnu && note.ntype == NT_GNU_PROPERTY_TYPE_0 && ctx.on("elf.gnu-property") {
+            ctx.change(PassId::ElfAbiNote, "minimum kernel version zeroed", n);
+        } else if gnu && note.ntype == NT_GNU_PROPERTY_TYPE_0 && ctx.on(PassId::ElfGnuProperty) {
             let mut n = p.zero(note.desc.clone())?;
             if p.set_u32(note.at + 8, NT_NEUTRALISED)? {
                 n += 4;
             }
             ctx.change(
-                "elf.gnu-property",
+                PassId::ElfGnuProperty,
                 "GNU property note neutralised (CET/BTI marking removed)",
                 n,
             );
         }
     }
-    if ctx.on("elf.gnu-property") {
+    if ctx.on(PassId::ElfGnuProperty) {
         for ph in &elf.phdrs {
             if ph.p_type == PT_GNU_PROPERTY && p.set_u32(ph.at, super::parse::PT_NULL)? {
                 ctx.change(
-                    "elf.gnu-property",
+                    PassId::ElfGnuProperty,
                     "PT_GNU_PROPERTY segment turned into PT_NULL",
                     4,
                 );
@@ -163,7 +168,7 @@ pub fn finalize_build_id(p: &mut Patcher, ctx: &mut Ctx, desc: Range<usize>) -> 
     let digest = hash::digest_excluding(p.bytes(), std::slice::from_ref(&desc));
     let n = p.overwrite(desc.start, &hash::stretch(&digest, desc.len()))?;
     ctx.change(
-        "elf.build-id",
+        PassId::ElfBuildId,
         "build-id replaced with a hash of the stripped output",
         n,
     );

@@ -13,6 +13,7 @@ use crate::bytes::{Endian, Patcher, align_up};
 use crate::ctx::Ctx;
 use crate::error::Result;
 use crate::hash;
+use crate::pass::{PassId, TimestampMode};
 
 const DEBUG_TYPE_EX_DLLCHARACTERISTICS: u32 = 20;
 const RT_VERSION: u32 = 16;
@@ -61,18 +62,18 @@ pub(crate) fn run(input: &[u8], ctx: &mut Ctx) -> Result<(Patcher, usize)> {
 
     // In place. Rebasing first: it rewrites pointers that later passes leave alone.
     image_base(&pe, p, ctx)?;
-    if ctx.on("pe.rich-header") {
+    if ctx.on(PassId::PeRichHeader) {
         if let Some(r) = rich.clone() {
             let n = p.zero(r)?;
-            ctx.change("pe.rich-header", "Rich header zeroed", n);
+            ctx.change(PassId::PeRichHeader, "Rich header zeroed", n);
         }
     }
-    if ctx.on("pe.dos-stub") {
+    if ctx.on(PassId::PeDosStub) {
         dos_stub(
             &pe,
             p,
             ctx,
-            if ctx.on("pe.rich-header") {
+            if ctx.on(PassId::PeRichHeader) {
                 None
             } else {
                 rich.clone()
@@ -80,18 +81,18 @@ pub(crate) fn run(input: &[u8], ctx: &mut Ctx) -> Result<(Patcher, usize)> {
         )?;
     }
     debug_directory(&pe, p, ctx)?;
-    if ctx.on("pe.dir-timestamps") {
+    if ctx.on(PassId::PeDirTimestamps) {
         dir_timestamps(&pe, p, ctx)?;
     }
-    if ctx.on("pe.linker-version") {
+    if ctx.on(PassId::PeLinkerVersion) {
         let n = p.overwrite(pe.opt + 2, &[14, 0])?;
-        ctx.change("pe.linker-version", "linker version set to 14.0", n);
+        ctx.change(PassId::PeLinkerVersion, "linker version set to 14.0", n);
     }
-    if ctx.on("pe.image-version") {
+    if ctx.on(PassId::PeImageVersion) {
         let n = p.overwrite(pe.opt + 44, &[0; 4])?;
-        ctx.change("pe.image-version", "image version zeroed", n);
+        ctx.change(PassId::PeImageVersion, "image version zeroed", n);
     }
-    if ctx.on("pe.version-info") {
+    if ctx.on(PassId::PeVersionInfo) {
         version_info(&pe, p, ctx)?;
     }
     crate::scrub::run(p, ctx, &readonly_ranges(&pe))?;
@@ -102,23 +103,23 @@ pub(crate) fn run(input: &[u8], ctx: &mut Ctx) -> Result<(Patcher, usize)> {
 
     // Final values derived from the output.
     let pe = Pe::parse(p.bytes())?;
-    if ctx.on("pe.timestamp") {
+    if ctx.on(PassId::PeTimestamp) {
         let at = pe.coff + 4;
-        let stamp = match ctx.mode("pe.timestamp") {
-            "zero" => 0,
-            _ => {
+        let stamp = match ctx.mode::<TimestampMode>() {
+            TimestampMode::Zero => 0,
+            TimestampMode::Hash => {
                 let d = stamp_digest(&pe, p.bytes());
                 u32::from_le_bytes([d[0], d[1], d[2], d[3]]).max(1)
             }
         };
         let n = p.overwrite(at, &stamp.to_le_bytes())?;
-        ctx.change("pe.timestamp", "COFF timestamp replaced", n);
+        ctx.change(PassId::PeTimestamp, "COFF timestamp replaced", n);
     }
-    if ctx.on("pe.checksum") && (original_checksum != 0 || ctx.explicit("pe.checksum")) {
+    if ctx.on(PassId::PeChecksum) && (original_checksum != 0 || ctx.explicit(PassId::PeChecksum)) {
         let sum = checksum(p.bytes(), pe.checksum_at());
         let n = p.overwrite(pe.checksum_at(), &sum.to_le_bytes())?;
-        if n > 0 && (ctx.changed() || ctx.explicit("pe.checksum")) {
-            ctx.change("pe.checksum", "checksum recomputed", n);
+        if n > 0 && (ctx.changed() || ctx.explicit(PassId::PeChecksum)) {
+            ctx.change(PassId::PeChecksum, "checksum recomputed", n);
         }
     }
     if pe.dir(p.bytes(), DIR_SECURITY).is_some() && ctx.changed() {
@@ -185,11 +186,11 @@ fn image_base(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
             why.to_string(),
         )
     };
-    if !ctx.on("pe.image-base") {
+    if !ctx.on(PassId::PeImageBase) {
         residue(ctx, "kept (enable pe.image-base)");
         return Ok(());
     }
-    let explicit = ctx.explicit("pe.image-base");
+    let explicit = ctx.explicit(PassId::PeImageBase);
     let dll_chars = p.u16(pe.opt + 70)?;
     let decline = if pe.characteristics & FILE_RELOCS_STRIPPED != 0 {
         Some("relocations are stripped")
@@ -203,12 +204,15 @@ fn image_base(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
         None
     };
     if let Some(why) = decline {
-        ctx.skip("pe.image-base", why);
+        ctx.skip(PassId::PeImageBase, why);
         residue(ctx, why);
         return Ok(());
     }
     let Some(targets) = reloc_targets(pe, p) else {
-        ctx.skip("pe.image-base", "unsupported or malformed base relocations");
+        ctx.skip(
+            PassId::PeImageBase,
+            "unsupported or malformed base relocations",
+        );
         residue(ctx, "unsupported base relocations");
         return Ok(());
     };
@@ -225,7 +229,7 @@ fn image_base(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
     }
     n += p.overwrite(at, &new.to_le_bytes()[..width])?;
     ctx.change(
-        "pe.image-base",
+        PassId::PeImageBase,
         format!("rebased from {old:#x} to {new:#x}"),
         n,
     );
@@ -290,7 +294,7 @@ fn rich_range(pe: &Pe, p: &Patcher) -> Option<Range<usize>> {
 fn dos_stub(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx, keep: Option<Range<usize>>) -> Result<()> {
     if pe.lfanew < 0x80 {
         ctx.skip(
-            "pe.dos-stub",
+            PassId::PeDosStub,
             format!(
                 "e_lfanew is {:#x}; no room for the standard stub",
                 pe.lfanew
@@ -308,12 +312,15 @@ fn dos_stub(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx, keep: Option<Range<usize>>)
         }
         None => n += p.zero(gap)?,
     }
-    ctx.change("pe.dos-stub", "DOS header and stub normalised", n);
+    ctx.change(PassId::PeDosStub, "DOS header and stub normalised", n);
     Ok(())
 }
 
 fn debug_directory(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
-    let (dbg_on, cet_on) = (ctx.on("pe.debug-directory"), ctx.on("pe.cet-debug-entry"));
+    let (dbg_on, cet_on) = (
+        ctx.on(PassId::PeDebugDirectory),
+        ctx.on(PassId::PeCetDebugEntry),
+    );
     if !dbg_on && !cet_on {
         return Ok(());
     }
@@ -322,7 +329,7 @@ fn debug_directory(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
     };
     let Some(off) = pe.rva_to_off(rva, size) else {
         ctx.skip(
-            "pe.debug-directory",
+            PassId::PeDebugDirectory,
             "debug directory is not backed by file data",
         );
         return Ok(());
@@ -360,9 +367,9 @@ fn debug_directory(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
         .collect();
     for (ty, r) in &removed {
         let pass = if *ty == DEBUG_TYPE_EX_DLLCHARACTERISTICS {
-            "pe.cet-debug-entry"
+            PassId::PeCetDebugEntry
         } else {
-            "pe.debug-directory"
+            PassId::PeDebugDirectory
         };
         let mut n = 0;
         if r.start > 0
@@ -465,7 +472,7 @@ fn dir_timestamps(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
             }
         }
     }
-    ctx.change("pe.dir-timestamps", "directory timestamps zeroed", n);
+    ctx.change(PassId::PeDirTimestamps, "directory timestamps zeroed", n);
     Ok(())
 }
 
@@ -494,9 +501,9 @@ fn version_info(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
             && p.u16(at).ok() == Some(3)
             && p.get(at + 2, 6).ok() == Some(&b"M\0U\0I\0"[..])
     });
-    if has_mui && !ctx.explicit("pe.version-info") {
+    if has_mui && !ctx.explicit(PassId::PeVersionInfo) {
         ctx.skip(
-            "pe.version-info",
+            PassId::PeVersionInfo,
             "MUI resources are located through the version resource; enable explicitly to remove anyway",
         );
         return Ok(());
@@ -506,7 +513,7 @@ fn version_info(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
     let target = p.u32(base + 16 + idx * 8 + 4)?;
     let Some(entries) = resource_data_entries(p.bytes(), base, target) else {
         ctx.skip(
-            "pe.version-info",
+            PassId::PeVersionInfo,
             "the resource directory is malformed or implausibly large",
         );
         return Ok(());
@@ -525,7 +532,11 @@ fn version_info(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
     entries.extend_from_slice(&[0; 8]);
     n += p.overwrite(first, &entries)?;
     p.set_u16(base + 14, (ids - 1) as u16)?;
-    ctx.change("pe.version-info", "VS_VERSIONINFO resource removed", n + 2);
+    ctx.change(
+        PassId::PeVersionInfo,
+        "VS_VERSIONINFO resource removed",
+        n + 2,
+    );
     Ok(())
 }
 
@@ -596,11 +607,11 @@ fn tail(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
     } else {
         None
     };
-    let syms_on = ctx.on("pe.coff-symbols");
+    let syms_on = ctx.on(PassId::PeCoffSymbols);
 
     // Classify everything after the image.
-    let drop_cert = cert.is_some() && ctx.on("pe.authenticode");
-    let drop_overlay = ctx.on("pe.overlay");
+    let drop_cert = cert.is_some() && ctx.on(PassId::PeAuthenticode);
+    let drop_overlay = ctx.on(PassId::PeOverlay);
     let mut pieces: Vec<(Range<usize>, &'static str)> = Vec::new(); // (range, kind)
     let mut marks: Vec<(usize, &'static str)> = vec![(image_end, "overlay")];
     if let Some(s) = &symtab {
@@ -675,7 +686,7 @@ fn tail(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
         let s = &pe.sections[i];
         let n = p.zero(s.raw_ptr as usize..s.raw_end().min(len))?;
         ctx.change(
-            "pe.coff-symbols",
+            PassId::PeCoffSymbols,
             format!("zeroed {}", String::from_utf8_lossy(&s.name)),
             n,
         );
@@ -695,7 +706,7 @@ fn tail(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
     if drop_symtab && symtab_in_image && !symtab_cut {
         let r = symtab.clone().unwrap();
         let n = p.zero(r)?;
-        ctx.change("pe.coff-symbols", "COFF symbol table zeroed", n);
+        ctx.change(PassId::PeCoffSymbols, "COFF symbol table zeroed", n);
     }
     if drop_symtab {
         p.overwrite(pe.coff + 8, &[0; 8])?;
@@ -714,7 +725,7 @@ fn tail(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
     if removed_sections {
         for s in &pe.sections[keep_count..] {
             ctx.change(
-                "pe.coff-symbols",
+                PassId::PeCoffSymbols,
                 format!("removed {}", String::from_utf8_lossy(&s.name)),
                 s.raw_size as usize,
             );
@@ -750,12 +761,15 @@ fn tail(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
                 out.resize(out.len() + r.len(), 0);
             }
             let what = match *kind {
-                "symtab" => ("pe.coff-symbols", "removed COFF symbol and string tables"),
+                "symtab" => (
+                    PassId::PeCoffSymbols,
+                    "removed COFF symbol and string tables",
+                ),
                 "cert" => (
-                    "pe.authenticode",
+                    PassId::PeAuthenticode,
                     "removed the Authenticode certificate table",
                 ),
-                _ => ("pe.overlay", "removed overlay data"),
+                _ => (PassId::PeOverlay, "removed overlay data"),
             };
             ctx.change(what.0, what.1, r.len());
             continue;
