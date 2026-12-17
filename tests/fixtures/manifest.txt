@@ -22,6 +22,8 @@ elf/musl-libfix.so         lib
 elf/musl-static            linux-x86_64
 elf/android-hello-aarch64  none
 elf/android-libfix-aarch64.so none
+elf/android35-exc-aarch64  none
+elf/android35-libfix-aarch64.so none
 pe/hello.exe               windows-x86_64 pe/fix.dll
 pe/fix.dll                 lib
 pe/exc.exe                 windows-x86_64

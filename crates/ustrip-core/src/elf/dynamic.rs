@@ -5,6 +5,7 @@ use std::ops::Range;
 use super::parse::{EM_AARCH64, EM_MIPS, EM_PPC, EM_PPC64, Elf, PT_DYNAMIC, SHT_DYNSYM};
 use crate::bytes::cstr;
 use crate::ctx::Ctx;
+use crate::env::Env;
 use crate::error::Result;
 use crate::pass::{ElfRpathMode, PassId};
 use crate::patcher::Patcher;
@@ -49,6 +50,21 @@ fn known_non_string(tag: u64) -> bool {
                 | 0x6fff_fff0               // VERSYM
                 | 0x6fff_fff9..=0x6fff_ffff // RELACOUNT, RELCOUNT, FLAGS_1, VERDEF*, VERNEED*
         )
+}
+
+/// OS-specific tags known not to reference `.dynstr`, for the environment that defines them:
+/// elsewhere the same values may mean something else. Android's are its packed relocation
+/// tables (bionic `libc/include/elf.h`).
+fn known_os_tag(env: Env, tag: u64) -> bool {
+    match env {
+        Env::Android { .. } => matches!(
+            tag,
+            0x6000_000f
+                ..=0x6000_0012 // DT_ANDROID_REL, _RELSZ, _RELA, _RELASZ
+                | 0x6fff_e000 | 0x6fff_e001 | 0x6fff_e003 | 0x6fff_e005 // DT_ANDROID_RELR*
+        ),
+        _ => false,
+    }
 }
 
 /// Processor-specific tags known not to reference `.dynstr`, per machine.
@@ -209,7 +225,13 @@ fn gnu_hash_count(elf: &Elf, p: &Patcher, dynm: &Dynamic) -> Option<usize> {
 
 /// Every `.dynstr` offset referenced by the dynamic section, `.dynsym` and version records.
 /// `None` when the references cannot be determined completely.
-fn string_refs(elf: &Elf, p: &Patcher, dynm: &Dynamic, skip_entries: &[usize]) -> Option<Vec<u64>> {
+fn string_refs(
+    elf: &Elf,
+    env: Env,
+    p: &Patcher,
+    dynm: &Dynamic,
+    skip_entries: &[usize],
+) -> Option<Vec<u64>> {
     let mut refs = Vec::new();
     for (i, &(tag, val)) in dynm.entries.iter().enumerate() {
         if skip_entries.contains(&i) {
@@ -221,7 +243,7 @@ fn string_refs(elf: &Elf, p: &Patcher, dynm: &Dynamic, skip_entries: &[usize]) -
             if !known_processor_tag(elf.machine, tag) {
                 return None;
             }
-        } else if !known_non_string(tag) {
+        } else if !known_non_string(tag) && !known_os_tag(env, tag) {
             return None;
         }
     }
@@ -354,7 +376,7 @@ fn rewrite_entries(elf: &Elf, p: &mut Patcher, dynm: &Dynamic, drop: &[usize]) -
 }
 
 /// Runs `elf.rpath` and `elf.dynstr-slack`.
-pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
+pub fn run(elf: &Elf, env: Env, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
     let (rpath_on, slack_on) = (ctx.on(PassId::ElfRpath), ctx.on(PassId::ElfDynstrSlack));
     if !rpath_on && !slack_on {
         return Ok(());
@@ -374,7 +396,7 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
         let path_entries: Vec<usize> = (0..dynm.entries.len())
             .filter(|&i| matches!(dynm.entries[i].0, DT_RPATH | DT_RUNPATH))
             .collect();
-        let other_refs = string_refs(elf, p, &dynm, &path_entries);
+        let other_refs = string_refs(elf, env, p, &dynm, &path_entries);
         for &i in &path_entries {
             let (tag, val) = dynm.entries[i];
             let start = strtab.start + val as usize;
@@ -446,7 +468,7 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
                 "dynamic entries compacted",
                 n.min(dynm.entsize * drop.len()),
             );
-            match string_refs(elf, p, &dynm, &drop) {
+            match string_refs(elf, env, p, &dynm, &drop) {
                 Some(refs) => {
                     let used = used_bytes(p, &strtab, &refs);
                     for r in cleared {
@@ -466,7 +488,7 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
         let Some(dynm) = read_dynamic(elf, p)? else {
             return Ok(());
         };
-        match string_refs(elf, p, &dynm, &[]) {
+        match string_refs(elf, env, p, &dynm, &[]) {
             Some(refs) => {
                 let used = used_bytes(p, &strtab, &refs);
                 let n = zero_unused(p, &strtab, &used, 0..strtab.len())?;

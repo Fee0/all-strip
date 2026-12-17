@@ -26,4 +26,7 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
       - run: cargo clippy --workspace --all-targets -- -D warnings
         if: matrix.os == 'ubuntu-latest'
+      # musl's loader, so the musl fixtures run too.
+      - run: sudo apt-get update && sudo apt-get install -y musl
+        if: matrix.os == 'ubuntu-latest'
       - run: cargo test --workspace -- --nocapture

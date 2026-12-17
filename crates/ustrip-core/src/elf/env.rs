@@ -4,7 +4,6 @@ use super::parse::{Elf, PT_DYNAMIC, PT_INTERP, SHT_DYNAMIC, SHT_STRTAB};
 use super::{dynamic, notes};
 use crate::bytes::cstr;
 use crate::env::Env;
-use crate::error::{Error, Result};
 use crate::patcher::Patcher;
 
 /// `.note.android.ident`: name "Android", type 1, descriptor starting with the API level.
@@ -68,40 +67,75 @@ fn from_interp(interp: &[u8]) -> Env {
     }
 }
 
-/// The checks bionic's `ElfReader` makes before it loads a library (`VerifyElfHeader`,
-/// `ReadSectionHeaders`, `ReadDynamicSection` in `linker/linker_phdr.cpp`), on a file that keeps
-/// its section headers. A file without them was stripped on request, with a warning.
-pub(crate) fn check_bionic(out: &[u8]) -> Result<()> {
-    let elf = Elf::parse(out)?;
+/// The first check of bionic's `ElfReader` that `d` fails, among those an edit to a file can
+/// affect (`VerifyElfHeader`, `ReadSectionHeaders`, `ReadDynamicSection` in
+/// `linker/linker_phdr.cpp`): a section header table with entries of the right size, a non-zero
+/// `e_shstrndx`, and a `.dynamic` section header that matches `PT_DYNAMIC` and links to a string
+/// table the file holds. A file without section headers passes: ustrip removes them only when
+/// asked to by name, and warns. The other refusals concern data ustrip never edits.
+pub(crate) fn bionic_problem(d: &[u8]) -> Option<String> {
+    let elf = match Elf::parse(d) {
+        Ok(elf) => elf,
+        Err(e) => return Some(e.to_string()),
+    };
     if elf.shdrs.is_empty() {
-        return Ok(());
+        return None;
     }
-    let fail = |what: &str| {
-        Err(Error::Validation(format!(
-            "Android's linker would refuse the output: {what}"
-        )))
-    };
     if elf.shstrndx == 0 {
-        return fail("e_shstrndx is 0");
+        return Some("e_shstrndx is 0".into());
     }
-    let Some(dynamic) = elf.phdrs.iter().find(|ph| ph.p_type == PT_DYNAMIC) else {
-        return Ok(());
-    };
+    let dynamic = elf.phdrs.iter().find(|ph| ph.p_type == PT_DYNAMIC)?;
     let Some(sh) = elf.shdrs.iter().find(|s| s.sh_type == SHT_DYNAMIC) else {
-        return fail(".dynamic section header missing");
+        return Some(".dynamic section header missing".into());
     };
     if sh.offset != dynamic.offset || sh.size != dynamic.filesz {
-        return fail(".dynamic section header does not match PT_DYNAMIC");
+        return Some(".dynamic section header does not match PT_DYNAMIC".into());
     }
     match elf.shdrs.get(sh.link as usize) {
-        Some(l) if l.sh_type == SHT_STRTAB && sh.link != 0 => Ok(()),
-        _ => fail(".dynamic section does not link to a string table"),
+        Some(l) if sh.link != 0 && l.sh_type == SHT_STRTAB => (l.data.len() as u64 != l.size)
+            .then(|| "the string table of .dynamic extends past the end of the file".into()),
+        _ => Some(".dynamic section does not link to a string table".into()),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Android library fixture with its .dynamic section header shifted by 8 bytes.
+    fn android_lib(shift: u64) -> Vec<u8> {
+        let mut d = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/bin/elf/android-libfix-aarch64.so"
+        ))
+        .unwrap();
+        let le = |d: &[u8], at: usize, n: usize| {
+            d[at..at + n]
+                .iter()
+                .rev()
+                .fold(0u64, |v, &b| v << 8 | u64::from(b))
+        };
+        let (shoff, shnum) = (le(&d, 40, 8) as usize, le(&d, 60, 2) as usize);
+        let at = (0..shnum)
+            .map(|i| shoff + 64 * i)
+            .find(|&at| le(&d, at + 4, 4) == u64::from(SHT_DYNAMIC))
+            .unwrap();
+        let off = le(&d, at + 24, 8) + shift;
+        d[at + 24..at + 32].copy_from_slice(&off.to_le_bytes());
+        d
+    }
+
+    #[test]
+    fn bionic_checks() {
+        assert_eq!(bionic_problem(&android_lib(0)), None);
+        assert_eq!(
+            bionic_problem(&android_lib(8)).as_deref(),
+            Some(".dynamic section header does not match PT_DYNAMIC")
+        );
+        let mut d = android_lib(0);
+        d[62..64].fill(0); // e_shstrndx
+        assert_eq!(bionic_problem(&d).as_deref(), Some("e_shstrndx is 0"));
+    }
 
     #[test]
     fn interpreters() {

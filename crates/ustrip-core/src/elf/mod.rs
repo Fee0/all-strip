@@ -6,7 +6,7 @@ mod notes;
 pub(crate) mod parse;
 mod sections;
 
-pub(crate) use env::check_bionic;
+pub(crate) use env::bionic_problem;
 
 use std::ops::Range;
 
@@ -70,7 +70,7 @@ impl Container for Image {
 
     /// In place, while the section headers still describe the file.
     fn in_place(&mut self, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
-        dynamic::run(&self.elf, p, ctx)?;
+        dynamic::run(&self.elf, self.env, p, ctx)?;
         self.build_id = notes::run(&self.elf, p, ctx)?;
         Ok(())
     }

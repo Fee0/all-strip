@@ -84,7 +84,7 @@ fi
 if want android; then
 echo "== Android (NDK, bionic)"
 # Built for arm64, the main Android ABI; nothing here can run them, so they are checked
-# structurally. The library targets an older API level than the program.
+# structurally. The first library targets an older API level than its program.
 NDK_BIN=/opt/android-ndk/toolchains/llvm/prebuilt/linux-x86_64/bin
 mkdir -p "$W/android"
 "$NDK_BIN/aarch64-linux-android21-clang" -O1 -g -fPIC -shared -Wl,-soname,libfix.so \
@@ -92,6 +92,13 @@ mkdir -p "$W/android"
 cp "$O/elf/android-libfix-aarch64.so" "$W/android/libfix.so"
 "$NDK_BIN/aarch64-linux-android24-clang" -O1 -g -o "$O/elf/android-hello-aarch64" "$S/hello.c" \
     -L"$W/android" -lfix -Wl,-rpath,/home/alice/work/android
+# Built as current apps ship: API 35, packed relocations (Android's format plus RELR) and
+# 16 KiB pages, which Android 15 requires. C++ for the relocations of vtables and typeinfo.
+"$NDK_BIN/aarch64-linux-android35-clang++" -O1 -g -static-libstdc++ \
+    -Wl,--pack-dyn-relocs=android+relr -Wl,-z,max-page-size=16384 \
+    -o "$O/elf/android35-exc-aarch64" "$S/exc.cpp"
+"$NDK_BIN/aarch64-linux-android35-clang" -O1 -g -fPIC -shared -Wl,-soname,libfix.so \
+    -Wl,-z,max-page-size=16384 -o "$O/elf/android35-libfix-aarch64.so" "$S/lib.c"
 fi
 
 if want musl; then

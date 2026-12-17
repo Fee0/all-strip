@@ -281,6 +281,7 @@ fn environment_is_detected() {
         ("elf/musl-libfix.so", Some("unknown")),
         ("elf/android-hello-aarch64", Some("android-24")),
         ("elf/android-libfix-aarch64.so", Some("android-21")),
+        ("elf/android35-exc-aarch64", Some("android-35")),
         ("pe/hello.exe", None),
         ("macho/hello-x86_64", None),
     ] {
@@ -319,10 +320,11 @@ fn android_keeps_section_headers_unless_explicit() {
     }
 }
 
-/// An Android library whose .dynamic section header no longer matches PT_DYNAMIC is refused,
-/// as bionic's linker refuses it (API level 26 and later).
+/// An Android library whose .dynamic section header does not match PT_DYNAMIC (bionic refuses
+/// it from API level 26) can still be stripped: the check judges ustrip's edit, and reports
+/// what the input already got wrong.
 #[test]
-fn android_output_is_checked_like_bionic_does() {
+fn android_input_failing_bionic_checks_is_stripped_with_a_warning() {
     let mut input = fixture("elf/android-libfix-aarch64.so");
     let (shoff, shnum) = shoff_shnum(&input);
     let dynamic = (0..shnum as usize)
@@ -331,9 +333,90 @@ fn android_output_is_checked_like_bionic_does() {
         .expect("no .dynamic section header");
     let off = u64le(&input, dynamic + 24);
     input[dynamic + 24..dynamic + 32].copy_from_slice(&(off + 8).to_le_bytes());
-    let err = ustrip_core::strip(&input, &preset(Preset::Default)).unwrap_err();
+    let (_, report) = strip_with(&input, &preset(Preset::Default));
+    assert!(report.changed());
     assert!(
-        err.to_string().contains("Android's linker would refuse"),
-        "{err}"
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("it did before stripping") && w.contains(".dynamic")),
+        "{:?}",
+        report.warnings
+    );
+}
+
+/// The dynamic entries of a 64-bit little-endian ELF file, without the search paths (`max`
+/// edits those), with the strings DT_NEEDED and DT_SONAME name.
+fn dynamic_linking(d: &[u8]) -> (Vec<(u64, u64)>, Vec<Vec<u8>>) {
+    let (phoff, phnum) = (u64le(d, 32) as usize, u16le(d, 56) as usize);
+    let phdr = |i: usize| phoff + 56 * i;
+    let dynamic = (0..phnum).map(phdr).find(|&ph| u32le(d, ph) == 2).unwrap();
+    let (off, size) = (
+        u64le(d, dynamic + 8) as usize,
+        u64le(d, dynamic + 32) as usize,
+    );
+    let entries: Vec<(u64, u64)> = (off..off + size)
+        .step_by(16)
+        .map(|at| (u64le(d, at), u64le(d, at + 8)))
+        .take_while(|&(tag, _)| tag != 0)
+        .collect();
+    let strtab = entries.iter().find(|e| e.0 == 5).unwrap().1;
+    let strtab = (0..phnum)
+        .map(phdr)
+        .filter(|&ph| u32le(d, ph) == 1)
+        .find(|&ph| (u64le(d, ph + 16)..u64le(d, ph + 16) + u64le(d, ph + 32)).contains(&strtab))
+        .map(|ph| (strtab - u64le(d, ph + 16) + u64le(d, ph + 8)) as usize)
+        .unwrap();
+    let names = entries
+        .iter()
+        .filter(|e| e.0 == 1 || e.0 == 14)
+        .map(|e| {
+            d[strtab + e.1 as usize..]
+                .iter()
+                .copied()
+                .take_while(|&b| b != 0)
+                .collect()
+        })
+        .collect();
+    let kept = entries
+        .into_iter()
+        .filter(|e| e.0 != 15 && e.0 != 29)
+        .collect();
+    (kept, names)
+}
+
+/// Android programs cannot be run here, so this stands in: under `max` everything bionic links
+/// with is unchanged (dynamic entries apart from the search paths, the names they refer to, and
+/// the dynamic symbol names), and the result still passes the checks bionic makes.
+#[test]
+fn android_dynamic_linking_data_is_unchanged() {
+    for f in [
+        "elf/android-hello-aarch64",
+        "elf/android-libfix-aarch64.so",
+        "elf/android35-exc-aarch64",
+        "elf/android35-libfix-aarch64.so",
+    ] {
+        let input = fixture(f);
+        let (out, report) = strip_with(&input, &preset(Preset::Max));
+        assert!(report.changed(), "{f}");
+        assert_eq!(dynamic_linking(&out), dynamic_linking(&input), "{f}");
+        let dynsyms = |d: &[u8]| -> Vec<String> {
+            object::File::parse(d)
+                .unwrap()
+                .dynamic_symbols()
+                .map(|s| s.name().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(dynsyms(&out), dynsyms(&input), "{f}");
+    }
+    // The packed Android relocation tags no longer stop elf.dynstr-slack.
+    let (_, report) = strip_with(
+        &fixture("elf/android35-exc-aarch64"),
+        &preset(Preset::Default),
+    );
+    assert!(
+        !report.skipped.iter().any(|s| s.pass == "elf.dynstr-slack"),
+        "{:?}",
+        report.skipped
     );
 }

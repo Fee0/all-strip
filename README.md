@@ -174,8 +174,9 @@ Object files, core dumps and static archives are rejected.
 **Target environments.** Most passes remove data no loader reads, which is safe on every system. The few that touch what a loader reads or checks depend on which loader runs the file, so ustrip detects it from the file and reports it as `env`:
 
 - ELF: from the NDK's `.note.android.ident` note (with the API level), the program interpreter, the C library in `DT_NEEDED`, glibc's ABI tag note and the OS/ABI byte. The values are `linux-glibc`, `linux-musl`, `android` or `android-<api>`, `freebsd`, `static` (no dynamic loader at all) and `unknown`.
-- On Android, `elf.section-headers` declines: bionic's linker refuses libraries without section headers and reads them when it starts a program itself. Every Android output is also checked the way bionic's linker checks what it loads (`e_shstrndx`, and a `.dynamic` section header that matches `PT_DYNAMIC` and links to a string table).
-- musl needs no exceptions; the musl fixtures run in the Linux suite.
+- On Android, `elf.section-headers` declines: bionic's linker refuses libraries without section headers and reads them when it starts a program itself. `elf.dynstr-slack` knows Android's packed relocation tags (`DT_ANDROID_RELA` and others), which mean nothing elsewhere.
+- Every changed Android output gets the checks of bionic's linker that an edit can affect: the section header entry size, a non-zero `e_shstrndx`, and a `.dynamic` section header that matches `PT_DYNAMIC` and links to a string table the file holds. An output fails only if its input passed; an input that already fails gets a warning. Nothing has been run on an Android device; the tests check instead that everything bionic links with is unchanged.
+- musl: no pass needed an exception, and the musl fixtures run unchanged after stripping in the Linux suite (`test-linux.sh` installs musl's loader, so it needs network access).
 - PE and Mach-O have no environment detection yet.
 
 ## Development

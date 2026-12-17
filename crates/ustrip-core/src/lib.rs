@@ -66,8 +66,19 @@ pub fn strip(input: &[u8], config: &Config) -> Result<(Vec<u8>, Report)> {
     if report.changed() && config.validates() {
         validate::check_preserved(input, p.bytes(), preserved, p.allowed())?;
         validate::check_parses(p.bytes(), format)?;
+        // Android's linker refuses files that fail its checks. Judge ustrip's edit, not the
+        // input: an input that already fails gets a warning, not a refusal.
         if report.env.is_some_and(Env::is_android) {
-            elf::check_bionic(p.bytes())?;
+            if let Some(why) = elf::bionic_problem(p.bytes()) {
+                if elf::bionic_problem(input).is_none() {
+                    return Err(Error::Validation(format!(
+                        "Android's linker would refuse the output: {why}"
+                    )));
+                }
+                report.warnings.push(format!(
+                    "Android's linker refuses this file (it did before stripping): {why}"
+                ));
+            }
         }
     }
     let out = if report.changed() {
