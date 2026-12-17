@@ -208,17 +208,23 @@ A file that does not tell is `unknown`. The slices of a fat Mach-O file are merg
 
 ```sh
 cargo test --workspace         # unit tests, fixture tests, run-equivalence for fixtures this host can run
-sh tests/docker/test-linux.sh  # the same on Linux (prefix MSYS_NO_PATHCONV=1 in Git Bash)
+sh tests/docker/test-linux.sh  # the same on Linux, plus external readers (prefix MSYS_NO_PATHCONV=1 in Git Bash)
 ```
 
-`test-linux.sh` installs musl's loader in the container so that the musl fixtures run; this needs network access. The CI workflow does the same on Linux.
+`test-linux.sh` installs musl's loader, llvm, binutils and elfutils in the container, so that the musl fixtures run and the external readers check runs (`USTRIP_READERS=1`); this needs network access. The CI workflow installs musl on Linux. A host that should run a fixture but lacks its loader fails the tests; `USTRIP_SKIP_HOSTS=linux-x86_64-musl` skips those fixtures on purpose.
 
 **Fixtures.** The fixtures in `tests/fixtures/bin` are small programs: C, C++ with exceptions, Rust, Go, a shared library, static, cross-architecture, Android (NDK, API 21 to 35) and musl, signed, and with an overlay. They are built by a user named `alice`, so leftover build paths are easy to find.
 
 - `tests/fixtures/build.sh` builds them in the `tests/docker/fixtures.Dockerfile` image, which includes the Android NDK. Section names build only those sections, for example `build.sh android musl`.
 - `tests/fixtures/build-msvc.ps1` builds the MSVC fixtures.
 
-**What the tests check.** Every fixture is stripped with every preset and with every applicable pass alone, and each result must be a fixed point: a second run changes nothing. Every stripped fixture that the host can run is then run next to the original, and their stdout and exit codes must match, plus stderr for the safe and tooling passes. Locally this has been checked on Linux (Docker) and Windows. The CI workflow also runs it on macOS, x86_64 and arm64, but it has not run yet, so Mach-O support is so far verified only structurally (object and llvm-objdump parse every output).
+**What the tests check.**
+
+- **Fixed points and run-equivalence.** Every fixture is stripped with every preset and with every applicable pass alone, and each result must be a fixed point: a second run changes nothing. Every stripped fixture the host can run is then run next to the original, and their stdout and exit codes must match, plus stderr for the safe and tooling passes. Every fixture for the host must run at least once, and the manifest must list exactly the fixture files. Locally this has been checked on Linux (Docker) and Windows. The CI workflow also runs it on macOS, x86_64 and arm64, but it has not run yet, so Mach-O support is so far verified only structurally.
+- **What the loader reads** (`tests/loader`). Every input is stripped under every config of the golden matrix: the presets, all passes, and each pass alone in each mode, 3,162 combinations. The test then compares what a loader reads before and after: the mapped image byte by byte, by address, and the entry point, segment and section tables, dynamic entries and their strings, symbol versions, imports, data directories, load commands, dyld binding data and the external and indirect symbols. It parses these with its own small parsers, not ustrip's. A change counts only if a pass that reported a change made it, and `MAY_CHANGE` lists what each pass may touch. This covers the fixtures no host runs (Android, aarch64, ppc64be, i686), and the test also checks that the report says truthfully whether anything changed. A second test corrupts stripped outputs where the loader reads and requires the check to notice.
+- **Leftover build paths** (`tests/leaks.rs`). After `--preset max`, the build user's name may survive only where the test lists it, searched as UTF-8 and UTF-16.
+- **Second opinions** (`tests/readers.rs`, in `test-linux.sh`). `llvm-readobj --all`, `readelf -a` and `eu-elflint` must not complain about a stripped file in ways they did not about its input. Complaints already found are listed with their cause in `KNOWN`; when one is fixed, its entry fails as stale.
+- **Golden hashes** (`tests/golden.rs`). These pin every output and report, so refactoring cannot change behaviour unnoticed.
 
 **Real binaries and privacy.** Three more scripts check ustrip outside the fixtures:
 
