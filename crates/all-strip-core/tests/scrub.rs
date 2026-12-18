@@ -184,3 +184,138 @@ fn headerless_elf_keeps_runpath() {
     );
     assert_eq!(once, twice);
 }
+
+/// Rust source paths lose the user name and Cargo's directories also where a `src` component is
+/// not a crate's (`~/src/...`) and where a registry crate keeps `lib.rs` at its root. Checked
+/// through the whole pass: once the Rust heuristic has filled part of a home prefix, the
+/// home-prefix scrub that follows no longer finds it.
+#[test]
+fn rust_source_paths_lose_user_and_registry_host() {
+    // (path written into the input, what it must become)
+    let cases: [(&[u8], &[u8]); 3] = [
+        (
+            b"/home/alice/src/mylib/lib.rs",
+            b"////////////src/mylib/lib.rs",
+        ),
+        (
+            b"/home/alice/.cargo/registry/src/priv.example.com-0123456789abcdef/foo-1.0.0/lib.rs",
+            b"//////////////////////////////////////////////////////////////////foo-1.0.0/lib.rs",
+        ),
+        (
+            b"/usr/local/cargo/registry/src/priv.example.com-0123456789abcdef/foo-1.0.0/lib.rs",
+            b"/usr/local/cargo////////////////////////////////////////////////foo-1.0.0/lib.rs",
+        ),
+    ];
+    let mut input = fixture("elf/rhello");
+    // Same-length overwrites of standard library panic locations in .rodata, far apart.
+    let mut at = 0;
+    let mut placed = Vec::new();
+    for (path, want) in cases {
+        at = (at..input.len() - path.len())
+            .find(|&i| {
+                input[i..].starts_with(b"/rustc/")
+                    && input[i..i + path.len()]
+                        .iter()
+                        .all(|b| (0x21..0x7f).contains(b))
+            })
+            .unwrap();
+        input[at..at + path.len()].copy_from_slice(path);
+        placed.push((at, want));
+        at += 256;
+    }
+    let (out, _) = strip_with(&input, &only(&["scrub.paths"]));
+    for (at, want) in placed {
+        assert_eq!(
+            String::from_utf8_lossy(&out[at..at + want.len()]),
+            String::from_utf8_lossy(want)
+        );
+    }
+}
+
+const MODINFO_START: &[u8] = b"\x30\x77\xaf\x0c\x92\x74\x08\x02\x41\xe1\xc1\x07\xe6\xd6\x18\xe6";
+const MODINFO_END: &[u8] = b"\xf9\x32\x43\x31\x86\x18\x20\x72\x00\x82\x42\x10\x41\x16\xd8\xf2";
+
+/// (offset, length) of every Go module information body between the sentinels.
+fn modinfo_bodies(d: &[u8]) -> Vec<(usize, usize)> {
+    (0..d.len())
+        .filter(|&i| d[i..].starts_with(MODINFO_START))
+        .filter_map(|i| {
+            let b = i + MODINFO_START.len();
+            let len = d[b..].windows(16).position(|w| w == MODINFO_END)?;
+            Some((b, len))
+        })
+        .collect()
+}
+
+/// Both copies of the module information (the build info header's and runtime.modinfo's in
+/// read-only data) are blanked although path scrubbing rewrote the read-only copy first, with an
+/// explicit --scrub-path and with a home directory in a build setting (auto mode).
+#[test]
+fn go_module_info_is_blanked_after_path_scrubbing() {
+    for f in GO.into_iter().chain(["macho/gohello-x86_64"]) {
+        let input = fixture(f);
+        assert_eq!(modinfo_bodies(&input).len(), 2, "{f}");
+        let mut explicit = only(&["scrub.paths", "go.buildinfo"]);
+        explicit
+            .add_scrub_path("example.com/alice", "example.com/x")
+            .unwrap();
+        // A home directory in both copies, same length as what it replaces.
+        let mut home = input.clone();
+        for (b, _) in modinfo_bodies(&input) {
+            let at = b + home[b..]
+                .windows(14)
+                .position(|w| w == b"-buildmode=exe")
+                .unwrap();
+            home[at..at + 14].copy_from_slice(b"/home/bob/x.go");
+        }
+        for (input, cfg) in [
+            (&input, explicit),
+            (&home, only(&["scrub.paths", "go.buildinfo"])),
+        ] {
+            let (out, report) = strip_with(input, &cfg);
+            for (b, len) in modinfo_bodies(&out) {
+                assert!(
+                    out[b..b + len].iter().all(|&c| c == b'\n'),
+                    "{f}: module information left at {b:#x}: {}",
+                    String::from_utf8_lossy(&out[b..b + len])
+                );
+            }
+            assert!(
+                report
+                    .changes
+                    .iter()
+                    .any(|c| c.pass == "go.buildinfo" && c.what == "Go module information blanked"),
+                "{f}: {:?}",
+                report.changes
+            );
+        }
+    }
+}
+
+/// A sentinel-delimited body in read-only data that is not the header's copy (another Go
+/// binary's, kept as data) stays, and the report says only the header's copy was blanked.
+#[test]
+fn go_module_info_report_names_what_was_blanked() {
+    for f in GO {
+        let mut input = fixture(f);
+        // The first copy is runtime.modinfo's in read-only data, the second the header's.
+        let (b, len) = modinfo_bodies(&input)[0];
+        let at = b + input[b..b + len]
+            .windows(5)
+            .position(|w| w == b"GOOS=")
+            .unwrap();
+        input[at + 5] = b'z';
+        let (out, report) = strip_with(&input, &only(&["go.buildinfo"]));
+        assert_eq!(out[b..b + len], input[b..b + len], "{f}");
+        let c = report
+            .changes
+            .iter()
+            .find(|c| c.pass == "go.buildinfo")
+            .unwrap();
+        assert!(
+            c.what.contains("build info header") && c.what.contains("runtime.modinfo"),
+            "{f}: {}",
+            c.what
+        );
+    }
+}

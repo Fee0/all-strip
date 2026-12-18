@@ -100,10 +100,10 @@ fn note_align(elf: &Elf, p: &Patcher, ph_at: usize) -> u64 {
     }
 }
 
-/// Runs the in-place note passes. Returns the build-id descriptor range when its replacement
+/// Runs the in-place note passes. Returns the build-id descriptor ranges when their replacement
 /// must be derived from the final output (`hash` mode).
-pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<Option<Range<usize>>> {
-    let mut deferred = None;
+pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<Vec<Range<usize>>> {
+    let mut deferred = Vec::new();
     for note in loaded_notes(elf, p) {
         let gnu = note.name == b"GNU";
         let desc_len = note.desc.len();
@@ -117,7 +117,7 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<Option<Range<usi
                     let n = p.overwrite(note.desc.start, &hash::random_bytes(desc_len))?;
                     ctx.change(PassId::ElfBuildId, "build-id replaced with random bytes", n);
                 }
-                BuildIdMode::Hash => deferred = Some(note.desc.clone()),
+                BuildIdMode::Hash => deferred.push(note.desc.clone()),
             }
         } else if note.name == b"FDO"
             && note.ntype == NT_FDO_PACKAGING_METADATA
@@ -162,10 +162,24 @@ pub fn run(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<Option<Range<usi
     Ok(deferred)
 }
 
-/// Replaces the build-id with a hash of the final output (computed with the field zeroed).
-pub fn finalize_build_id(p: &mut Patcher, ctx: &mut Ctx, desc: Range<usize>) -> Result<()> {
-    let digest = hash::digest_excluding(p.bytes(), std::slice::from_ref(&desc));
-    let n = p.overwrite(desc.start, &hash::stretch(&digest, desc.len()))?;
+/// Replaces every build-id with a hash of the final output (computed without the build-ids).
+///
+/// `kept` are the descriptors that lie in the preserved prefix, which never moves. A note after
+/// it (in a loaded section that no segment covers) may have moved with the rebuilt tail, or
+/// gone: those are found again in the output.
+pub fn finalize_build_id(p: &mut Patcher, ctx: &mut Ctx, kept: &[Range<usize>]) -> Result<()> {
+    let mut descs = kept.to_vec();
+    let out = Elf::parse(p.bytes())?;
+    for note in loaded_notes(&out, p) {
+        if note.name == b"GNU" && note.ntype == NT_GNU_BUILD_ID && !descs.contains(&note.desc) {
+            descs.push(note.desc);
+        }
+    }
+    let digest = hash::digest_excluding(p.bytes(), &descs);
+    let mut n = 0;
+    for desc in &descs {
+        n += p.overwrite(desc.start, &hash::stretch(&digest, desc.len()))?;
+    }
     ctx.change(
         PassId::ElfBuildId,
         "build-id replaced with a hash of the stripped output",

@@ -4,7 +4,7 @@
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha384};
 
-use super::parse::{LC_CODE_SIGNATURE, MachO, Segment};
+use super::parse::{LC_CODE_SIGNATURE, MachO};
 use crate::bytes::{Endian, align_up};
 use crate::ctx::Ctx;
 use crate::env::Env;
@@ -153,7 +153,6 @@ pub(super) fn remove(
     m: &mut MachO,
     p: &mut Patcher,
     ctx: &mut Ctx,
-    segs: &[Segment],
     env: Env,
 ) -> Result<Option<usize>> {
     let mut truncate_at = None;
@@ -189,7 +188,10 @@ pub(super) fn remove(
         let size = m.cmds.remove(i).data.len();
         if sig.end + 16 >= p.len() && others_end <= o {
             truncate_at = Some(o);
-            if let Some(le) = segs.iter().find(|s| s.name == b"__LINKEDIT") {
+            // From the commands as they are now: earlier passes may have removed some, so an
+            // index parsed from the input could name another command.
+            let linkedit = m.segments().into_iter().find(|s| s.name == b"__LINKEDIT");
+            if let Some(le) = linkedit {
                 let Some(filesize) = (o as u64).checked_sub(le.fileoff) else {
                     return Err(malformed("Mach-O", "code signature lies before __LINKEDIT"));
                 };

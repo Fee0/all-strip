@@ -128,7 +128,7 @@ impl Container for Image {
         linkedit::drop_tables(m, p, ctx)?;
         uuid::set(m, ctx);
         commands::edit(m, ctx);
-        let truncate_at = sig::remove(m, p, ctx, &self.segs, self.env)?;
+        let truncate_at = sig::remove(m, p, ctx, self.env)?;
         commands::write_back(m, p, ctx, &self.segs)?;
         if let Some(at) = truncate_at {
             p.replace_tail(at, &[]);

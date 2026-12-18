@@ -12,7 +12,7 @@ use super::parse::{DIR_SECURITY, Pe, SCN_MEM_DISCARDABLE, Section, coff_hdr, opt
 const FILE_LINE_NUMS_STRIPPED: u16 = 0x0004;
 const FILE_LOCAL_SYMS_STRIPPED: u16 = 0x0008;
 const FILE_DEBUG_STRIPPED: u16 = 0x0200;
-use crate::bytes::{align_up, span};
+use crate::bytes::align_up;
 use crate::ctx::Ctx;
 use crate::error::Result;
 use crate::pass::PassId;
@@ -111,14 +111,7 @@ impl TailPlan {
         let len = data.len();
         let image_end = pe.image_end().min(len);
         let cert = pe.cert(data);
-        let symtab = (pe.symtab_ptr != 0).then(|| {
-            // The symbols, then the string table, which starts with its own size.
-            let syms = u64::from(pe.nsyms) * 18;
-            let strsize = crate::bytes::Endian::Little
-                .u32(data, (u64::from(pe.symtab_ptr) + syms) as usize)
-                .unwrap_or(0);
-            span(pe.symtab_ptr.into(), syms + u64::from(strsize.max(4)), len)
-        });
+        let symtab = pe.symtab(data);
         let syms_on = ctx.on(PassId::PeCoffSymbols);
         let drop_cert = cert.is_some() && ctx.on(PassId::PeAuthenticode);
         let drop_overlay = ctx.on(PassId::PeOverlay);
@@ -160,8 +153,9 @@ impl TailPlan {
         let symtab_in_data = symtab.as_ref().is_some_and(|r| {
             r.start < pe.size_of_headers as usize
                 || pe.sections.iter().any(|s| {
-                    s.raw.start < r.end
-                        && r.start < s.raw.end
+                    let m = s.mapped(s.raw_size, len);
+                    m.start < r.end
+                        && r.start < m.end
                         && !is_debug_section(&s.name)
                         && !holds_symtab(pe, s)
                 })
@@ -343,12 +337,14 @@ fn pieces(
     let len = data.len();
     let mut marks: Vec<(usize, Piece)> = vec![(image_end, Piece::Overlay)];
     for (r, kind) in [(symtab, Piece::Symtab), (cert, Piece::Cert)] {
-        if let Some(r) = r.filter(|r| r.start >= image_end) {
+        if let Some(r) = r.filter(|r| r.start >= image_end && !r.is_empty()) {
             marks.push((r.start, kind));
             marks.push((r.end, Piece::Overlay));
         }
     }
-    marks.sort_by_key(|m| m.0);
+    // Where one piece ends and the next starts, the end (an overlay mark) comes first, so the
+    // piece that starts there runs to its own end.
+    marks.sort_by_key(|m| (m.0, m.1 != Piece::Overlay));
     let mut pieces = Vec::new();
     for (k, &(start, kind)) in marks.iter().enumerate() {
         let end = marks.get(k + 1).map(|m| m.0).unwrap_or(len).min(len);
@@ -457,6 +453,29 @@ mod tests {
                 (160..200, Piece::Cert),
                 (200..220, Piece::Overlay),
             ]
+        );
+        // A piece that starts where another ends, in either order.
+        assert_eq!(
+            pieces(&[0; 220], 100, Some(&(150..200)), Some(&(100..150))),
+            vec![
+                (100..150, Piece::Cert),
+                (150..200, Piece::Symtab),
+                (200..220, Piece::Overlay),
+            ]
+        );
+        assert_eq!(
+            pieces(&[0; 220], 100, Some(&(100..150)), Some(&(150..200))),
+            vec![
+                (100..150, Piece::Symtab),
+                (150..200, Piece::Cert),
+                (200..220, Piece::Overlay),
+            ]
+        );
+        // An empty certificate table (an offset with size 0) is no piece: the overlay around it
+        // stays overlay.
+        assert_eq!(
+            pieces(&[1; 220], 100, None, Some(&(150..150))),
+            vec![(100..220, Piece::Overlay)]
         );
         // A symbol table inside the image is not a tail piece.
         assert_eq!(

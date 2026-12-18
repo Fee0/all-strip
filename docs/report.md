@@ -46,6 +46,9 @@
       }
     },
     { "file": "notes.txt", "error": "unsupported input: not an ELF, PE or Mach-O file" }
+  ],
+  "skipped_files": [
+    { "file": "dist/README.md", "reason": "unsupported input: not an ELF, PE or Mach-O file" }
   ]
 }
 ```
@@ -57,7 +60,8 @@
 | `schema` | integer | Version of this layout. It grows on incompatible changes; new fields can appear without a bump. |
 | `astrip` | string | astrip version. |
 | `config` | object | The configuration of the run; see below. |
-| `files` | array | One entry per input file, in command-line order. |
+| `files` | array | One entry per input file, in command-line order. A directory's files follow in file-name order, depth first. |
+| `skipped_files` | array | Each `{file, reason}`: a file that was passed over without an attempt to strip it. These are files found in a directory, or named with `--skip-unsupported`, that are not ELF, PE or Mach-O executables or libraries, and symbolic links and special files inside a directory. |
 
 ## Configuration
 
@@ -66,7 +70,7 @@
 | `file` | string or null | The `--config` file as given on the command line, or `null` without one. |
 | `sha256` | string or null | SHA-256 of the config file's bytes, in hex. |
 | `flags` | integer | How many pass-selection flags (`--preset`, `--only`, `-e`, `-d`, `--force`, `-m`, `--scrub-path`) the command line added. |
-| `effective` | object | The resulting settings, in the form `--print-config` writes: `version`, `only` (every enabled pass), `force`, `modes` (where they differ from the default) and `scrub-path` (while `scrub.paths` runs). |
+| `effective` | object | The resulting settings, in the form `--print-config` writes: `version`, `only` (every enabled pass), `force`, `modes` (of passes that run, where they differ from the default) and `scrub-path` (while `scrub.paths` runs). |
 | `warnings` | array of strings | Settings that had no effect: a mode for a pass that is off, scrub paths while `scrub.paths` is off, a scrub path that no file contained. |
 
 ## File entry

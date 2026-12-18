@@ -34,7 +34,7 @@ Passes also decline on their own when they would break the binary at hand. For e
 | `elf.section-headers` | tooling | on | Remove the section header table and .shstrtab (kept unless forced where something reads them at run time: Android, Qt 5 plugins, Rust proc-macros, and libraries for an unidentified C library). | Section inventory and section names |
 | `elf.dynstr-slack` | safe | on | Zero .dynstr bytes that no dynamic entry, symbol or version record references. | Stale strings in .dynstr, such as old RPATHs left by patchelf |
 | `elf.trailing-data` | risky | off | Truncate bytes that no segment or section covers (breaks self-extracting payloads). | Data appended after the last segment and section |
-| `elf.rpath` | risky | off | Drop absolute RPATH/RUNPATH components, or the whole entry, and zero the string (an RPATH next to RUNPATH, which the loader ignores, goes whole). Modes: `drop-absolute`, `remove` (default `drop-absolute`). | Build directories and user names in RPATH/RUNPATH |
+| `elf.rpath` | risky | off | Drop absolute RPATH/RUNPATH components, or the whole entry, and zero the string (relative and empty components stay: glibc reads an empty one as the current directory; an RPATH next to RUNPATH, which the loader ignores, goes whole). Modes: `drop-absolute`, `remove` (default `drop-absolute`). | Build directories and user names in RPATH/RUNPATH |
 | `elf.abi-note` | tooling | on | Zero the kernel version in the ABI tag note. | Minimum kernel version from the toolchain (.note.ABI-tag) |
 | `elf.gnu-property` | risky | off | Neutralise .note.gnu.property and PT_GNU_PROPERTY (disables shadow stack, BTI and GCS; where GCS is enforced, glibc refuses unmarked objects). | CET/BTI marking and ISA level (compiler flags) |
 
@@ -46,7 +46,7 @@ Passes also decline on their own when they would break the binary at hand. For e
 | `pe.dos-stub` | safe | on | Replace a linker's DOS header and stub with Microsoft's (e_lfanew, reserved words and any other data there kept). | Linker family via a custom or non-standard DOS stub |
 | `pe.timestamp` | tooling | on | Replace the COFF TimeDateStamp (a hash of the output keeps DLL bound-import checks meaningful). Modes: `hash`, `zero` (default `hash`). | Build time in the COFF header |
 | `pe.dir-timestamps` | safe | on | Zero the timestamps in those directories. | Build time in export, resource, debug, load-config and delay-import structures |
-| `pe.debug-directory` | tooling | on | Remove debug directory entries and zero their payloads (the CET entry is kept; backtraces then cannot find the PDB to name functions). | PDB path (often with user name), PDB GUID/age, POGO and VC feature data, REPRO hash |
+| `pe.debug-directory` | tooling | on | Remove debug directory entries and zero their loaded payloads (the CET entry is kept; backtraces then cannot find the PDB to name functions). | PDB path (often with user name), PDB GUID/age, POGO and VC feature data, REPRO hash |
 | `pe.linker-version` | safe | on | Set the linker version to 14.0 (0.0 breaks Authenticode on Windows 7). | Linker family and version |
 | `pe.coff-symbols` | tooling | on | Remove the COFF symbol and string tables and MinGW .debug_* sections (backtraces a MinGW program prints itself then name no functions). | Function and file names from MinGW/GCC builds, DWARF debug info |
 | `pe.checksum` | safe | on | Recompute the optional-header checksum (only when it was non-zero, unless forced). | A stale checksum shows the file was edited after linking |

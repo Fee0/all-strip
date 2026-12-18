@@ -113,7 +113,8 @@ pub struct Section {
 
 #[derive(Clone, Debug)]
 pub struct Segment {
-    /// Index into `MachO::cmds`.
+    /// Index into `MachO::cmds` when the segments were read; stale once a command before it
+    /// is removed.
     pub cmd: usize,
     pub name: Vec<u8>,
     pub fileoff: u64,

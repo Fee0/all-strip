@@ -27,6 +27,7 @@ pub mod opt_hdr {
     pub const IMAGE_BASE_PE32PLUS: usize = 24;
     pub const IMAGE_BASE_PE32: usize = 28;
     pub const SECTION_ALIGNMENT: usize = 32;
+    pub const FILE_ALIGNMENT: usize = 36;
     pub const IMAGE_VERSION: usize = 44;
     pub const SIZE_OF_IMAGE: usize = 56;
     pub const SIZE_OF_HEADERS: usize = 60;
@@ -72,13 +73,38 @@ pub struct Section {
     pub raw_size: u32,
     pub raw_ptr: u32,
     pub chars: u32,
-    /// The part of the raw data that the file holds; `0..0` without raw data.
+    /// Where the loader reads the raw data from (see [`load_ptr`]).
+    pub load_ptr: u32,
+    /// The part of the raw data that the file holds, as the header declares it; `0..0` without
+    /// raw data. What removes or zeroes a section's data uses this range.
     pub raw: Range<usize>,
+}
+
+/// Where Windows reads a section's raw data from: PointerToRawData rounded down to a multiple of
+/// 0x200, whatever the FileAlignment (observed with 0x200, 0x400 and 0x1000). Below 0x200 (low
+/// alignment, where the file layout matches the memory layout) it is taken as it is.
+pub fn load_ptr(raw_ptr: u32, file_alignment: u32) -> u32 {
+    if file_alignment >= 0x200 {
+        raw_ptr & !0x1ff
+    } else {
+        raw_ptr
+    }
 }
 
 impl Section {
     pub fn raw_end(&self) -> usize {
         self.raw.end
+    }
+    /// The file bytes the loader maps for the first `size` bytes of the declared raw data
+    /// (`raw_size` for all of it), as far as the file holds them: they start at the section's
+    /// `load_ptr`, before PointerToRawData when that is not a multiple of 0x200. (Windows also
+    /// maps up to the declared end rounded up to the FileAlignment; that slack is not counted.)
+    pub fn mapped(&self, size: u32, file_len: usize) -> Range<usize> {
+        if self.raw_size == 0 {
+            return 0..0;
+        }
+        let lead = u64::from(self.raw_ptr - self.load_ptr);
+        span(self.load_ptr.into(), lead + u64::from(size), file_len)
     }
     pub fn mem_end(&self) -> u32 {
         self.va.saturating_add(self.vsize.max(self.raw_size))
@@ -147,6 +173,7 @@ impl Pe {
         slice(d, table, nsections * 40)
             .map_err(|_| malformed(F, "section table past end of file"))?;
         let strtab = symtab_ptr as usize + nsyms as usize * 18;
+        let file_alignment = LE.u32(d, opt + opt_hdr::FILE_ALIGNMENT)?;
         let mut sections = Vec::with_capacity(nsections);
         for i in 0..nsections {
             let at = table + i * 40;
@@ -171,6 +198,7 @@ impl Pe {
                 raw_size,
                 raw_ptr,
                 chars: LE.u32(d, at + 36)?,
+                load_ptr: load_ptr(raw_ptr, file_alignment),
                 raw: if raw_size == 0 {
                     0..0
                 } else {
@@ -241,7 +269,25 @@ impl Pe {
             .map(|(at, off, size)| (at, span(off.into(), size.into(), d.len())))
     }
 
-    /// File offset of an RVA, if `len` bytes from it are backed by file data.
+    /// The COFF symbol table and the string table after it, as far as the file holds them.
+    pub fn symtab(&self, d: &[u8]) -> Option<Range<usize>> {
+        (self.symtab_ptr != 0).then(|| {
+            // The string table starts with its own size.
+            let syms = u64::from(self.nsyms) * 18;
+            let strsize = LE
+                .u32(d, (u64::from(self.symtab_ptr) + syms) as usize)
+                .unwrap_or(0);
+            span(
+                self.symtab_ptr.into(),
+                syms + u64::from(strsize.max(4)),
+                d.len(),
+            )
+        })
+    }
+
+    /// File offset of an RVA, if `len` bytes from it are backed by file data, as the loader maps
+    /// it: a section from its [`Section::load_ptr`]. Only the declared raw size counts as backed
+    /// (the loader maps a little more), so this errs towards no answer.
     pub fn rva_to_off(&self, rva: u32, len: u32) -> Option<usize> {
         if rva < self.size_of_headers && rva.checked_add(len)? <= self.size_of_headers {
             return Some(rva as usize);
@@ -249,7 +295,7 @@ impl Pe {
         self.sections.iter().find_map(|s| {
             let rel = rva.checked_sub(s.va)?;
             if rel.checked_add(len)? <= s.raw_size && rel < s.vsize.max(s.raw_size) {
-                Some(s.raw_ptr as usize + rel as usize)
+                Some(s.load_ptr as usize + rel as usize)
             } else {
                 None
             }

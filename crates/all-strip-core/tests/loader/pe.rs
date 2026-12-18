@@ -93,6 +93,7 @@ pub fn view(d: &[u8]) -> Option<View<'_>> {
     }
 
     let table = opt + opt_size;
+    let file_alignment = r.u32(opt + 36)?;
     for i in 0..nsect {
         let at = table + 40 * i;
         let raw_name = r.bytes(at, 8)?;
@@ -116,13 +117,26 @@ pub fn view(d: &[u8]) -> Option<View<'_>> {
             format!("section {rva:#x}"),
             format!("size {vsize:#x} characteristics {chars:#x}"),
         );
-        let len = if vsize == 0 {
-            raw_size
+        // Windows reads a section from PointerToRawData rounded down to 0x200 (unless the file
+        // alignment is lower), up to the declared end (rounded up to the file alignment, which
+        // the view leaves out).
+        let from = if file_alignment >= 0x200 {
+            raw_ptr & !0x1ff
         } else {
-            raw_size.min(vsize)
+            raw_ptr
         };
-        let end = (raw_ptr + len).min(d.len() as u64);
-        if let Some(data) = d.get(raw_ptr as usize..end as usize) {
+        let declared = if raw_size == 0 {
+            0
+        } else {
+            raw_size + raw_ptr - from
+        };
+        let len = if vsize == 0 {
+            declared
+        } else {
+            declared.min(vsize)
+        };
+        let end = (from + len).min(d.len() as u64);
+        if let Some(data) = d.get(from as usize..end as usize) {
             v.image.push((rva, data));
         }
         v.region(format!("section {name}"), rva..rva + vsize.max(raw_size));

@@ -175,12 +175,22 @@ impl SectionPlan {
         let mut forced: Vec<(PassId, String)> = Vec::new();
 
         // Sections that start inside the image keep their place; the preserved prefix extends to
-        // cover them completely.
+        // cover them completely, and with them any section that starts inside one of them (in
+        // order of offset, so a chain of overlapping sections is covered in one sweep).
         let mut fixed_end = image_end;
-        for s in elf.shdrs.iter().skip(1) {
-            if s.data.start < image_end && !s.data.is_empty() {
-                fixed_end = fixed_end.max(s.data.end);
+        let mut by_start: Vec<&Range<usize>> = elf
+            .shdrs
+            .iter()
+            .skip(1)
+            .map(|s| &s.data)
+            .filter(|d| !d.is_empty())
+            .collect();
+        by_start.sort_by_key(|d| d.start);
+        for d in by_start {
+            if d.start >= fixed_end {
+                break;
             }
+            fixed_end = fixed_end.max(d.end);
         }
         // A section in the preserved prefix that no segment covers (between the segments of a
         // file patchelf grew, or before RISC-V's unloaded attributes segment) can still go:
@@ -602,6 +612,21 @@ impl Rebuild {
                     } else {
                         remap(old)
                     };
+                    if new != old {
+                        p.set_u16(at, new as u16)?;
+                    }
+                }
+            }
+            // A kept .symtab in the preserved prefix stays where it is; the tail loop below
+            // renumbers only the ones it moves.
+            for (i, s) in elf.shdrs.iter().enumerate() {
+                if remove[i] || s.sh_type != SHT_SYMTAB || !in_fixed(s, fixed_end) {
+                    continue;
+                }
+                for k in 0..s.data.len() / ent {
+                    let at = s.data.start + k * ent + shndx_at;
+                    let old = u32::from(p.u16(at)?);
+                    let new = remap(old);
                     if new != old {
                         p.set_u16(at, new as u16)?;
                     }

@@ -530,6 +530,86 @@ fn code_signature_removal_truncates_and_fixes_linkedit() {
     assert_eq!((off + size) as usize, out.len());
 }
 
+/// A 64-bit little-endian Mach-O with its load command number `from` moved to number `to`.
+fn move_cmd(d: &[u8], from: usize, to: usize) -> Vec<u8> {
+    let mut list: Vec<Vec<u8>> = cmds(d)
+        .into_iter()
+        .map(|(_, at)| d[at..at + u32le(d, at + 4) as usize].to_vec())
+        .collect();
+    let moved = list.remove(from);
+    list.insert(to, moved);
+    let mut out = d.to_vec();
+    let area = list.concat();
+    out[32..32 + area.len()].copy_from_slice(&area);
+    out
+}
+
+/// Commands removed ahead of __LINKEDIT by earlier passes must not make the signature removal
+/// resize another segment (or panic on a shorter command).
+#[test]
+fn code_signature_removal_after_earlier_commands_are_removed() {
+    const LC_SEGMENT_64: u32 = 0x19;
+    let seg_at = |d: &[u8], name: &[u8]| {
+        cmds(d).iter().position(|&(c, at)| {
+            c == LC_SEGMENT_64 && d[at + 8..at + 24].split(|&b| b == 0).next() == Some(name)
+        })
+    };
+    let segment = |d: &[u8], name: &[u8]| {
+        let at = cmds(d)[seg_at(d, name).unwrap()].1;
+        d[at..at + u32le(d, at + 4) as usize].to_vec()
+    };
+    let input = fixture("macho/hello-aarch64");
+    // Also with __LINKEDIT first, so that a stale index lands on __PAGEZERO.
+    let linkedit_first = move_cmd(&input, seg_at(&input, b"__LINKEDIT").unwrap(), 0);
+    for base in [&input, &linkedit_first] {
+        let linkedit = seg_at(base, b"__LINKEDIT").unwrap();
+        for (c, pass) in [
+            (0x26, "macho.function-starts"),
+            (0x29, "macho.data-in-code"),
+        ] {
+            for to in 0..=linkedit {
+                let from = cmds(base).iter().position(|&(x, _)| x == c).unwrap();
+                let d = move_cmd(base, from, to);
+                let dataoff = u32le(&d, cmd(&d, LC_CODE_SIGNATURE).unwrap() + 8) as usize;
+                let (out, _) = strip_with(&d, &only(&[pass, "macho.code-signature"]));
+                assert!(cmd(&out, LC_CODE_SIGNATURE).is_none(), "{pass} at {to}");
+                assert_eq!(out.len(), dataoff, "{pass} at {to}");
+                for name in [&b"__PAGEZERO"[..], b"__TEXT", b"__DATA_CONST", b"__DATA"] {
+                    assert_eq!(segment(&out, name), segment(&d, name), "{pass} at {to}");
+                }
+                let le = segment(&out, b"__LINKEDIT");
+                let (fileoff, filesize) = (u64le(&le, 40), u64le(&le, 48));
+                assert_eq!((fileoff + filesize) as usize, out.len(), "{pass} at {to}");
+                assert_eq!(u64le(&le, 32), filesize.next_multiple_of(0x4000));
+            }
+        }
+    }
+}
+
+/// An export trie whose child points back at an ancestor is left alone, not walked forever.
+#[test]
+fn cyclic_export_trie_is_skipped() {
+    let mut d = fixture("macho/hello-x86_64");
+    let info = cmd(&d, 0x8000_0022).unwrap();
+    let (off, size) = (u32le(&d, info + 40) as usize, u32le(&d, info + 44) as usize);
+    // Root: one edge "_" to node 5; node 5: terminal, one edge "a" back to itself.
+    let t = [0, 1, b'_', 0, 5, 2, 0, 0, 1, b'a', 0, 5];
+    assert!(t.len() <= size);
+    d[off..off + size].fill(0);
+    d[off..off + t.len()].copy_from_slice(&t);
+    let (out, report) = strip_with(&d, &preset(Preset::Max));
+    assert!(
+        report
+            .skipped
+            .iter()
+            .any(|s| s.pass == "macho.exported-symbols"
+                && s.reason == "export trie could not be parsed"),
+        "{:?}",
+        report.skipped
+    );
+    assert_eq!(&out[off..off + size], &d[off..off + size]);
+}
+
 #[test]
 fn adhoc_signature_stays_consistent() {
     let input = fixture("macho/hello-aarch64");
@@ -570,6 +650,21 @@ fn fat_slices_are_processed_in_place() {
         let d = a.data(&*out).unwrap();
         assert!(symbols(d).iter().all(|(_, t)| t & 0xe0 == 0));
         object::File::parse(d).unwrap();
+    }
+}
+
+/// A universal static library, as `lipo` builds from `.a` files, is not supported rather than
+/// malformed: a directory of build outputs often holds one next to the binaries.
+#[test]
+fn fat_static_library_is_unsupported() {
+    let mut archive = b"!<arch>\n".to_vec();
+    archive.resize(128, b' ');
+    let input = fat(&[&archive, &archive]);
+    match all_strip_core::strip(&input, &preset(Preset::Default)) {
+        Err(all_strip_core::Error::Unsupported(why)) => {
+            assert!(why.contains("static library"), "{why}")
+        }
+        other => panic!("expected Unsupported, got {:?}", other.map(|(_, r)| r)),
     }
 }
 
@@ -846,6 +941,68 @@ fn apple_devices_need_signatures_on_every_architecture() {
     let simulator = set_platform(&signed, 7, 0x0011_0000);
     let (out, _) = strip_with(&simulator, &preset(Preset::Max));
     assert!(cmd(&out, LC_CODE_SIGNATURE).is_none());
+}
+
+/// A copy with its LC_BUILD_VERSION turned into the older `LC_VERSION_MIN_*` command `cmd`
+/// (version, then SDK; the command keeps its size).
+fn set_version_min(d: &[u8], cmd: u32, version: u32) -> Vec<u8> {
+    let mut out = d.to_vec();
+    let at = self::cmd(d, LC_BUILD_VERSION).expect("no LC_BUILD_VERSION");
+    set_u32le(&mut out, at, cmd);
+    set_u32le(&mut out, at + 8, version);
+    set_u32le(&mut out, at + 12, version);
+    out
+}
+
+/// Before LC_BUILD_VERSION, a simulator build said iOS, tvOS or watchOS: its Intel
+/// architecture made it a simulator, which runs on macOS without an Apple-issued signature.
+#[test]
+fn intel_version_min_commands_are_simulators() {
+    let env = |d: &[u8]| {
+        strip_with(d, &preset(Preset::Minimal))
+            .1
+            .env
+            .unwrap()
+            .to_string()
+    };
+    let (x86, arm) = (
+        fixture("macho/hello-x86_64"),
+        fixture("macho/hello-aarch64"),
+    );
+    let mut i386 = x86.clone();
+    set_u32le(&mut i386, 4, 7);
+    for (cmd, device, simulator) in [
+        (0x25, "ios-9.0", "ios-simulator-9.0"),
+        (0x2f, "tvos-9.0", "tvos-simulator-9.0"),
+        (0x30, "watchos-9.0", "watchos-simulator-9.0"),
+        (0x24, "macos-9.0", "macos-9.0"),
+    ] {
+        assert_eq!(env(&set_version_min(&arm, cmd, 0x0009_0000)), device);
+        assert_eq!(env(&set_version_min(&x86, cmd, 0x0009_0000)), simulator);
+        assert_eq!(env(&set_version_min(&i386, cmd, 0x0009_0000)), simulator);
+    }
+
+    let signed = [
+        "macho/hello-x86_64",
+        "macho/exc-x86_64",
+        "macho/gohello-x86_64",
+    ]
+    .into_iter()
+    .find_map(|f| codesign(&fixture(f)))
+    .expect("no x86_64 fixture has room for a signature");
+    let simulator = set_version_min(&signed, 0x25, 0x0009_0000);
+    let (out, report) = strip_with(&simulator, &preset(Preset::Max));
+    assert!(
+        cmd(&out, LC_CODE_SIGNATURE).is_none(),
+        "{:?}",
+        report.skipped
+    );
+    let (_, report) = strip_with(&simulator, &preset(Preset::Default));
+    assert!(
+        !report.warnings.iter().any(|w| w.contains("Apple-issued")),
+        "{:?}",
+        report.warnings
+    );
 }
 
 /// The realistic case: an arm64 file with the linker's ad-hoc signature, built for iOS.

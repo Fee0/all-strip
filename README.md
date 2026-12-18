@@ -44,6 +44,7 @@ cargo install --git https://github.com/Fee0/all-strip astrip
 ```sh
 astrip -n app                    # dry run: show what would be removed
 astrip app                       # strip in place with the default preset
+astrip dist/                     # strip every executable and library below dist/
 astrip --preset max -o out app   # remove everything this binary allows, into a new file
 astrip --list-passes             # list every pass with its tier and default
 ```
@@ -60,6 +61,8 @@ astrip --list-passes             # list every pass with its tier and default
 | `--config <FILE>` | Read pass settings from a TOML file |
 | `--report json` | Write a machine-readable report |
 | `--deny-warnings` | Treat warnings as failures, for CI |
+| `--skip-unsupported` | Skip named files that are not executables or libraries, as is done for files found in a directory |
+| `--completions <SHELL>`, `--man` | Print a shell completion script or the man page |
 
 Files are replaced atomically. The exit code is 0 on success, 1 if any file failed and 2 for usage errors. See [usage](https://github.com/Fee0/all-strip/blob/master/docs/usage.md) for the configuration file and every option.
 

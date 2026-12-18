@@ -425,9 +425,40 @@ fn rs_end(d: &[u8], r: &Range<usize>, start: usize) -> Option<usize> {
     None
 }
 
+/// A git revision as Cargo names its checkout directories (a short or full commit hash).
+fn is_rev(s: &[u8]) -> bool {
+    (7..=40).contains(&s.len()) && is_hex(s)
+}
+
+/// The index of the first path component that may name the crate, and whether it does for
+/// certain: everything before it is the user's or Cargo's. That is the user name of a home
+/// directory (`home`, `<user>`), and Cargo's directories wherever they occur: the registry
+/// index (`registry/src/<index>-<hash>`, after which comes the crate itself), a git checkout
+/// (`checkouts/<repo>-<hash>/<rev>`), rustup's sources (`rustlib/src/rust`) and build script
+/// output (`build/<package>-<hash>/out`). A `src` up to there is not a crate's.
+fn crate_floor(c: &[&[u8]], home: bool) -> (usize, bool) {
+    let (mut floor, mut exact) = (if home { 2 } else { 0 }, false);
+    let at = |i: usize| c.get(i).copied().unwrap_or_default();
+    for (i, &name) in c.iter().enumerate() {
+        let end = match name {
+            b"registry" if at(i + 1) == b"src" && hashed_dir(at(i + 2)) => i + 3,
+            b"checkouts" if hashed_dir(at(i + 1)) => i + 2 + usize::from(is_rev(at(i + 2))),
+            b"rustlib" if at(i + 1) == b"src" && at(i + 2) == b"rust" => i + 3,
+            b"build" if hashed_dir(at(i + 1)) && at(i + 2) == b"out" => i + 3,
+            _ => continue,
+        };
+        if end >= floor {
+            exact = name == b"registry";
+            floor = end;
+        }
+    }
+    (floor, exact)
+}
+
 /// The build directories in front of Rust source paths, as (range to overwrite, separator):
 /// everything before the crate directory (the one that holds `src`, or the file itself
-/// without one). A git revision in front of `src` goes too, and a drive letter stays.
+/// without one), and at least the user's and Cargo's directories ([`crate_floor`]). A git
+/// revision in front of `src` goes too, and a drive letter stays.
 /// Paths start at a home-directory prefix or a drive letter, or hold one of Cargo's
 /// directories ([`cargo_anchors`]), from which they are scrubbed when their start cannot be
 /// told; `/rustc/<hash>/` paths are `scrub.rustc-commit`'s.
@@ -466,13 +497,17 @@ fn rust_build_dirs(p: &Patcher, ranges: &[Range<usize>]) -> Vec<(Range<usize>, u
             continue;
         }
         let last = comps.len() - 1;
-        let keep = match comps[..last].iter().rposition(|(_, c)| *c == b"src") {
-            Some(j)
-                if j >= 2 && (7..=40).contains(&comps[j - 1].1.len()) && is_hex(comps[j - 1].1) =>
-            {
-                j
-            }
-            Some(j) if j >= 1 => j - 1,
+        let names: Vec<&[u8]> = comps.iter().map(|&(_, c)| c).collect();
+        let (floor, exact) = crate_floor(&names, homes.contains(&start));
+        let floor = floor.min(last);
+        // The crate directory holds `src`; only a `src` after the floor is a crate's.
+        let keep = match names[floor..last].iter().rposition(|c| *c == b"src") {
+            _ if exact => floor,
+            Some(i) if i > 0 && floor + i >= 2 && is_rev(names[floor + i - 1]) => floor + i,
+            Some(i) if i > 0 => floor + i - 1,
+            // Right at the floor: the user's own directory (`~/src`), or the `src` of a crate
+            // checked out at the root of its repository (`<rev>/src`).
+            Some(i) if floor > 0 => floor + i,
             _ => last,
         };
         let from = start + if drive { 2 } else { 0 };
@@ -723,6 +758,39 @@ mod tests {
                 r"\Users\bob\.cargo\registry\src\idx-0123456789abcdef\",
                 r"anyhow-1.0.0\src\lib.rs",
                 r"\",
+            ),
+            // A `src` directory right after the user name is not a crate's: the whole home
+            // prefix goes, whatever follows.
+            ("", "/home/alice/", "src/mylib/lib.rs", "/"),
+            ("", "/home/alice/", "src/lib.rs", "/"),
+            ("C:", r"\Users\bob\", r"src\app\main.rs", r"\"),
+            // Nor is a `src` in front of Cargo's directories.
+            (
+                "",
+                "/home/alice/src/app/target/debug/build/app-0123456789abcdef/out/",
+                "gen.rs",
+                "/",
+            ),
+            // A registry crate without `src`: the crate directory still stays, the private
+            // registry host goes.
+            (
+                "",
+                "/home/alice/.cargo/registry/src/priv.example.com-0123456789abcdef/",
+                "foo-1.0.0/lib.rs",
+                "/",
+            ),
+            (
+                "/usr/local/cargo",
+                "/registry/src/priv.example.com-0123456789abcdef/",
+                "foo-1.0.0/lib.rs",
+                "/",
+            ),
+            // A git checkout without `src`: repository and revision go.
+            (
+                "/usr/local/cargo/git",
+                "/checkouts/acme-billing-5bd6122274fc2f04/9346127/",
+                "lib.rs",
+                "/",
             ),
         ] {
             let from = format!("{front}{gone}{rest}");

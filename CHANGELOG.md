@@ -15,6 +15,8 @@ The first release.
 - Detection of the target environment (glibc, musl, Android with its API level, FreeBSD, Apple platforms, Windows subsystems, UEFI), so a pass can decline where the binary needs its data, unless it is forced.
 - A report of what changed, what was skipped and why, and what metadata remains, as text or JSON.
 - `astrip`, the command-line tool: atomic in-place writes that keep the file's owner, mode and extended attributes, output to a new file, a dry run, a TOML configuration file and `--deny-warnings` for CI. On Windows, the input's alternate data streams, such as the Mark of the Web, carry over to the stripped file, in place or not.
+- Directories as inputs: every executable and library below a directory is stripped and other files are skipped; `--skip-unsupported` does the same for named files.
+- Shell completions for bash, zsh, fish, PowerShell and elvish (`--completions`) and a man page (`--man`), also included in the release archives.
 - `all-strip-core`, the library: `strip` works on bytes and returns the output with a `Report`. The `serde` feature implements `Serialize` for the report and the pass registry.
 
 [Unreleased]: https://github.com/Fee0/all-strip/compare/v0.1.0...HEAD

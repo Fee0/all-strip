@@ -75,18 +75,18 @@ pub(super) fn dir_timestamps(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<
     zero_stamp(p, DIR_LOAD_CONFIG, 4)?;
     // Every resource directory table, at every level.
     if let Some((_, rva, size)) = pe.dir(p.bytes(), DIR_RESOURCE) {
-        if let Some(base) = pe.rva_to_off(rva, 16) {
-            match walk(p.bytes(), base, size as usize, 0x8000_0000, 5) {
-                Some(tree) => {
-                    for at in tree.dirs {
-                        n += p.zero(at + 4..at + 8)?;
-                    }
+        // Each table by address: the directory need not be contiguous in the file.
+        let map = |rel: u32, len: u32| pe.rva_to_off(rva.checked_add(rel)?, len);
+        match walk(p.bytes(), size as usize, 0x8000_0000, 5, map) {
+            Some(tree) => {
+                for at in tree.dirs {
+                    n += p.zero(at + 4..at + 8)?;
                 }
-                None => ctx.skip(
-                    PassId::PeDirTimestamps,
-                    "the resource directory is malformed or implausibly large; its timestamps are kept",
-                ),
             }
+            None => ctx.skip(
+                PassId::PeDirTimestamps,
+                "the resource directory is malformed or implausibly large; its timestamps are kept",
+            ),
         }
     }
     // Kept debug entries.

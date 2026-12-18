@@ -36,31 +36,38 @@ pub(super) fn debug_directory(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result
         let (len, addr, ptr) = (p.u32(at + 16)?, p.u32(at + 20)?, p.u32(at + 24)?);
         // No loader reads the file pointer, and tools that lay a file out again leave it
         // stale (llvm-objcopy and GNU ld recompute it from the address). A payload that is
-        // loaded is zeroed only where both agree; one that is not must lie outside every
-        // section.
-        let trusted = if addr != 0 {
-            pe.rva_to_off(addr, len) == Some(ptr as usize)
-        } else {
-            let r = span(ptr.into(), len.into(), p.len());
-            !pe.sections
-                .iter()
-                .any(|s| s.raw.start < r.end && r.start < s.raw.end)
-        };
-        let payload = if trusted {
-            span(ptr.into(), len.into(), p.len())
-        } else {
-            0..0
-        };
+        // loaded is zeroed only where both agree, and only in a section (the headers hold no
+        // debug data). One that is not loaded (address 0) is found through the file pointer
+        // alone, and is not zeroed here: what lies after the image belongs to the passes that
+        // rebuild it (pe.overlay, pe.coff-symbols, pe.authenticode), and everything else is
+        // headers or section data.
+        let trusted =
+            addr >= pe.size_of_headers.max(1) && pe.rva_to_off(addr, len) == Some(ptr as usize);
+        let file_range = span(ptr.into(), len.into(), p.len());
+        let payload = if trusted { file_range.clone() } else { 0..0 };
         let pass = if ty == DEBUG_TYPE_EX_DLLCHARACTERISTICS {
             PassId::PeCetDebugEntry
         } else {
             PassId::PeDebugDirectory
         };
         if ctx.on(pass) {
-            if !trusted && len != 0 && ptr != 0 {
+            let why = if trusted || len == 0 || ptr == 0 {
+                None
+            } else if addr == 0 {
+                (!removed_with_the_tail(pe, p.bytes(), ctx, &file_range)).then_some(
+                    "it is not loaded, and the pass leaves what its file pointer leads to (headers, section data, the certificate table, or data after the image that stays)",
+                )
+            } else if addr < pe.size_of_headers {
+                Some("its address lies in the headers, which hold no debug data; left as it is")
+            } else {
+                Some(
+                    "its file pointer does not match its address, so it may point at other data; left as it is",
+                )
+            };
+            if let Some(why) = why {
                 ctx.residue(
                     format!("payload of the {} debug entry", debug_type_name(ty)),
-                    "its file pointer does not match its address, so it may point at other data; left as it is",
+                    why,
                 );
             }
             removed.push((pass, ty, payload));
@@ -96,6 +103,22 @@ pub(super) fn debug_directory(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result
         &[new_rva.to_le_bytes(), new_size.to_le_bytes()].concat(),
     )?;
     Ok(())
+}
+
+/// Whether rebuilding the data after the image removes `r` (data that is not loaded): the
+/// symbol table with pe.coff-symbols, or overlay data with pe.overlay.
+fn removed_with_the_tail(pe: &Pe, d: &[u8], ctx: &Ctx, r: &Range<usize>) -> bool {
+    let overlaps = |o: &Range<usize>| o.start < r.end && r.start < o.end;
+    if r.start < pe.image_end() || pe.cert(d).is_some_and(|(_, c)| overlaps(&c)) {
+        return false;
+    }
+    match pe.symtab(d) {
+        Some(s) if s.start <= r.start && r.end <= s.end => {
+            s.start >= pe.image_end() && ctx.on(PassId::PeCoffSymbols)
+        }
+        Some(s) if overlaps(&s) => false,
+        _ => ctx.on(PassId::PeOverlay),
+    }
 }
 
 fn debug_type_name(ty: u32) -> String {

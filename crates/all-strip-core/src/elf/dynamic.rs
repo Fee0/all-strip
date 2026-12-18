@@ -150,19 +150,29 @@ fn read_dynamic(elf: &Elf, p: &Patcher) -> Result<Option<Dynamic>> {
     let (Some(strtab_va), Some(strsz)) = (get(DT_STRTAB), get(DT_STRSZ)) else {
         return Ok(None);
     };
-    let Some(off) = elf.vaddr_to_offset(strtab_va) else {
+    let Some(off) = file_offset(elf, p, strtab_va) else {
         return Ok(None);
     };
-    if off + strsz as usize > p.len() {
+    let Some(end) = usize::try_from(strsz)
+        .ok()
+        .and_then(|n| off.checked_add(n))
+        .filter(|&end| end <= p.len())
+    else {
         return Ok(None);
-    }
+    };
     Ok(Some(Dynamic {
         start,
         entsize,
         entries,
         capacity,
-        strtab: off..off + strsz as usize,
+        strtab: off..end,
     }))
+}
+
+/// The file offset of address `va`, if it lies within the file: offsets near 2^64 would make
+/// the arithmetic on them overflow.
+fn file_offset(elf: &Elf, p: &Patcher, va: u64) -> Option<usize> {
+    elf.vaddr_to_offset(va).filter(|&off| off <= p.len())
 }
 
 impl Dynamic {
@@ -185,7 +195,7 @@ fn dynsym_count(elf: &Elf, p: &Patcher, dynm: &Dynamic) -> Option<usize> {
         .map(|sh| sh.size as usize / ent);
     let from_hash = dynm
         .get(DT_HASH)
-        .and_then(|v| elf.vaddr_to_offset(v))
+        .and_then(|v| file_offset(elf, p, v))
         .and_then(|off| p.u32(off + 4).ok())
         .map(|n| n as usize);
     let from_gap = dynm.get(DT_SYMTAB).and_then(|symtab| {
@@ -218,7 +228,7 @@ const TABLE_TAGS: &[u64] = &[
 ];
 
 fn gnu_hash_count(elf: &Elf, p: &Patcher, dynm: &Dynamic) -> Option<usize> {
-    let off = elf.vaddr_to_offset(dynm.get(DT_GNU_HASH)?)?;
+    let off = file_offset(elf, p, dynm.get(DT_GNU_HASH)?)?;
     let nbuckets = p.u32(off).ok()? as usize;
     let symoffset = p.u32(off + 4).ok()? as usize;
     let bloom = p.u32(off + 8).ok()? as usize;
@@ -269,7 +279,7 @@ fn string_refs(
         }
     }
     if let Some(symtab) = dynm.get(DT_SYMTAB) {
-        let off = elf.vaddr_to_offset(symtab)?;
+        let off = file_offset(elf, p, symtab)?;
         let n = dynsym_count(elf, p, dynm)?;
         let ent = if elf.wide { 24 } else { 16 };
         // An overcount may read bytes that are not symbols; that only keeps more bytes.
@@ -281,7 +291,7 @@ fn string_refs(
         }
     }
     if let (Some(va), Some(num)) = (dynm.get(DT_VERNEED), dynm.get(DT_VERNEEDNUM)) {
-        let mut at = elf.vaddr_to_offset(va)?;
+        let mut at = file_offset(elf, p, va)?;
         for _ in 0..num {
             let cnt = p.u16(at + 2).ok()?;
             refs.push(u64::from(p.u32(at + 4).ok()?));
@@ -302,7 +312,7 @@ fn string_refs(
         }
     }
     if let (Some(va), Some(num)) = (dynm.get(DT_VERDEF), dynm.get(DT_VERDEFNUM)) {
-        let mut at = elf.vaddr_to_offset(va)?;
+        let mut at = file_offset(elf, p, va)?;
         for _ in 0..num {
             let cnt = p.u16(at + 6).ok()?;
             let mut aux = at + p.u32(at + 12).ok()? as usize;
@@ -425,14 +435,24 @@ pub fn run(elf: &Elf, env: Env, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
             .any(|&i| dynm.entries[i].0 == DT_RUNPATH);
         for &i in &path_entries {
             let (tag, val) = dynm.entries[i];
-            let start = strtab.start + val as usize;
+            let Some(start) = usize::try_from(val)
+                .ok()
+                .and_then(|v| strtab.start.checked_add(v))
+            else {
+                continue;
+            };
             let Some(s) = crate::bytes::cstr(p.bytes(), start, strtab.end).map(<[u8]>::to_vec)
             else {
                 continue;
             };
             let label = if tag == DT_RPATH { "RPATH" } else { "RUNPATH" };
-            let components: Vec<&[u8]> =
-                s.split(|&b| b == b':').filter(|c| !c.is_empty()).collect();
+            // An empty component (`a::b`, a leading or trailing colon) is the current directory
+            // to glibc, which ignores an empty string. Relative, it stays.
+            let components: Vec<&[u8]> = if s.is_empty() {
+                Vec::new()
+            } else {
+                s.split(|&b| b == b':').collect()
+            };
             let dead = tag == DT_RPATH && has_runpath;
             let kept: Vec<&[u8]> = if remove_all || dead {
                 Vec::new()
@@ -482,7 +502,12 @@ pub fn run(elf: &Elf, env: Env, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
                     done.push(val);
                     continue;
                 }
-                let new = kept.join(&b":"[..]);
+                let mut new = kept.join(&b":"[..]);
+                if new.is_empty() {
+                    // Only an empty component stays: an empty string would not name the
+                    // current directory. The old string held an absolute component and a colon.
+                    new = b":".to_vec();
+                }
                 let n = p.overwrite(start, &new)?;
                 let tail = start + new.len()..start + s.len();
                 let z = p.zero(tail)?;

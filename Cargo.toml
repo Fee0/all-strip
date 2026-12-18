@@ -24,6 +24,8 @@ thiserror = { version = "2", default-features = false }
 # `std` turns on run-time CPU feature detection, without which x86-64 gets no AVX2 search.
 memchr = { version = "2", default-features = false, features = ["std"] }
 clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions", "color"] }
+clap_complete = { version = "4.6", default-features = false }
+clap_mangen = { version = "0.3", default-features = false }
 toml = { version = "1", default-features = false, features = ["std", "serde", "parse", "display"] }
 # `unsupported` lets the CLI build on Unix systems the crate has no implementation for.
 xattr = { version = "1", default-features = false, features = ["unsupported"] }

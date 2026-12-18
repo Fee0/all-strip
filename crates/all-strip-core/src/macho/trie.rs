@@ -40,31 +40,51 @@ fn push_uleb(out: &mut Vec<u8>, mut v: u64) {
     }
 }
 
+/// The walk builds at most `NAME_BYTES_PER_BYTE` bytes of names per trie byte, plus these.
+const NAME_BYTES_FLOOR: usize = 16 << 20;
+/// A node's name is its whole path, so a long prefix shared by many names counts once per node
+/// below it. A generous guess, not measured on real binaries (`large_tries_parse` checks
+/// 50,000 names behind one 400-byte prefix).
+const NAME_BYTES_PER_BYTE: usize = 64;
+
 /// All exported names with their raw terminal payload (flags and address or re-export info).
+///
+/// `None` if the trie is malformed. That includes a node reached twice, through a cycle or
+/// two edges to it: ld64 writes a tree, and following a cycle never ends. Also terminal
+/// payloads that add up to more than the trie (they overlap), and names adding up to more
+/// than a real trie of this size holds (a chain of terminal nodes, each name one byte longer).
+/// Either would make the copies quadratic in the trie size.
 pub fn parse(d: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
     let mut out = Vec::new();
+    let mut seen = vec![false; d.len()];
+    *seen.first_mut()? = true;
+    let mut budget = d
+        .len()
+        .saturating_mul(NAME_BYTES_PER_BYTE)
+        .saturating_add(NAME_BYTES_FLOOR);
+    let mut payload_budget = d.len();
     let mut stack = vec![(0usize, Vec::new())];
-    let mut visited = 0;
     while let Some((off, prefix)) = stack.pop() {
-        visited += 1;
-        if visited > 1_000_000 {
-            return None;
-        }
         let mut pos = off;
-        let term = uleb(d, &mut pos)? as usize;
+        let term = usize::try_from(uleb(d, &mut pos)?).ok()?;
+        let payload_end = pos.checked_add(term)?;
+        payload_budget = payload_budget.checked_sub(term)?;
         if term > 0 {
-            out.push((prefix.clone(), d.get(pos..pos + term)?.to_vec()));
+            out.push((prefix.clone(), d.get(pos..payload_end)?.to_vec()));
         }
-        pos += term;
+        pos = payload_end;
         let children = *d.get(pos)?;
         pos += 1;
         for _ in 0..children {
             let end = pos + d.get(pos..)?.iter().position(|&b| b == 0)?;
             let mut name = prefix.clone();
             name.extend_from_slice(&d[pos..end]);
+            budget = budget.checked_sub(name.len())?;
             pos = end + 1;
-            let child = uleb(d, &mut pos)? as usize;
-            if child == 0 || child >= d.len() {
+            let child = usize::try_from(uleb(d, &mut pos)?).ok()?;
+            // Also rejects the root (offset 0) as a child.
+            let first_visit = seen.get_mut(child).map(|s| !std::mem::replace(s, true));
+            if first_visit != Some(true) {
                 return None;
             }
             stack.push((child, name));
@@ -198,5 +218,103 @@ mod tests {
         want.sort();
         assert_eq!(back, want);
         assert_eq!(parse(&build(&[])).unwrap(), vec![]);
+    }
+
+    /// A child that is an ancestor (here the node itself) would make the walk endless, each
+    /// round one byte longer.
+    #[test]
+    fn cycles_are_malformed() {
+        // Root: no terminal, one edge "_" to node 5. Node 5: terminal (flags 0, address 0),
+        // one edge "a" back to itself.
+        let t = [0, 1, b'_', 0, 5, 2, 0, 0, 1, b'a', 0, 5];
+        assert_eq!(parse(&t), None);
+        // Back to an ancestor that is not the node itself.
+        let t = [0, 1, b'_', 0, 5, 2, 0, 0, 1, b'a', 0, 12, 0, 1, b'b', 0, 5];
+        assert_eq!(parse(&t), None);
+    }
+
+    /// Two edges to one node make the names under it twice; a chain of such nodes doubles
+    /// them at every level.
+    #[test]
+    fn shared_nodes_are_malformed() {
+        let mut t = vec![];
+        for k in 1..=15u8 {
+            let next = 8 * k;
+            t.extend_from_slice(&[0, 2, b'a', 0, next, b'b', 0, next]);
+        }
+        // The last node: terminal, no children.
+        t.extend_from_slice(&[2, 0, 0, 0]);
+        assert_eq!(parse(&t), None);
+    }
+
+    /// A chain of terminal nodes, each name one byte longer than its parent's: the names add
+    /// up to the square of the chain's length.
+    #[test]
+    fn long_chains_are_malformed() {
+        // Terminal (flags 0, address 0), one edge "a" to the next node, 10 bytes each.
+        const NODE: usize = 10;
+        let mut t = vec![];
+        for k in 1..=10_000 {
+            t.extend_from_slice(&[2, 0, 0, 1, b'a', 0]);
+            push_uleb(&mut t, (NODE * k) as u64);
+            t.resize(NODE * k, 0);
+        }
+        t.extend_from_slice(&[2, 0, 0, 0]);
+        assert_eq!(parse(&t), None);
+        // The first thousand are fine.
+        t.truncate(NODE * 1000);
+        t.extend_from_slice(&[2, 0, 0, 0]);
+        assert_eq!(parse(&t).unwrap().len(), 1001);
+    }
+
+    /// Terminal payloads that overlap: each node is distinct, but every payload runs to the
+    /// same end, so their copies add up to the square of the trie size.
+    #[test]
+    fn overlapping_payloads_are_malformed() {
+        const K: u8 = 40;
+        let t0 = 2 + 2 * K;
+        // Root: K edges with empty labels, to nodes at t0, t0 + 1, ...
+        let mut t = vec![0, K];
+        for j in 0..K {
+            t.extend_from_slice(&[0, t0 + j]);
+        }
+        // The node at t0 + j has a payload of K - 1 - j bytes, ending at t0 + K; the zero
+        // there is the child count of each.
+        t.extend((0..K).rev());
+        t.push(0);
+        assert_eq!(parse(&t), None);
+    }
+
+    /// Long names with long shared prefixes, as Swift and C++ have, stay within the budget.
+    #[test]
+    fn large_tries_parse() {
+        let prefix = "_$s".to_string() + &"Long".repeat(100);
+        let entries: Vec<_> = (0..50_000u32)
+            .map(|i| {
+                (
+                    format!("{prefix}{i}").into_bytes(),
+                    vec![0, (i % 128) as u8],
+                )
+            })
+            .collect();
+        let mut back = parse(&build(&entries)).unwrap();
+        back.sort();
+        let mut want = entries;
+        want.sort();
+        assert_eq!(back, want);
+    }
+
+    #[test]
+    fn uleb_child_offsets_cannot_overflow() {
+        // A child offset of 2^64 - 1 must be rejected, not wrap.
+        let mut t = vec![0, 1, b'_', 0];
+        t.extend_from_slice(&[0xff; 9]);
+        t.push(0x01);
+        assert_eq!(parse(&t), None);
+        // A terminal size of 2^64 - 1.
+        let mut t = vec![];
+        t.extend_from_slice(&[0xff; 9]);
+        t.extend_from_slice(&[0x01, 0]);
+        assert_eq!(parse(&t), None);
     }
 }

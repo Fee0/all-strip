@@ -6,6 +6,8 @@
 
 - Data the loader maps is only overwritten in place: zeroed, or replaced with a neutral value of the same size.
 - Only the unloaded tail of a file is rebuilt: ELF non-allocated sections and section headers, PE COFF symbols, trailing debug sections, overlay and certificate, and a Mach-O signature at the end.
+- Loaded data is found where the loader finds it. For example, Windows reads a PE section from its PointerToRawData rounded down to a multiple of 0x200, and finds each part of the resource tree by address.
+- Data that is not loaded is edited only by the pass that owns it. A debug entry without an address (its payload found through a file pointer alone) loses the entry, and its payload stays unless `pe.overlay` or `pe.coff-symbols` removes the data it lies in.
 - This avoids the bugs of full re-layout tools, and it keeps working on binaries those tools refuse, such as Go ELF files whose section headers lie inside a segment.
 
 **Every write is checked.** All in-place writes go through a recorder. Before anything is written to disk, all-strip runs two checks and rejects the output if either fails:
@@ -53,7 +55,7 @@ Most passes remove data no loader reads, which is safe on every system. The few 
 |---|---|---|
 | ELF | the NDK's `.note.android.ident` note (with the API level), the program interpreter, the C library in `DT_NEEDED`, glibc's ABI tag note, the OS/ABI byte | `linux-glibc`, `linux-musl`, `android-<api>` (or `android` without the note), `freebsd`, `static` (no dynamic loader) |
 | PE | the subsystem field | `windows` (GUI and console), `windows-native` (drivers and native programs), `efi`, `windows-boot`, `windows-ce`, `xbox` |
-| Mach-O | `LC_BUILD_VERSION`, or the older `LC_VERSION_MIN_*` commands, with the minimum OS version | `macos-14.0`, `ios-17.4`, `ios-simulator-17.0`, `maccatalyst-14.0`, and likewise for tvOS, watchOS, visionOS, bridgeOS and DriverKit |
+| Mach-O | `LC_BUILD_VERSION`, or the older `LC_VERSION_MIN_*` commands, with the minimum OS version. Those name no simulator: as dyld does, an iOS, tvOS or watchOS one on i386 or x86_64 is the simulator | `macos-14.0`, `ios-17.4`, `ios-simulator-17.0`, `maccatalyst-14.0`, and likewise for tvOS, watchOS, visionOS, bridgeOS and DriverKit |
 
 A file that does not tell is `unknown`. The slices of a fat Mach-O file are merged: the same platform keeps the lowest minimum version, and different platforms give `unknown`.
 
