@@ -924,8 +924,8 @@ elf/musl-static go.buildinfo 05f14065121e40b6 6050d830e4059787
 elf/musl-static scrub-path 05f14065121e40b6 7467812c20f629ce
 elf/rdep minimal 207ba26131fc2fdf 65b41e812cd959ff
 elf/rdep default 863d29aa9d03bac6 0fd36dcfd13e982e
-elf/rdep max 0f94d141531787eb f2d62f52dd73b0f7
-elf/rdep all-forced 0f94d141531787eb f2d62f52dd73b0f7
+elf/rdep max 3e2b1970159ffe37 a6464229391811fd
+elf/rdep all-forced 3e2b1970159ffe37 a6464229391811fd
 elf/rdep elf.symtab d8e92b1a1c263f80 3a2dffaf98b762db
 elf/rdep elf.debug 65ece86ac2e38a31 bdd3db5ce35c1fb2
 elf/rdep elf.comment 9bbe287950285d7c d937ef3580f9674f
@@ -980,14 +980,14 @@ elf/rdep macho.dylib-paths 65ece86ac2e38a31 bdd3db5ce35c1fb2
 elf/rdep macho.dylib-paths=loader-path 65ece86ac2e38a31 bdd3db5ce35c1fb2
 elf/rdep macho.exported-symbols 65ece86ac2e38a31 bdd3db5ce35c1fb2
 elf/rdep macho.rust-metadata 65ece86ac2e38a31 bdd3db5ce35c1fb2
-elf/rdep scrub.paths 48da85c6e5b4f909 8f898aaf80922ab9
+elf/rdep scrub.paths 40a3d569ef967079 6f0fa567e6942d7e
 elf/rdep scrub.paths=explicit 65ece86ac2e38a31 142a6519b2b724e9
 elf/rdep scrub.compiler-ident 65ece86ac2e38a31 bdd3db5ce35c1fb2
 elf/rdep scrub.rustc-commit 508008d154cc3901 84d6d4f88caac194
 elf/rdep rust.audit-data 754d5ba809d230d0 4fba2c66c632a071
 elf/rdep go.buildid 65ece86ac2e38a31 bdd3db5ce35c1fb2
 elf/rdep go.buildinfo 65ece86ac2e38a31 bdd3db5ce35c1fb2
-elf/rdep scrub-path 48da85c6e5b4f909 cffc7250c8b65566
+elf/rdep scrub-path 40a3d569ef967079 7f4438b45c998323
 elf/rhello minimal 7c2509c263c8a22c 712c03d89b5a6953
 elf/rhello default c01f465ec33001e9 5411ca819f04f5cf
 elf/rhello max 94b8672a74210019 dbf84cc06adbc3d7
@@ -2703,7 +2703,7 @@ pe/rdep.exe scrub.rustc-commit 22b14c83b631607d b16abb8bde32983b
 pe/rdep.exe rust.audit-data f3ca58d4867b93b4 9a6df1857810e2f6
 pe/rdep.exe go.buildid 67748fbd7c545f1d 4bd62a361fcf2134
 pe/rdep.exe go.buildinfo 67748fbd7c545f1d 4bd62a361fcf2134
-pe/rdep.exe scrub-path 42e8945b2b2eae87 dd50c80460cffe6a
+pe/rdep.exe scrub-path b400374b1ca5259a 264119faa61616ef
 pe/rdylib.dll minimal 2bfbd6f15dec0caa 9222aaddfdfadd03
 pe/rdylib.dll default 1eddb909b58a8619 cb6a3bb2a8d7373b
 pe/rdylib.dll max 1eddb909b58a8619 a8e5b611f729601f

@@ -28,7 +28,8 @@ fn with(p: Preset, on: &[&str], off: &[&str]) -> Config {
 }
 
 /// Only the directories go: the registry crate with its version, `src` and the file name of
-/// a build script's output stay, so a panic message still names the code.
+/// a build script's output stay, so a panic message still names the code. Outside a home
+/// directory only Cargo's own directories go: the text in front may be another string's.
 #[test]
 fn cargo_build_directories_are_scrubbed() {
     for f in RDEP {
@@ -46,7 +47,6 @@ fn cargo_build_directories_are_scrubbed() {
             b"acme-billing-5bd6122274fc2f04",
             b"9346127",
             b"rdep-0123456789abcdef",
-            b"/usr/local/cargo",
             b"/Users/alice",
             b"\\Users\\alice",
         ] {
@@ -55,6 +55,9 @@ fn cargo_build_directories_are_scrubbed() {
                 "{f}: {} left",
                 String::from_utf8_lossy(gone)
             );
+        }
+        if f.starts_with("elf/") {
+            assert!(contains(&out, b"/usr/local/cargo/git//////"), "{f}");
         }
         for kept in [&b"acme-util-0.3.1"[..], b"generated.rs"] {
             assert!(

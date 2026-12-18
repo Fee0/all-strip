@@ -379,26 +379,34 @@ fn cargo_anchors(d: &[u8], r: &Range<usize>) -> Vec<usize> {
     out
 }
 
-/// The start of the absolute path that holds the separator at `sep`, and whether it starts
-/// with a drive letter. Strings are packed without terminators, so the text in front may run
-/// into it: a drive letter, the end of an earlier `.rs` path or the first `/` marks the start.
-fn path_start(d: &[u8], r: &Range<usize>, sep: usize) -> Option<(usize, bool)> {
+/// Where to start on the path through the Cargo anchor at `sep`, and whether that is a drive
+/// letter. Strings are packed without terminators, so the text in front may belong to another
+/// string: only a start that can be told is taken. A drive letter (not a URL's `scheme://`)
+/// is one, and so is a home prefix (`homes`), from which the path is found instead (None).
+/// Otherwise only Cargo's directories go, from the anchor on.
+fn anchor_start(d: &[u8], r: &Range<usize>, sep: usize, homes: &[usize]) -> Option<(usize, bool)> {
     let mut k = sep;
     while k > r.start && path_char(d[k - 1]) {
         k -= 1;
     }
-    if k >= r.start + 2 && d[k - 1] == b':' && d[k - 2].is_ascii_alphabetic() && is_sep(d[k]) {
-        return Some((k - 2, true));
-    }
-    // After an earlier path that ends in `.rs` (Windows paths start at their drive letter).
-    if let Some(i) = d[k..sep]
+    let drive = k >= r.start + 2
+        && d[k - 1] == b':'
+        && d[k - 2].is_ascii_alphabetic()
+        && is_sep(d[k])
+        && !d[k..].starts_with(b"//");
+    // Behind an earlier path that ends in `.rs`, the text in front is not this path's.
+    let behind = d[k..sep]
         .windows(4)
         .rposition(|w| w[..3] == *b".rs" && is_sep(w[3]))
-    {
-        k += i + 3;
+        .map(|i| k + i + 3);
+    let from = behind.unwrap_or(if drive { k - 2 } else { k });
+    if homes.iter().any(|&h| (from..sep).contains(&h)) {
+        return None;
     }
-    let first = d[k..=sep].iter().position(|&b| b == b'/')?;
-    Some((k + first, false))
+    Some(match (drive, behind) {
+        (true, None) => (k - 2, true),
+        _ => (sep, false),
+    })
 }
 
 /// The end of the Rust source path that starts at `start`: just after the first `.rs`, which
@@ -420,8 +428,9 @@ fn rs_end(d: &[u8], r: &Range<usize>, start: usize) -> Option<usize> {
 /// The build directories in front of Rust source paths, as (range to overwrite, separator):
 /// everything before the crate directory (the one that holds `src`, or the file itself
 /// without one). A git revision in front of `src` goes too, and a drive letter stays.
-/// Paths start at a home-directory prefix or hold one of Cargo's directories
-/// ([`cargo_anchors`]); `/rustc/<hash>/` paths are `scrub.rustc-commit`'s.
+/// Paths start at a home-directory prefix or a drive letter, or hold one of Cargo's
+/// directories ([`cargo_anchors`]), from which they are scrubbed when their start cannot be
+/// told; `/rustc/<hash>/` paths are `scrub.rustc-commit`'s.
 fn rust_build_dirs(p: &Patcher, ranges: &[Range<usize>]) -> Vec<(Range<usize>, u8)> {
     let d = p.bytes();
     let mut starts: Vec<(usize, bool)> = home_prefixes(p, ranges)
@@ -429,26 +438,29 @@ fn rust_build_dirs(p: &Patcher, ranges: &[Range<usize>]) -> Vec<(Range<usize>, u
         .filter(|h| h.w == 1)
         .map(|h| (h.start, h.drive))
         .collect();
+    let homes: Vec<usize> = starts.iter().map(|s| s.0).collect();
     for r in ranges {
         starts.extend(
             cargo_anchors(d, r)
                 .into_iter()
-                .filter_map(|sep| path_start(d, r, sep)),
+                .filter_map(|sep| anchor_start(d, r, sep, &homes)),
         );
     }
     starts.sort();
     starts.dedup();
     let mut out: Vec<(Range<usize>, u8)> = Vec::new();
+    let mut done = 0;
     for (start, drive) in starts {
         let Some(r) = ranges.iter().find(|r| r.contains(&start)) else {
             continue;
         };
-        if d[start..].starts_with(b"/rustc/") || out.last().is_some_and(|(o, _)| o.end > start) {
+        if d[start..].starts_with(b"/rustc/") || start < done {
             continue;
         }
         let Some(end) = rs_end(d, r, start) else {
             continue;
         };
+        done = end;
         let comps = components(d, start + if drive { 2 } else { 0 }, end);
         if comps.len() < 3 {
             continue;
@@ -641,18 +653,53 @@ mod tests {
                 "regex-1.0.0/src/lib.rs",
                 "/",
             ),
-            // A git checkout outside any home directory: repository and revision go.
+            // Outside a home directory the start of a path cannot be told from the string in
+            // front of it, so only Cargo's own directories go: from the anchor on.
+            // A git checkout: repository and revision go.
             (
-                "",
-                "/usr/local/cargo/git/checkouts/acme-billing-5bd6122274fc2f04/9346127/",
+                "/usr/local/cargo/git",
+                "/checkouts/acme-billing-5bd6122274fc2f04/9346127/",
                 "src/lib.rs",
                 "/",
             ),
             // Build script output.
             (
-                "",
-                "/build/acme/target/release/build/acme-1234567890abcdef/out/",
+                "/build/acme/target/release",
+                "/build/acme-1234567890abcdef/out/",
                 "gen.rs",
+                "/",
+            ),
+            (
+                "http://example.com/v1/usr/local/cargo",
+                "/registry/src/idx-0123456789abcdef/",
+                "x-1.0.0/src/lib.rs",
+                "/",
+            ),
+            (
+                "src/lib.rsfoo/usr/local/cargo",
+                "/registry/src/idx-0123456789abcdef/",
+                "x-1.0.0/src/lib.rs",
+                "/",
+            ),
+            (
+                "/proc/self/exe/usr/local/cargo",
+                "/registry/src/idx-0123456789abcdef/",
+                "x-1.0.0/src/lib.rs",
+                "/",
+            ),
+            // A drive letter marks the start, also in front of separators (`C:\\`, unlike a
+            // URL's `p://`).
+            (
+                "C:",
+                r"\\\\\\\\\\\\\\.cargo\registry\src\idx-0123456789abcdef\",
+                r"x-1.0.0\src\lib.rs",
+                r"\",
+            ),
+            // A home directory marks the start; a string in front of it stays.
+            (
+                "application/json",
+                "/home/alice/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/",
+                "x-1.0.0/src/lib.rs",
                 "/",
             ),
             // A path dependency in a home directory.
@@ -682,6 +729,13 @@ mod tests {
             let to = format!("{front}{}{rest}", sep.repeat(gone.len()));
             assert_eq!(rust_scrub(&from), to, "{from}");
         }
+        // Behind an earlier Rust path in a home directory: both are scrubbed.
+        assert_eq!(
+            rust_scrub(
+                "/home/alice/a.rs/usr/local/cargo/registry/src/idx-0123456789abcdef/x-1.0.0/src/lib.rs"
+            ),
+            "////////////a.rs/usr/local/cargo///////////////////////////////////x-1.0.0/src/lib.rs"
+        );
         // Workspace members, the standard library's own paths and other files stay.
         for s in [
             "src/main.rs",
