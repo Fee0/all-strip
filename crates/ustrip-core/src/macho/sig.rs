@@ -168,12 +168,12 @@ pub(super) fn remove(
             .then(|| "arm64 code must be signed to run".to_string()),
     };
     if let (true, Some(why)) = (remove_sig, required) {
-        if !ctx.explicit(PassId::MachoCodeSignature) && m.find(LC_CODE_SIGNATURE).is_some() {
-            ctx.skip(
+        if m.find(LC_CODE_SIGNATURE).is_some() {
+            remove_sig = ctx.check(
                 PassId::MachoCodeSignature,
-                format!("{why}; enable the pass explicitly and re-sign afterwards"),
+                Some(&why),
+                "; force the pass and re-sign afterwards",
             );
-            remove_sig = false;
         }
     }
     if let (true, Some(i)) = (remove_sig, m.find(LC_CODE_SIGNATURE)) {

@@ -6,6 +6,18 @@
 {
   "schema": 1,
   "ustrip": "0.1.0",
+  "config": {
+    "file": "ustrip.toml",
+    "sha256": "5f1c…",
+    "flags": 1,
+    "effective": {
+      "version": 1,
+      "only": ["elf.symtab", "elf.debug", "..."],
+      "force": ["elf.section-headers"],
+      "modes": { "elf.build-id": "zero" }
+    },
+    "warnings": []
+  },
   "files": [
     {
       "file": "app",
@@ -22,7 +34,10 @@
           { "pass": "elf.debug", "what": "removed .debug_info", "bytes": 1203339 }
         ],
         "skipped": [
-          { "pass": "elf.section-headers", "reason": "shared library: ..." }
+          { "pass": "macho.code-signature", "reason": "arm64 code must be signed to run; ..." }
+        ],
+        "forced": [
+          { "pass": "elf.section-headers", "reason": "shared library: linkers need its section headers" }
         ],
         "residue": [
           { "what": "dynamic symbol names (.dynsym)", "why": "required for dynamic linking" }
@@ -41,7 +56,18 @@
 |---|---|---|
 | `schema` | integer | Version of this layout. It grows on incompatible changes; new fields can appear without a bump. |
 | `ustrip` | string | ustrip version. |
+| `config` | object | The configuration of the run; see below. |
 | `files` | array | One entry per input file, in command-line order. |
+
+## Configuration
+
+| Field | Type | Meaning |
+|---|---|---|
+| `file` | string or null | The `--config` file as given on the command line, or `null` without one. |
+| `sha256` | string or null | SHA-256 of the config file's bytes, in hex. |
+| `flags` | integer | How many pass-selection flags (`--preset`, `--only`, `-e`, `-d`, `--force`, `-m`, `--scrub-path`) the command line added. |
+| `effective` | object | The resulting settings, in the form `--print-config` writes: `version`, `only` (every enabled pass), `force`, `modes` (where they differ from the default) and `scrub-path` (while `scrub.paths` runs). |
+| `warnings` | array of strings | Settings that had no effect: a mode for a pass that is off, scrub paths while `scrub.paths` is off, a scrub path that no file contained. |
 
 ## File entry
 
@@ -53,7 +79,7 @@ Each entry has either a `report` or an `error`.
 | `dry_run` | bool | `-n` was given, so nothing was written. |
 | `written` | string or null | Where the output went. `null` for a dry run, or when nothing changed and `-o` was not given. |
 | `report` | object | See below. |
-| `error` | string | The file was not processed: unreadable, unsupported, malformed, rejected by validation, or not writable. |
+| `error` | string | The file was not processed: unreadable, unsupported, malformed, rejected by validation, or not writable; or, with `--deny-warnings`, not written because stripping gave warnings (they are in the message). |
 
 ## Report
 
@@ -66,9 +92,11 @@ Each entry has either a `report` or an `error`.
 | `input_size` | integer | Bytes. |
 | `output_size` | integer | Bytes. Equals `input_size` when only in-place edits were made. |
 | `changes` | array | Each `{pass, what, bytes}`: a pass id, a description, and the number of bytes removed or overwritten. Fat Mach-O entries start with `[arch] `. |
-| `skipped` | array | Each `{pass, reason}`: an enabled pass that declined, for example because it would break this binary. Enable it explicitly to override. |
+| `skipped` | array | Each `{pass, reason}`: an enabled pass that declined, for example because it would break this binary. `--force` overrides that. |
+| `forced` | array | Each `{pass, reason}`: a forced pass that went ahead although this check would have made it decline. |
 | `residue` | array | Each `{what, why}`: identifying data still in the output, with the reason it stays. |
 | `warnings` | array of strings | Things the user should act on, for example a code signature that the edit invalidated. |
+| `scrub_paths` | array, optional | Each `{from, matches}`: a configured scrub path and how often it was found. Present while `scrub.paths` runs with scrub paths configured. |
 
 `changes` is empty when nothing was stripped. In that case the output is byte-identical to the input, and the file is not rewritten.
 

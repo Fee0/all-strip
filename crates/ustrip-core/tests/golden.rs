@@ -87,21 +87,22 @@ fn configs() -> Vec<(String, Config)> {
     ];
     let mut all = Config::empty();
     for p in PASSES {
-        all.enable(p.id).unwrap();
+        all.force(p.id).unwrap();
     }
-    v.push(("all-explicit".to_string(), all));
+    v.push(("all-forced".to_string(), all));
     for p in PASSES {
         let mut c = Config::empty();
-        c.enable(p.id).unwrap();
+        c.force(p.id).unwrap();
         v.push((p.id.to_string(), c));
         for m in p.modes.iter().skip(1).filter(|m| **m != "random") {
             let mut c = Config::empty();
-            c.enable(p.id).unwrap();
+            c.force(p.id).unwrap();
             c.set_mode(p.id, m).unwrap();
             v.push((format!("{}={m}", p.id), c));
         }
     }
     let mut c = Config::empty();
+    c.force("scrub.paths").unwrap();
     c.add_scrub_path("/home/alice", "/src").unwrap();
     c.add_scrub_path("C:\\Users\\alice", "").unwrap();
     v.push(("scrub-path".to_string(), c));

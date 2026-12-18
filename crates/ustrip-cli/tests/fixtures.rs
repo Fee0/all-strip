@@ -91,17 +91,37 @@ fn variants(target: Target) -> Vec<(String, Config, bool)> {
         .iter()
         .filter(|p| p.target == target || p.target == Target::Any)
     {
-        let mut c = Config::empty();
-        c.enable(p.id).unwrap();
-        // Any edit invalidates an ad-hoc signature, which Apple silicon enforces; keep the
-        // refresh on so a single pass is judged on its own effect.
-        if target == Target::MachO && p.id != "macho.code-signature" {
-            c.enable("macho.adhoc-signature").unwrap();
+        // The pass alone in each mode but the random ones, whose output differs per run.
+        let modes = p.modes.iter().copied().filter(|m| *m != "random");
+        for mode in std::iter::once(None).chain(modes.skip(1).map(Some)) {
+            let mut c = Config::empty();
+            c.force(p.id).unwrap();
+            // Any edit invalidates an ad-hoc signature, which Apple silicon enforces; keep the
+            // refresh on so a single pass is judged on its own effect.
+            if target == Target::MachO && p.id != "macho.code-signature" {
+                c.enable("macho.adhoc-signature").unwrap();
+            }
+            let name = match mode {
+                Some(m) => {
+                    c.set_mode(p.id, m).unwrap();
+                    format!("{}={m}", p.id)
+                }
+                None => p.id.to_string(),
+            };
+            v.push((name, c, p.default_on()));
         }
-        v.push((p.id.to_string(), c, p.default_on()));
     }
     v
 }
+
+/// Modes that remove or redirect load paths by design (all of RPATH, including `$ORIGIN`; all
+/// of LC_RPATH; dependencies to `@loader_path/`). Whether a program still finds its libraries
+/// then depends on where they are, so these are checked for idempotency but not run.
+const LOAD_PATH_MODES: &[&str] = &[
+    "elf.rpath=remove",
+    "macho.rpath=remove",
+    "macho.dylib-paths=loader-path",
+];
 
 /// Pass/fixture combinations that are expected to stop the program from running.
 fn expected_to_break(pass: &str, f: &Fixture) -> bool {
@@ -189,7 +209,7 @@ fn runnable_fixtures_behave_identically() {
         let base = run(&stage(f, &base_dir, &input, None).0);
         for (name, cfg, compare_stderr) in variants(f.target()) {
             let (out, report) = ustrip_core::strip(&input, &cfg).unwrap();
-            if expected_to_break(&name, f) {
+            if expected_to_break(&name, f) || LOAD_PATH_MODES.contains(&name.as_str()) {
                 continue;
             }
             let dir = scratch("run");

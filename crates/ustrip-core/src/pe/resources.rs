@@ -36,11 +36,12 @@ pub(super) fn version_info(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()
             && p.u16(at).ok() == Some(3)
             && p.get(at + 2, 6).ok() == Some(&b"M\0U\0I\0"[..])
     });
-    if has_mui && !ctx.explicit(PassId::PeVersionInfo) {
-        ctx.skip(
-            PassId::PeVersionInfo,
-            "MUI resources are located through the version resource; enable explicitly to remove anyway",
-        );
+    let mui = has_mui.then_some("MUI resources are located through the version resource");
+    if !ctx.check(
+        PassId::PeVersionInfo,
+        mui,
+        "; force the pass to remove it anyway",
+    ) {
         return Ok(());
     }
     // Zero the data blobs of the subtree.

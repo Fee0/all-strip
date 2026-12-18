@@ -12,8 +12,8 @@ pub enum Preset {
     Minimal,
     /// `safe` and `tooling`: nothing the program itself notices.
     Default,
-    /// Every pass. Passes still refuse when they judge themselves breaking for the given
-    /// binary, unless enabled explicitly.
+    /// Every pass. Passes still decline when they judge themselves breaking for the given
+    /// binary, unless forced.
     Max,
 }
 
@@ -38,7 +38,8 @@ pub struct ScrubPath {
 #[derive(Clone, Debug)]
 pub struct Config {
     enabled: BTreeSet<PassId>,
-    explicit: BTreeSet<PassId>,
+    /// Enabled passes that run even where their own checks would make them decline.
+    forced: BTreeSet<PassId>,
     /// Index into the pass's mode names.
     modes: BTreeMap<PassId, usize>,
     scrub_paths: Vec<ScrubPath>,
@@ -80,33 +81,43 @@ impl Config {
     pub fn empty() -> Self {
         Config {
             enabled: BTreeSet::new(),
-            explicit: BTreeSet::new(),
+            forced: BTreeSet::new(),
             modes: BTreeMap::new(),
             scrub_paths: Vec::new(),
             validate: true,
         }
     }
 
-    /// Enables the passes matching `pattern`. A pass named by its exact id is also marked
-    /// explicit, which overrides its own judgement that it is unsuitable for the given binary;
-    /// a wildcard (`pe.*`) never does that.
+    /// Enables the passes matching `pattern` (`*` is a wildcard). They still decline where
+    /// they would break the given binary; see [`Config::force`].
     pub fn enable(&mut self, pattern: &str) -> Result<()> {
-        let exact = !pattern.contains('*');
         for p in matching(pattern)? {
             self.enabled.insert(p);
-            if exact {
-                self.explicit.insert(p);
-            }
         }
         Ok(())
     }
 
-    /// Disables the passes matching `pattern`.
+    /// Disables the passes matching `pattern`, forced ones included.
     pub fn disable(&mut self, pattern: &str) -> Result<()> {
         for p in matching(pattern)? {
             self.enabled.remove(&p);
-            self.explicit.remove(&p);
+            self.forced.remove(&p);
         }
+        Ok(())
+    }
+
+    /// Enables one pass (exact id, no wildcard) and makes it run even where its own checks
+    /// would make it decline, such as removing the section headers of a shared library. The
+    /// report lists every check a forced pass overrode.
+    pub fn force(&mut self, id: &str) -> Result<()> {
+        if id.contains('*') {
+            return Err(Error::Config(format!(
+                "`{id}`: only a single pass id can be forced, not a pattern"
+            )));
+        }
+        let pid = PassId::from_id(id).ok_or_else(|| Error::UnknownPass(id.to_string()))?;
+        self.enabled.insert(pid);
+        self.forced.insert(pid);
         Ok(())
     }
 
@@ -131,25 +142,22 @@ impl Config {
         Ok(())
     }
 
-    /// Adds a string to overwrite in read-only data. `to` must not be longer than `from`;
-    /// it is padded with the path separator used in `from`. Enables `scrub.paths`.
+    /// Adds a string for `scrub.paths` to overwrite in read-only data. `to` must not be
+    /// longer than `from`; it is padded with the path separator used in `from`. This does not
+    /// enable `scrub.paths`.
     pub fn add_scrub_path(&mut self, from: &str, to: &str) -> Result<()> {
         if from.is_empty() {
-            return Err(Error::Config(
-                "--scrub-path needs a non-empty string".into(),
-            ));
+            return Err(Error::Config("a scrub path must not be empty".into()));
         }
         if to.len() > from.len() {
             return Err(Error::Config(format!(
-                "--scrub-path replacement `{to}` is longer than `{from}`; replacements must not grow"
+                "scrub path replacement `{to}` is longer than `{from}`; replacements must not grow"
             )));
         }
         self.scrub_paths.push(ScrubPath {
             from: from.to_string(),
             to: to.to_string(),
         });
-        self.enabled.insert(PassId::ScrubPaths);
-        self.explicit.insert(PassId::ScrubPaths);
         Ok(())
     }
 
@@ -172,9 +180,9 @@ impl Config {
         PassId::from_id(id).is_some_and(|p| self.on(p))
     }
 
-    /// Whether the pass with this id was enabled by its exact id (false for unknown ids).
-    pub fn is_explicit(&self, id: &str) -> bool {
-        PassId::from_id(id).is_some_and(|p| self.explicit.contains(&p))
+    /// Whether the pass with this id is forced (false for unknown ids).
+    pub fn is_forced(&self, id: &str) -> bool {
+        PassId::from_id(id).is_some_and(|p| self.forced.contains(&p))
     }
 
     /// The configured mode of a pass, or its default mode ("" for passes without modes).
@@ -193,8 +201,8 @@ impl Config {
         self.enabled.contains(&pass)
     }
 
-    pub(crate) fn explicit(&self, pass: PassId) -> bool {
-        self.explicit.contains(&pass)
+    pub(crate) fn forced(&self, pass: PassId) -> bool {
+        self.forced.contains(&pass)
     }
 
     /// The configured mode of the pass that `M` belongs to.
@@ -217,21 +225,24 @@ mod tests {
         assert!(!def.is_enabled("scrub.paths"));
         let max = Config::preset(Preset::Max);
         assert!(max.is_enabled("scrub.paths"));
-        assert!(!max.is_explicit("scrub.paths"));
+        assert!(!max.is_forced("scrub.paths"));
     }
 
     #[test]
     fn enable_disable_and_modes() {
         let mut c = Config::empty();
-        // A wildcard enables without overriding the passes' own safety checks; an exact id
-        // does override them.
+        // Enabling never overrides the passes' own safety checks, by wildcard or by id;
+        // forcing does.
         c.enable("pe.*").unwrap();
-        assert!(c.is_enabled("pe.version-info") && !c.is_explicit("pe.version-info"));
-        assert!(c.is_enabled("pe.image-base") && !c.is_explicit("pe.image-base"));
+        assert!(c.is_enabled("pe.version-info") && !c.is_forced("pe.version-info"));
         c.enable("pe.overlay").unwrap();
-        assert!(c.is_enabled("pe.overlay") && c.is_explicit("pe.overlay"));
-        c.disable("pe.overlay").unwrap();
-        assert!(!c.is_enabled("pe.overlay"));
+        assert!(c.is_enabled("pe.overlay") && !c.is_forced("pe.overlay"));
+        c.force("pe.overlay").unwrap();
+        assert!(c.is_enabled("pe.overlay") && c.is_forced("pe.overlay"));
+        assert!(matches!(c.force("pe.*"), Err(Error::Config(_))));
+        assert!(matches!(c.force("nope"), Err(Error::UnknownPass(_))));
+        c.disable("pe.*").unwrap();
+        assert!(!c.is_enabled("pe.overlay") && !c.is_forced("pe.overlay"));
         assert!(matches!(c.enable("nope.*"), Err(Error::UnknownPass(_))));
         // Only `*` is a wildcard.
         assert!(matches!(c.enable("pe.overla?"), Err(Error::UnknownPass(_))));
@@ -241,6 +252,6 @@ mod tests {
         assert!(c.set_mode("elf.build-id", "bogus").is_err());
         assert!(c.add_scrub_path("/a", "/abc").is_err());
         c.add_scrub_path("/home/alice", "/src").unwrap();
-        assert!(c.is_enabled("scrub.paths"));
+        assert!(!c.is_enabled("scrub.paths"));
     }
 }

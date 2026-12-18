@@ -2,7 +2,7 @@ mod common;
 
 use common::*;
 use object::{Object, ObjectSection, ObjectSymbol};
-use ustrip_core::Preset;
+use ustrip_core::{Config, Preset};
 
 #[test]
 fn default_preset_removes_unloaded_metadata() {
@@ -72,7 +72,7 @@ fn build_id_modes() {
 }
 
 #[test]
-fn shared_library_keeps_section_headers_unless_explicit() {
+fn shared_library_keeps_section_headers_unless_forced() {
     let input = fixture("elf/libfix.so");
     let (out, report) = strip_with(&input, &preset(Preset::Default));
     let f = object::File::parse(&*out).unwrap();
@@ -89,8 +89,30 @@ fn shared_library_keeps_section_headers_unless_explicit() {
             .any(|s| s.pass == "elf.section-headers")
     );
 
-    let (out, _) = strip_with(&input, &only(&["elf.section-headers"]));
+    // Enabling the pass by its id is not forcing it.
+    let mut enabled = Config::empty();
+    enabled.enable("elf.section-headers").unwrap();
+    let (out, report) = strip_with(&input, &enabled);
+    assert!(object::File::parse(&*out).unwrap().sections().count() > 0);
+    assert!(report.forced.is_empty());
+
+    // Forced, they go, and the report names the check that was overridden.
+    let (out, report) = strip_with(&input, &only(&["elf.section-headers"]));
     assert_eq!(object::File::parse(&*out).unwrap().sections().count(), 0);
+    assert!(
+        report
+            .forced
+            .iter()
+            .any(|f| f.pass == "elf.section-headers" && f.reason.starts_with("shared library")),
+        "{:?}",
+        report.forced
+    );
+    assert!(
+        report
+            .skipped
+            .iter()
+            .all(|s| s.pass != "elf.section-headers")
+    );
 }
 
 #[test]
@@ -269,7 +291,7 @@ fn headerless_file_with_appended_data() {
 }
 
 #[test]
-fn android_keeps_section_headers_unless_explicit() {
+fn android_keeps_section_headers_unless_forced() {
     for f in ["elf/android-hello-aarch64", "elf/android-libfix-aarch64.so"] {
         let input = fixture(f);
         // Even max keeps them; the output passes the checks bionic's linker makes.
@@ -284,7 +306,7 @@ fn android_keeps_section_headers_unless_explicit() {
             report.skipped
         );
         assert!(report.changes.iter().any(|c| c.pass == "elf.debug"), "{f}");
-        // Enabled by name they go, with a warning.
+        // Forced, they go, with a warning.
         let (out, report) = strip_with(&input, &only(&["elf.section-headers"]));
         assert_eq!(shoff_shnum(&out).1, 0, "{f}");
         assert!(

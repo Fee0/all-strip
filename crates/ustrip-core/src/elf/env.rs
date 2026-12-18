@@ -72,7 +72,7 @@ fn from_interp(interp: &[u8]) -> Env {
 /// `linker/linker_phdr.cpp`): a section header table with entries of the right size, a non-zero
 /// `e_shstrndx`, and a `.dynamic` section header that matches `PT_DYNAMIC` and links to a string
 /// table the file holds. A file without section headers passes: ustrip removes them only when
-/// asked to by name, and warns. The other refusals concern data ustrip never edits.
+/// forced to, and warns. The other refusals concern data ustrip never edits.
 pub(crate) fn bionic_problem(d: &[u8]) -> Option<String> {
     let elf = match Elf::parse(d) {
         Ok(elf) => elf,

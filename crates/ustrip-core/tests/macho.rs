@@ -354,7 +354,7 @@ fn dependency_paths_are_rewritten_only_when_enabled() {
     );
 
     // max with every rpath removed: an executable could not resolve @rpath/, so the pass
-    // declines unless enabled by name.
+    // declines unless forced.
     let mut max = preset(Preset::Max);
     max.set_mode("macho.rpath", "remove").unwrap();
     let (out, report) = strip_with(&input, &max);
@@ -370,7 +370,7 @@ fn dependency_paths_are_rewritten_only_when_enabled() {
             .iter()
             .any(|s| s.pass == "macho.dylib-paths" && s.reason.contains("no LC_RPATH"))
     );
-    max.enable("macho.dylib-paths").unwrap();
+    max.force("macho.dylib-paths").unwrap();
     let (out, _) = strip_with(&input, &max);
     assert!(
         dylibs(&out)
@@ -474,7 +474,7 @@ fn go_dwarf_is_zeroed() {
 }
 
 #[test]
-fn max_keeps_arm64_signatures_unless_explicit() {
+fn max_keeps_arm64_signatures_unless_forced() {
     for f in ["macho/hello-aarch64", "macho/gohello-arm64"] {
         let input = fixture(f);
         let (out, report) = strip_with(&input, &preset(Preset::Max));
@@ -639,7 +639,7 @@ fn apple_devices_need_signatures_on_every_architecture() {
         "{:?}",
         report.warnings
     );
-    // Enabled by name, it goes.
+    // Forced, it goes.
     let (out, _) = strip_with(&ios, &only(&["macho.code-signature"]));
     assert!(cmd(&out, LC_CODE_SIGNATURE).is_none());
 

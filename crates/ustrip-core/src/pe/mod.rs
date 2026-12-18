@@ -41,7 +41,7 @@ fn subsystem_env(data: &[u8], pe: &Pe) -> Env {
 pub(crate) struct Image {
     /// The parsed headers; re-parsed from the output before the final values are derived.
     pe: Pe,
-    /// The input's checksum: a zero checksum is only recomputed when asked explicitly.
+    /// The input's checksum: a zero checksum is only recomputed when the pass is forced.
     original_checksum: u32,
     /// The Rich header, between the DOS stub and the PE header.
     rich: Option<Range<usize>>,
@@ -148,15 +148,28 @@ impl Container for Image {
         let pe = &self.pe;
         timestamps::coff_timestamp(pe, p, ctx)?;
         // Only when something changed (an unchanged file is returned as it was), and a zero
-        // checksum only when asked for explicitly.
-        let explicit = ctx.explicit(PassId::PeChecksum);
+        // checksum only when the pass is forced.
+        let forced = ctx.forced(PassId::PeChecksum);
         if ctx.on(PassId::PeChecksum)
-            && (self.original_checksum != 0 || explicit)
-            && (ctx.changed() || explicit)
+            && (self.original_checksum != 0 || forced)
+            && (ctx.changed() || forced)
         {
             let sum = checksum(p.bytes(), pe.checksum_at());
             let n = p.overwrite(pe.checksum_at(), &sum.to_le_bytes())?;
             ctx.change(PassId::PeChecksum, "checksum recomputed", n);
+        }
+        // With the pass off, the checksum an edit left stale shows the file was edited. (A
+        // checksum that was stale before is not the pass's to fix unless it is forced.)
+        if !ctx.on(PassId::PeChecksum)
+            && self.original_checksum != 0
+            && ctx.changed()
+            && checksum(p.bytes(), pe.checksum_at()) != self.original_checksum
+        {
+            ctx.kept(
+                PassId::PeChecksum,
+                "a stale optional-header checksum (shows the file was edited after linking)",
+                None,
+            );
         }
         // The PE format spec: the checksum of every driver is checked at load time.
         if self.env == Env::WindowsNative

@@ -20,11 +20,14 @@ pub(super) fn set(m: &mut MachO, ctx: &mut Ctx) {
             } else {
                 vec![0; 16]
             };
-            m.cmds[i].data[8..24].copy_from_slice(&v);
+            // Counted like every in-place edit: a UUID that is already zero is no change.
+            let field = &mut m.cmds[i].data[8..24];
+            let n = field.iter().zip(&v).filter(|(a, b)| a != b).count();
+            field.copy_from_slice(&v);
             ctx.change(
                 PassId::MachoUuid,
                 format!("LC_UUID set ({})", uuid_mode.name()),
-                16,
+                n,
             );
         }
     }

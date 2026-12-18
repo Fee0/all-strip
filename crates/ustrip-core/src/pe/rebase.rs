@@ -31,22 +31,28 @@ pub(super) fn image_base(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> 
         ctx.kept(PassId::PeImageBase, WHAT, None);
         return Ok(());
     }
-    let explicit = ctx.explicit(PassId::PeImageBase);
+    if pe.characteristics & FILE_RELOCS_STRIPPED != 0 {
+        let why = "relocations are stripped";
+        ctx.skip(PassId::PeImageBase, why);
+        residue(ctx, why);
+        return Ok(());
+    }
     let dll_chars = p.u16(pe.opt_field(opt_hdr::DLL_CHARACTERISTICS))?;
-    let decline = if pe.characteristics & FILE_RELOCS_STRIPPED != 0 {
-        Some("relocations are stripped")
-    } else if dll_chars & DLL_DYNAMIC_BASE == 0 && !explicit {
-        Some("not an ASLR DLL, so its base may matter; enable explicitly to rebase anyway")
-    } else if !explicit && imports_posix_runtime(p.bytes()) {
+    let decline = if dll_chars & DLL_DYNAMIC_BASE == 0 {
+        Some("not an ASLR DLL, so its base may matter")
+    } else if imports_posix_runtime(p.bytes()) {
         // Cygwin and MSYS fork() needs every DLL at the same address in parent and child;
         // their DLLs are given distinct bases on purpose.
-        Some("Cygwin/MSYS DLL (fork needs distinct bases); enable explicitly to rebase anyway")
+        Some("Cygwin/MSYS DLL (fork needs distinct bases)")
     } else {
         None
     };
-    if let Some(why) = decline {
-        ctx.skip(PassId::PeImageBase, why);
-        residue(ctx, why);
+    if !ctx.check(
+        PassId::PeImageBase,
+        decline,
+        "; force the pass to rebase anyway",
+    ) {
+        residue(ctx, decline.unwrap_or_default());
         return Ok(());
     }
     let Some(targets) = reloc_targets(pe, p) else {

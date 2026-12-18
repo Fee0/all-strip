@@ -9,8 +9,8 @@
 //!   neutral value of the same size); only the unloaded tail of a file is rebuilt.
 //! - Every in-place write is recorded, and the output is rejected if any byte of the loaded
 //!   image changed outside a recorded edit, or if it no longer parses.
-//! - Passes refuse when they judge themselves unsafe for the given binary (for example section
-//!   header removal on a shared library) unless the pass was enabled explicitly.
+//! - Passes decline when they judge themselves unsafe for the given binary (for example section
+//!   header removal on a shared library) unless the pass is forced ([`Config::force`]).
 
 mod bytes;
 mod config;
@@ -36,7 +36,7 @@ pub use detect::{Format, detect};
 pub use env::{ApplePlatform, Env};
 pub use error::{Error, Result};
 pub use pass::{PASSES, PassId, PassInfo, Risk, Target};
-pub use report::{Change, Report, Residue, Skip};
+pub use report::{Change, Report, Residue, ScrubMatch, Skip};
 
 use ctx::Ctx;
 use pipeline::{Input, Stripped};

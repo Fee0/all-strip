@@ -277,7 +277,7 @@ passes! {
         Elf,
         Tooling,
         "section inventory and section names",
-        "remove the section header table and .shstrtab (executables only unless enabled explicitly)"
+        "remove the section header table and .shstrtab (executables only unless forced)"
     ),
     ElfDynstrSlack: (
         "elf.dynstr-slack",
@@ -371,7 +371,7 @@ passes! {
         Pe,
         Safe,
         "a stale checksum shows the file was edited after linking",
-        "recompute the optional-header checksum (only when it was non-zero, unless enabled explicitly)"
+        "recompute the optional-header checksum (only when it was non-zero, unless forced)"
     ),
     PeImageBase: (
         "pe.image-base",

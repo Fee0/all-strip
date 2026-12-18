@@ -111,11 +111,9 @@ fn dylib_paths(m: &mut MachO, ctx: &mut Ctx) {
     };
     let is_load = |c: &Cmd| MachO::is_dylib_cmd(c.cmd) && c.cmd != LC_ID_DYLIB;
     // An executable without rpaths cannot resolve `@rpath/` (dylibs and bundles can, through
-    // the rpaths of whatever loads them); max declines, an explicit -e goes ahead.
-    let unresolvable = prefix == b"@rpath/"
-        && m.filetype == MH_EXECUTE
-        && m.find(LC_RPATH).is_none()
-        && !ctx.explicit(pass);
+    // the rpaths of whatever loads them); the pass declines unless forced.
+    let unresolvable =
+        prefix == b"@rpath/" && m.filetype == MH_EXECUTE && m.find(LC_RPATH).is_none();
     for i in 0..m.cmds.len() {
         if !is_load(&m.cmds[i]) {
             continue;
@@ -130,15 +128,18 @@ fn dylib_paths(m: &mut MachO, ctx: &mut Ctx) {
         let clash =
             (0..m.cmds.len()).any(|j| j != i && is_load(&m.cmds[j]) && m.lc_str(j, 8) == new);
         if unresolvable && ctx.on(pass) {
-            ctx.skip(
-                pass,
-                format!(
-                    "dependency {}: the executable has no LC_RPATH to resolve {} (use mode loader-path, or enable the pass explicitly)",
-                    String::from_utf8_lossy(&old),
-                    String::from_utf8_lossy(&new)
-                ),
+            let why = format!(
+                "dependency {}: the executable has no LC_RPATH to resolve {}",
+                String::from_utf8_lossy(&old),
+                String::from_utf8_lossy(&new)
             );
-            continue;
+            if !ctx.check(
+                pass,
+                Some(&why),
+                " (use mode loader-path, or force the pass)",
+            ) {
+                continue;
+            }
         }
         if clash && ctx.on(pass) {
             ctx.skip(

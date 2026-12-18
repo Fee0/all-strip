@@ -212,10 +212,12 @@ fn paths(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> 
         };
         let mut to = sp.to.as_bytes().to_vec();
         to.resize(from.len(), sep);
-        for at in find_in(p, ranges, from) {
+        let hits = find_in(p, ranges, from);
+        for &at in &hits {
             n += p.overwrite(at, &to)?;
-            count += 1;
         }
+        count += hits.len();
+        ctx.scrub_matched(&sp.from, hits.len());
     }
     if ctx.mode::<ScrubPathsMode>() == ScrubPathsMode::Auto {
         // Recomputed: explicit replacements may have covered some.

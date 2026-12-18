@@ -3,7 +3,7 @@
 use crate::config::Config;
 use crate::env::Env;
 use crate::pass::{Mode, PassId};
-use crate::report::{Change, Report, Residue, Skip};
+use crate::report::{Change, Report, Residue, ScrubMatch, Skip};
 use crate::toolchain::Toolchain;
 
 pub(crate) struct Ctx<'a> {
@@ -54,8 +54,46 @@ impl<'a> Ctx<'a> {
         self.cfg.on(pass)
     }
 
-    pub fn explicit(&self, pass: PassId) -> bool {
-        self.cfg.explicit(pass)
+    pub fn forced(&self, pass: PassId) -> bool {
+        self.cfg.forced(pass)
+    }
+
+    /// Decides a pass's own check: with `reason` set the pass would decline. A forced pass
+    /// goes ahead and the report lists the check it overrode; otherwise the pass is recorded
+    /// as skipped, with `hint` appended to the reason. Returns whether the pass may go ahead.
+    pub fn check(&mut self, pass: PassId, reason: Option<&str>, hint: &str) -> bool {
+        let Some(reason) = reason else {
+            return true;
+        };
+        if self.forced(pass) {
+            self.overridden(pass, reason);
+            true
+        } else {
+            self.skip(pass, format!("{reason}{hint}"));
+            false
+        }
+    }
+
+    /// Adds `matches` to the count of a configured scrub path (the slices of a fat file add up).
+    pub fn scrub_matched(&mut self, from: &str, matches: usize) {
+        match self.report.scrub_paths.iter_mut().find(|m| m.from == from) {
+            Some(m) => m.matches += matches,
+            None => self.report.scrub_paths.push(ScrubMatch {
+                from: from.to_string(),
+                matches,
+            }),
+        }
+    }
+
+    /// Records that a forced pass went ahead although its check said `reason`.
+    pub fn overridden(&mut self, pass: PassId, reason: impl Into<String>) {
+        let f = Skip {
+            pass,
+            reason: format!("{}{}", self.scope.label, reason.into()),
+        };
+        if !self.report.forced.contains(&f) {
+            self.report.forced.push(f);
+        }
     }
 
     /// The configured mode of the pass that `M` belongs to.

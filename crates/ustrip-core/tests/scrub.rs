@@ -43,11 +43,20 @@ fn home_paths_are_scrubbed_in_place() {
 fn explicit_scrub_path_pads_with_separators() {
     let input = fixture("elf/libfix.so");
     let mut c = Config::preset(Preset::Default);
+    c.enable("scrub.paths").unwrap();
     c.add_scrub_path("/home/alice/work", "/src").unwrap();
     c.set_mode("scrub.paths", "explicit").unwrap();
-    let (out, _) = strip_with(&input, &c);
+    c.add_scrub_path("/home/nobody", "").unwrap();
+    let (out, report) = strip_with(&input, &c);
     assert!(!contains(&out, b"/home/alice/work"));
     assert!(contains(&out, b"/src////////////"));
+    // Every configured path is reported with its count, a path never found too.
+    let counts: Vec<_> = report
+        .scrub_paths
+        .iter()
+        .map(|m| (m.from.as_str(), m.matches))
+        .collect();
+    assert!(matches!(counts[..], [("/home/alice/work", n), ("/home/nobody", 0)] if n > 0));
 }
 
 #[test]

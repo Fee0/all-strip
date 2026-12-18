@@ -73,6 +73,8 @@ pub(super) struct SectionPlan {
     fixed_end: usize,
     /// Passes that cannot do (all of) their work, with the reason, in report order.
     skips: Vec<(PassId, String)>,
+    /// Checks a forced pass went past, with their reason.
+    forced: Vec<(PassId, String)>,
     /// Appended data stays (elf.trailing-data is off).
     kept_trailing: bool,
     action: Action,
@@ -207,6 +209,7 @@ impl SectionPlan {
         let plan = |skips, action| SectionPlan {
             fixed_end,
             skips,
+            forced: Vec::new(),
             kept_trailing: keep_layout,
             action,
         };
@@ -222,25 +225,36 @@ impl SectionPlan {
         }
 
         let mut drop_headers = false;
+        let mut forced = Vec::new();
         if cfg.on(PassId::ElfSectionHeaders) {
-            let explicit = cfg.explicit(PassId::ElfSectionHeaders);
-            if env.is_android() && !explicit {
-                skips.push((
-                    PassId::ElfSectionHeaders,
-                    "Android: bionic's linker refuses libraries without section headers, and reads them when it starts a program itself (enable the pass explicitly to remove them)".into(),
-                ));
-            } else if elf.is_library() && !explicit {
-                skips.push((
-                    PassId::ElfSectionHeaders,
-                    "shared library: linkers need its section headers (enable the pass explicitly to remove them)".into(),
-                ));
-            } else if keep_layout && !explicit {
-                skips.push((
-                    PassId::ElfSectionHeaders,
-                    "data is appended after the image and would move (enable elf.trailing-data to remove it, or this pass explicitly)".into(),
-                ));
+            let pass = PassId::ElfSectionHeaders;
+            let decline = if env.is_android() {
+                Some((
+                    "Android: bionic's linker refuses libraries without section headers, and reads them when it starts a program itself",
+                    " (force the pass to remove them)",
+                ))
+            } else if elf.is_library() {
+                Some((
+                    "shared library: linkers need its section headers",
+                    " (force the pass to remove them)",
+                ))
+            } else if keep_layout {
+                Some((
+                    "data is appended after the image and would move",
+                    " (enable elf.trailing-data to remove it, or force this pass)",
+                ))
             } else {
-                drop_headers = true;
+                None
+            };
+            match decline {
+                Some((why, hint)) if !cfg.forced(pass) => {
+                    skips.push((pass, format!("{why}{hint}")))
+                }
+                Some((why, _)) => {
+                    forced.push((pass, why.to_string()));
+                    drop_headers = true;
+                }
+                None => drop_headers = true,
             }
         }
         if drop_headers {
@@ -314,19 +328,22 @@ impl SectionPlan {
                 }
             })
             .collect();
-        plan(
-            skips,
-            Action::Rebuild(Rebuild {
-                remove,
-                map,
-                identity,
-                drop_headers,
-                table_in_image,
-                removals,
-                trailing,
-                drop_trailing,
-            }),
-        )
+        SectionPlan {
+            forced,
+            ..plan(
+                skips,
+                Action::Rebuild(Rebuild {
+                    remove,
+                    map,
+                    identity,
+                    drop_headers,
+                    table_in_image,
+                    removals,
+                    trailing,
+                    drop_trailing,
+                }),
+            )
+        }
     }
 
     /// Whether the plan removes the section header table.
@@ -338,6 +355,9 @@ impl SectionPlan {
     pub(super) fn apply(self, elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
         for (pass, reason) in self.skips {
             ctx.skip(pass, reason);
+        }
+        for (pass, reason) in self.forced {
+            ctx.overridden(pass, reason);
         }
         if self.kept_trailing {
             ctx.kept(

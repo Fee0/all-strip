@@ -81,7 +81,7 @@ Sources read before implementing (December 2026):
 **What ustrip does**
 
 - **Adopted:** the same algorithm.
-- **Improvement:** the checksum is recomputed only when it was non-zero, so an unchecked image stays unchecked. Enabling the pass explicitly forces the computation.
+- **Improvement:** the checksum is recomputed only when it was non-zero, so an unchecked image stays unchecked. Forcing the pass forces the computation.
 
 ## Authenticode (`pe.authenticode`)
 
@@ -100,7 +100,7 @@ Sources read before implementing (December 2026):
 
 - rcedit can only set version resources; no surveyed tool deletes them.
 - ustrip removes the `RT_VERSION` (16) entry from the root resource directory in place (later entries shift up, the count is decremented) and zeroes the orphaned data blobs.
-- Real-binary runs showed that MUI-enabled images, most of System32, fail with `ERROR_RESOURCE_TYPE_NOT_FOUND` once the version resource is gone, unless their `.mui` file sits next to them. The pass therefore declines on images with an `MUI` resource unless it is enabled explicitly.
+- Real-binary runs showed that MUI-enabled images, most of System32, fail with `ERROR_RESOURCE_TYPE_NOT_FOUND` once the version resource is gone, unless their `.mui` file sits next to them. The pass therefore declines on images with an `MUI` resource unless it is forced.
 
 ## Image base (`pe.image-base`)
 
@@ -113,7 +113,7 @@ The way to change a base is the one Cygwin's `rebase`, `editbin /REBASE` and the
 
 These sources were not re-read for this note. The fixture test checks each relocation target against the delta, and run-equivalence loads the rebased `fix.dll` from `hello.exe`.
 
-ustrip moves DLLs to MSVC's default base: `0x180000000` for PE32+, `0x10000000` for PE32. Unless the pass is enabled explicitly, it declines when the base can matter:
+ustrip moves DLLs to MSVC's default base: `0x180000000` for PE32+, `0x10000000` for PE32. Unless the pass is forced, it declines when the base can matter:
 
 - non-ASLR DLLs;
 - DLLs that import `cygwin1.dll` or `msys-2.0.dll`, because fork() relies on their distinct bases, which is why Cygwin ships `rebaseall`.

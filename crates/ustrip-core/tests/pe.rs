@@ -271,3 +271,28 @@ fn images_that_need_a_valid_signature() {
         "(FORCE_INTEGRITY)",
     );
 }
+
+/// With pe.checksum off, the stale checksum an edit leaves is reported as residue; an unedited
+/// file (even one whose checksum was already stale) or a zero checksum is not.
+#[test]
+fn a_stale_checksum_is_residue() {
+    let stale = |r: &ustrip_core::Report| r.residue.iter().any(|r| r.what.contains("checksum"));
+    let input = fixture("pe/fix.dll");
+    let mut off = preset(Preset::Default);
+    off.disable("pe.checksum").unwrap();
+    let (_, report) = strip_with(&input, &off);
+    assert!(report.changed() && stale(&report), "{:?}", report.residue);
+    let (_, report) = strip_with(&input, &preset(Preset::Default));
+    assert!(!stale(&report));
+    let (_, report) = strip_with(&input, &only(&["pe.overlay"]));
+    assert!(!report.changed() && !stale(&report));
+    // The overlay was appended after linking, so the input's checksum is already stale.
+    let (_, report) = strip_with(
+        &fixture("pe/standalone-overlay.exe"),
+        &only(&["elf.symtab"]),
+    );
+    assert!(!report.changed() && !stale(&report));
+    // MSVC leaves the checksum zero.
+    let (_, report) = strip_with(&fixture("pe/msvc-hello.exe"), &off);
+    assert!(report.changed() && !stale(&report));
+}

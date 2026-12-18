@@ -5,12 +5,29 @@ use std::path::Path;
 use serde::Serialize;
 use ustrip_core::{PASSES, Report};
 
+use crate::config_file::ConfigFile;
+
+/// The configuration a run used, for the record.
+#[derive(Serialize)]
+pub struct ConfigSummary {
+    /// The `--config` path as given, if any.
+    pub file: Option<String>,
+    /// SHA-256 of the file's bytes, if any.
+    pub sha256: Option<String>,
+    /// How many pass-selection flags the command line added.
+    pub flags: usize,
+    /// The resulting settings, as `--print-config` writes them.
+    pub effective: ConfigFile,
+    pub warnings: Vec<String>,
+}
+
 /// The `--report json` document.
 #[derive(Serialize)]
 pub struct JsonDocument {
     /// Version of this layout; bumped on incompatible changes.
     pub schema: u32,
     pub ustrip: &'static str,
+    pub config: ConfigSummary,
     pub files: Vec<FileEntry>,
 }
 
@@ -23,7 +40,7 @@ pub enum FileEntry {
         dry_run: bool,
         /// Where the output went; none for a dry run or when nothing changed.
         written: Option<String>,
-        report: Report,
+        report: Box<Report>,
     },
     Failed {
         file: String,
@@ -32,10 +49,11 @@ pub enum FileEntry {
 }
 
 impl JsonDocument {
-    pub fn new(files: Vec<FileEntry>) -> Self {
+    pub fn new(config: ConfigSummary, files: Vec<FileEntry>) -> Self {
         JsonDocument {
             schema: 1,
             ustrip: env!("CARGO_PKG_VERSION"),
+            config,
             files,
         }
     }
@@ -93,6 +111,9 @@ pub fn print_text(path: &Path, r: &Report, dry_run: bool) {
     }
     for s in &r.skipped {
         println!("  skipped  {:<24} {}", s.pass, s.reason);
+    }
+    for f in &r.forced {
+        println!("  forced   {:<24} {}", f.pass, f.reason);
     }
     for w in &r.warnings {
         println!("  warning  {w}");

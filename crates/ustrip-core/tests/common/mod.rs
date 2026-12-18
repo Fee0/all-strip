@@ -43,10 +43,11 @@ pub fn strip_with(data: &[u8], cfg: &Config) -> (Vec<u8>, Report) {
     ustrip_core::strip(data, cfg).expect("strip failed")
 }
 
+/// Exactly these passes, forced: they run even where their own checks would decline.
 pub fn only(passes: &[&str]) -> Config {
     let mut c = Config::empty();
     for p in passes {
-        c.enable(p).unwrap();
+        c.force(p).unwrap();
     }
     c
 }

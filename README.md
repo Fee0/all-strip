@@ -35,10 +35,52 @@ ustrip -e scrub.paths app                    # also overwrite /home/<user>/... p
 ustrip --scrub-path /home/alice/src=/src app # overwrite a specific prefix (same length)
 ustrip --only 'pe.*' -d pe.checksum app.exe  # only PE passes, except the checksum
 ustrip -m elf.build-id=zero app              # zero the build ID instead of hashing it
+ustrip --force elf.section-headers lib.so    # remove them although it is a library
 ustrip --report json -n app                  # machine-readable report (docs/report.md)
 ```
 
 Files are rewritten atomically. With `-o` the input is left untouched. The exit code is 0 on success, 1 if any file failed and 2 for usage errors.
+
+`--deny-warnings` turns warnings into failures, for CI:
+- A warning about the configuration stops ustrip with exit code 2 before any file is read.
+- A file whose stripping gives a warning, such as a signature the edit invalidates, is not written and counts as failed.
+- A warning that comes only after writing makes the exit code 1, though the files are written. Examples are a scrub path that no file contained, and a warning from the write itself. Add `-n` to check without writing anything.
+
+## Configuration file
+
+The pass settings can also be kept in a TOML file and given with `--config`. Each key corresponds to a flag:
+
+```toml
+# ustrip.toml
+version = 1                      # optional: the file format version
+preset  = "max"                  # --preset; or only = ["pe.*", "elf.symtab"] for --only
+disable = ["pe.checksum", "macho.code-signature"]   # --disable
+enable  = ["elf.rpath"]          # --enable
+force   = []                     # --force
+
+[modes]                          # --mode
+"elf.build-id" = "zero"          # or: [modes.elf] with build-id = "zero"
+
+[[scrub-path]]                   # --scrub-path FROM[=TO]; enables scrub.paths
+from = '/home/alice/src'         # single quotes keep backslashes in Windows paths literal
+to   = '/src'                    # optional
+```
+
+```sh
+ustrip --config ustrip.toml app
+ustrip --config ustrip.toml -e pe.authenticode app.exe   # flags apply on top of the file
+ustrip --preset max -d 'macho.*' --print-config > ustrip.toml
+```
+
+- **Only a file named with `--config` is read.** ustrip does not look for one in the working directory or the environment.
+- **Order.** Flags apply in the order given: `-d '*' -e elf.symtab` runs only `elf.symtab`. A file's lists are applied from the least to the most specific, so their order in the file does not matter: patterns (enabled, then disabled), then exact ids (enabled, then disabled), then forced passes. `disable = ["*"]` with `enable = ["elf.symtab"]` runs only `elf.symtab`, and `enable = ["pe.*"]` with `disable = ["pe.checksum"]` runs every PE pass but the checksum. Naming one id in two lists that contradict each other is an error.
+- **Flags apply on top of the file.** The file is applied first, then the flags, so a flag wins where the two disagree. `--preset` or `--only` replaces the file's whole pass selection: `preset`, `only`, `enable`, `disable`, `force`, and the enabling of `scrub.paths` by its scrub paths. The file's modes and scrub paths stay, for passes that the flags turn on.
+- **Mistakes are errors.** An unknown key, pass or mode, a contradiction, both `preset` and `only`, an empty `only`, or an unknown `version` stops ustrip with exit code 2 and the file's name. So does a configuration that enables no pass.
+- **Settings that do nothing get a warning.** A mode for a pass that is off, scrub paths while `scrub.paths` is off, and a scrub path that none of the files contains. With `--deny-warnings` they fail the run.
+- **`--print-config`** writes the settings of the file and the flags together as a file and exits; it takes no input files. It is a snapshot: `only` lists every pass that runs and `force` the forced ones, so passes that a later ustrip adds to a preset do not run under it. A file written by hand with `preset` runs them.
+- **The report records the configuration.** The text report starts with the file and its SHA-256, and the number of flags added on top. The JSON report has the file, its hash, the flag count, the resulting settings and the warnings under `config` (see [docs/report.md](docs/report.md)).
+- **Output, report and dry-run options stay flags.** The file holds only which passes run and how.
+- **Text encoding.** Files are read as UTF-8, or as UTF-16 with a byte order mark, which is what `>` writes in Windows PowerShell 5.1.
 
 ## Tiers and presets
 
@@ -51,7 +93,7 @@ Every pass has a tier that says who could notice the removal:
 | diagnostic | Text the program prints may change (panic locations, `debug.ReadBuildInfo`) | | | yes |
 | risky | May change behaviour or weaken hardening for some programs | | | yes |
 
-Passes also decline on their own when they would break the binary at hand. For example, section headers are kept on shared libraries and on Android, and code signatures are kept on arm64 and on Apple's device platforms (see [Target environments](#target-environments)). A declined pass is listed under `skipped` in the report. Naming a pass by its exact id with `-e` or `--only` overrides that; a wildcard such as `pe.*` enables passes without overriding their checks.
+Passes also decline on their own when they would break the binary at hand. For example, section headers are kept on shared libraries and on Android, and code signatures are kept on arm64 and on Apple's device platforms (see [Target environments](#target-environments)). A declined pass is listed under `skipped` in the report. `--force ID` overrides that for one pass, and the report then lists each check the pass went past under `forced`. Enabling a pass with `-e` or `--only` never overrides its checks.
 
 ## Passes
 
@@ -68,7 +110,7 @@ Passes also decline on their own when they would break the binary at hand. For e
 | `elf.other-nonalloc` | tooling | on | Remove every remaining section the loader never maps. | Toolchain-specific metadata in unloaded sections (.gnu_debugdata, attributes, notes) |
 | `elf.build-id` | tooling | on | Overwrite the NT_GNU_BUILD_ID note in place. Modes: `hash`, `zero`, `random` (default `hash`). | A per-build ID that links the binary to its debug info and build |
 | `elf.package-note` | tooling | on | Blank the FDO package metadata note in place. | Distribution, package name and exact version (.note.package) |
-| `elf.section-headers` | tooling | on | Remove the section header table and .shstrtab (executables only unless enabled explicitly). | Section inventory and section names |
+| `elf.section-headers` | tooling | on | Remove the section header table and .shstrtab (executables only unless forced). | Section inventory and section names |
 | `elf.dynstr-slack` | safe | on | Zero .dynstr bytes that no dynamic entry, symbol or version record references. | Stale strings in .dynstr, such as old RPATHs left by patchelf |
 | `elf.trailing-data` | risky | off | Truncate bytes that no segment or section covers (breaks self-extracting payloads). | Data appended after the last segment and section |
 | `elf.rpath` | risky | off | Drop absolute RPATH/RUNPATH components, or the whole entry, and zero the string. Modes: `drop-absolute`, `remove` (default `drop-absolute`). | Build directories and user names in RPATH/RUNPATH |
@@ -86,7 +128,7 @@ Passes also decline on their own when they would break the binary at hand. For e
 | `pe.debug-directory` | tooling | on | Remove debug directory entries and zero their payloads (the CET entry is kept). | PDB path (often with user name), PDB GUID/age, POGO and VC feature data, REPRO hash |
 | `pe.linker-version` | safe | on | Set the linker version to 14.0 (0.0 breaks Authenticode on Windows 7). | Linker family and version |
 | `pe.coff-symbols` | tooling | on | Remove the COFF symbol and string tables and MinGW .debug_* sections. | Function and file names from MinGW/GCC builds, DWARF debug info |
-| `pe.checksum` | safe | on | Recompute the optional-header checksum (only when it was non-zero, unless enabled explicitly). | A stale checksum shows the file was edited after linking |
+| `pe.checksum` | safe | on | Recompute the optional-header checksum (only when it was non-zero, unless forced). | A stale checksum shows the file was edited after linking |
 | `pe.image-base` | tooling | on | Rebase ASLR DLLs to the standard base by applying their base relocations. | DLL image base chosen by GNU ld from a hash of the output path (which names the build directory) |
 | `pe.authenticode` | risky | off | Remove the Authenticode certificate table (the file becomes unsigned). | Signer identity, certificate chain and signing time |
 | `pe.version-info` | diagnostic | off | Remove the VS_VERSIONINFO resource. | Company, product, original file name and version strings |
@@ -218,7 +260,7 @@ sh tests/docker/test-linux.sh  # the same on Linux (prefix MSYS_NO_PATHCONV=1 in
 - `tests/fixtures/build.sh` builds them in the `tests/docker/fixtures.Dockerfile` image, which includes the Android NDK. Section names build only those sections, for example `build.sh android musl`.
 - `tests/fixtures/build-msvc.ps1` builds the MSVC fixtures.
 
-**What the tests check.** Every fixture is stripped with every preset and with every applicable pass alone, and each result must be a fixed point: a second run changes nothing. Every stripped fixture that the host can run is then run next to the original, and their stdout and exit codes must match, plus stderr for the safe and tooling passes. Locally this has been checked on Linux (Docker) and Windows. The CI workflow also runs it on macOS, x86_64 and arm64, but it has not run yet, so Mach-O support is so far verified only structurally (object and llvm-objdump parse every output).
+**What the tests check.** Every fixture is stripped with every preset and with every applicable pass alone, in each of its modes but `random`, and each result must be a fixed point: a second run changes nothing. Every stripped fixture that the host can run is then run next to the original (except under the modes that remove or redirect load paths by design: `elf.rpath=remove`, `macho.rpath=remove` and `macho.dylib-paths=loader-path`), and their stdout and exit codes must match, plus stderr for the safe and tooling passes. Locally this has been checked on Linux (Docker) and Windows. The CI workflow also runs it on macOS, x86_64 and arm64, but it has not run yet, so Mach-O support is so far verified only structurally (object and llvm-objdump parse every output).
 
 **Real binaries and privacy.** Three more scripts check ustrip outside the fixtures:
 

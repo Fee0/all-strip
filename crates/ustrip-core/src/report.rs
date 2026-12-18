@@ -17,11 +17,19 @@ pub struct Change {
     pub bytes: usize,
 }
 
-/// A pass that was enabled but did not run, or ran only partly.
+/// A pass with a reason: in `skipped`, one that was enabled but did not run or ran only partly;
+/// in `forced`, one that ran past a check that would have made it decline.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct Skip {
     pub pass: PassId,
     pub reason: String,
+}
+
+/// How often a configured scrub path was found and overwritten.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct ScrubMatch {
+    pub from: String,
+    pub matches: usize,
 }
 
 /// Identifying data that remains in the output, and why.
@@ -48,8 +56,14 @@ pub struct Report {
     pub output_size: usize,
     pub changes: Vec<Change>,
     pub skipped: Vec<Skip>,
+    /// Forced passes that went ahead although one of their checks would have made them
+    /// decline, with that check's reason.
+    pub forced: Vec<Skip>,
     pub residue: Vec<Residue>,
     pub warnings: Vec<String>,
+    /// Every configured scrub path with its number of matches, while `scrub.paths` runs.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub scrub_paths: Vec<ScrubMatch>,
 }
 
 impl Report {
@@ -64,8 +78,10 @@ impl Report {
             output_size: 0,
             changes: Vec::new(),
             skipped: Vec::new(),
+            forced: Vec::new(),
             residue: Vec::new(),
             warnings: Vec::new(),
+            scrub_paths: Vec::new(),
         }
     }
 
