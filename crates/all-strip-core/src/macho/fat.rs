@@ -4,7 +4,7 @@ use super::Image;
 use super::parse::{FAT_MAGIC_64, arch_name};
 use crate::bytes::Endian;
 use crate::ctx::Ctx;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::patcher::Patcher;
 use crate::pipeline::{Input, Stripped};
 
@@ -50,6 +50,15 @@ impl Input for Fat {
             let name = arch_name(a.cputype);
             // A slice the file does not hold completely is an error, not a shorter slice.
             let slice = p.get(a.offset, a.size)?.to_vec();
+            // `lipo` also builds universal static libraries, whose slices are ar archives.
+            if slice.starts_with(
+                b"!<arch>
+",
+            ) {
+                return Err(Error::Unsupported(format!(
+                    "[{name}] static library: only executables, dylibs and bundles are supported"
+                )));
+            }
             let sub = ctx.scoped(format!("[{name}] "), |ctx| Image::strip(slice, ctx))?;
             names.push(name);
             let sub = sub.patcher;

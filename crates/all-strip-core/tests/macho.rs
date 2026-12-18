@@ -653,6 +653,21 @@ fn fat_slices_are_processed_in_place() {
     }
 }
 
+/// A universal static library, as `lipo` builds from `.a` files, is not supported rather than
+/// malformed: a directory of build outputs often holds one next to the binaries.
+#[test]
+fn fat_static_library_is_unsupported() {
+    let mut archive = b"!<arch>\n".to_vec();
+    archive.resize(128, b' ');
+    let input = fat(&[&archive, &archive]);
+    match all_strip_core::strip(&input, &preset(Preset::Default)) {
+        Err(all_strip_core::Error::Unsupported(why)) => {
+            assert!(why.contains("static library"), "{why}")
+        }
+        other => panic!("expected Unsupported, got {:?}", other.map(|(_, r)| r)),
+    }
+}
+
 /// Each slice of a fat file reports only its own runtimes.
 #[test]
 fn fat_slices_report_their_own_runtime_metadata() {
