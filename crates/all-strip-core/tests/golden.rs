@@ -2,7 +2,7 @@
 //! every non-random mode, so refactoring cannot change behaviour unnoticed.
 //!
 //! Each line of `golden.txt` is `<fixture> <config> <output hash> <report hash>`. After an
-//! intended change, regenerate with `ALL_STRIP_BLESS=1 cargo test -p all-strip-core --test golden`
+//! intended change, regenerate with `ALL_STRIP_BLESS=1 cargo test -p all-strip-core --features serde --test golden`
 //! and review which lines changed.
 
 use std::fmt::Write as _;

@@ -6,6 +6,11 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
+readme = "README.md"
+keywords = ["elf", "pe", "mach-o", "strip", "metadata"]
+categories = ["development-tools::build-utils"]
+# The tests read fixtures from the repository's tests/ folder, which is not published.
+include = ["src/**", "README.md", "LICENSE-*"]
 
 [dependencies]
 object.workspace = true
@@ -21,9 +26,12 @@ memchr.workspace = true
 serde = ["dep:serde"]
 
 [dev-dependencies]
-# The golden tests compare reports as JSON.
-all-strip-core.workspace = true
 serde_json.workspace = true
+
+# Pins each report as JSON.
+[[test]]
+name = "golden"
+required-features = ["serde"]
 
 [package.metadata.docs.rs]
 all-features = true

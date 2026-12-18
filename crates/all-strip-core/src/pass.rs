@@ -25,6 +25,7 @@ impl Risk {
         self <= Risk::Tooling
     }
 
+    /// The tier's name: `safe`, `tooling`, `diagnostic` or `risky`.
     pub fn as_str(self) -> &'static str {
         match self {
             Risk::Safe => "safe",
@@ -44,8 +45,11 @@ impl Risk {
 )]
 #[non_exhaustive]
 pub enum Target {
+    /// ELF files.
     Elf,
+    /// PE files.
     Pe,
+    /// Mach-O files, thin or fat.
     #[cfg_attr(feature = "serde", serde(rename = "macho"))]
     MachO,
     /// Runs on every format (string scrubbing, language payloads).
@@ -53,6 +57,7 @@ pub enum Target {
 }
 
 impl Target {
+    /// The name used in pass lists: `elf`, `pe`, `macho` or `any`.
     pub fn as_str(self) -> &'static str {
         match self {
             Target::Elf => "elf",
@@ -70,7 +75,9 @@ impl Target {
 pub struct PassInfo {
     /// Stable id used on the command line, e.g. `elf.build-id`.
     pub id: &'static str,
+    /// The format the pass applies to.
     pub target: Target,
+    /// Its tier, which decides the presets that include it.
     pub risk: Risk,
     /// What the data reveals.
     pub leaks: &'static str,
@@ -157,7 +164,10 @@ macro_rules! passes {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         #[non_exhaustive]
         pub enum PassId {
-            $($var),+
+            $(
+                #[doc = concat!("`", $id, "`: ", $action)]
+                $var
+            ),+
         }
 
         impl PassId {

@@ -76,6 +76,6 @@ fn pass_tables_are_current() {
         return;
     }
     panic!(
-        "docs/passes.md pass tables are out of date; run `ALL_STRIP_BLESS=1 cargo test -p all-strip-cli --test pass_docs`"
+        "docs/passes.md pass tables are out of date; run `ALL_STRIP_BLESS=1 cargo test -p astrip --test pass_docs`"
     );
 }

@@ -31,7 +31,10 @@ impl Preset {
 /// An explicit `FROM[=TO]` string to overwrite in read-only data.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScrubPath {
+    /// The string to find, such as a build directory.
     pub from: String,
+    /// What to write over it: no longer than `from`, and padded to its length with the path
+    /// separator `from` uses.
     pub to: String,
 }
 
@@ -168,10 +171,12 @@ impl Config {
         self.validate = on;
     }
 
+    /// Whether outputs are verified before they are returned (see [`Config::set_validate`]).
     pub fn validates(&self) -> bool {
         self.validate
     }
 
+    /// The strings added with [`Config::add_scrub_path`], in the order they were added.
     pub fn scrub_paths(&self) -> &[ScrubPath] {
         &self.scrub_paths
     }

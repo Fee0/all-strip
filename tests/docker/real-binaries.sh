@@ -8,7 +8,7 @@
 #     -v all-strip-linux-target:/target -e CARGO_TARGET_DIR=/target -w /src rust:1-bookworm \
 #     sh tests/docker/real-binaries.sh
 set -eu
-cargo build -q --release -p all-strip-cli
+cargo build -q --release -p astrip
 U=/target/release/astrip
 W=$(mktemp -d)
 fail=0

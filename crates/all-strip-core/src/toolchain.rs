@@ -12,18 +12,28 @@ use crate::ctx::Ctx;
 )]
 #[non_exhaustive]
 pub enum Toolchain {
+    /// Rust: strings rustc and its standard library leave.
     Rust,
+    /// Go: Go's build info or build ID.
     Go,
+    /// Microsoft's linker: a PE file with a Rich header.
     Msvc,
+    /// MinGW: a PE file with a `.CRT` section and GCC's version string.
     Mingw,
+    /// .NET: a PE file with a CLR header.
     Dotnet,
+    /// Swift: a Mach-O file with Swift metadata sections.
     Swift,
+    /// Objective-C: a Mach-O file with Objective-C metadata sections.
     Objc,
+    /// A PyInstaller bundle: Python modules archived inside the program.
     Pyinstaller,
+    /// An NSIS installer.
     Nsis,
 }
 
 impl Toolchain {
+    /// The name used in reports, such as `rust` or `pyinstaller`.
     pub fn as_str(self) -> &'static str {
         match self {
             Toolchain::Rust => "rust",

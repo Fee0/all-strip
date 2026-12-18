@@ -1,5 +1,6 @@
 # all-strip
 
+[![crates.io](https://img.shields.io/crates/v/astrip.svg)](https://crates.io/crates/astrip)
 [![CI](https://github.com/Fee0/all-strip/actions/workflows/ci.yml/badge.svg)](https://github.com/Fee0/all-strip/actions/workflows/ci.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
@@ -22,16 +23,20 @@
 | Mach-O | STABs, local symbols, DWARF, bitcode, UUID, tool and source versions, dylib timestamps, function starts, data in code, header padding |
 | All | GCC version strings, Rust crate metadata, cargo-auditable dependency lists, Go build IDs |
 
-Home-directory and Cargo build paths, the Rust compiler commit, Go build info, RPATHs, signatures and overlays can also be removed with the `max` preset or one switch each. See the [full pass list](docs/passes.md).
+Home-directory and Cargo build paths, the Rust compiler commit, Go build info, RPATHs, signatures and overlays can also be removed with the `max` preset or one switch each. See the [full pass list](https://github.com/Fee0/all-strip/blob/master/docs/passes.md).
 
 ## Installation
 
-all-strip builds with Rust 1.85 or later:
+With Rust 1.85 or later:
 
 ```sh
-git clone https://github.com/Fee0/all-strip.git
-cd all-strip
-cargo install --path crates/all-strip-cli
+cargo install astrip
+```
+
+Or the latest version from the repository:
+
+```sh
+cargo install --git https://github.com/Fee0/all-strip astrip
 ```
 
 ## Usage
@@ -56,7 +61,7 @@ astrip --list-passes             # list every pass with its tier and default
 | `--report json` | Write a machine-readable report |
 | `--deny-warnings` | Treat warnings as failures, for CI |
 
-Files are replaced atomically. The exit code is 0 on success, 1 if any file failed and 2 for usage errors. See [usage](docs/usage.md) for the configuration file and every option.
+Files are replaced atomically. The exit code is 0 on success, 1 if any file failed and 2 for usage errors. See [usage](https://github.com/Fee0/all-strip/blob/master/docs/usage.md) for the configuration file and every option.
 
 ## Presets
 
@@ -77,7 +82,7 @@ A pass declines on its own where the binary at hand needs the data. For example,
 - **Every output is verified.** It must parse, and the part of the file that keeps its position may differ from the input only where a pass recorded an edit. No machine code may change. An output that fails is not written.
 - **Neutral values instead of zeros** where zeros would stand out or break something. For example, build IDs and UUIDs become content hashes, so a second run changes nothing.
 - **Signatures:** ad-hoc Mach-O signatures are recomputed after an edit. Authenticode and Apple Developer ID signatures become invalid, and all-strip warns.
-- **Tested:** CI strips test programs on Linux, Windows and macOS and runs each next to its original. Their output and exit code must match. See [testing](docs/testing.md).
+- **Tested:** CI strips test programs on Linux, Windows and macOS and runs each next to its original. Their output and exit code must match. See [testing](https://github.com/Fee0/all-strip/blob/master/docs/testing.md).
 
 Some metadata has to stay because the program needs it at run time, such as imports, exports and Go's function table. The report lists it.
 
@@ -93,16 +98,16 @@ Object files, core dumps and static archives are rejected.
 
 ## Documentation
 
-- [Passes](docs/passes.md): every pass, its tier and default, and what the data reveals
-- [Usage](docs/usage.md): command-line options, the configuration file and exit codes
-- [Report format](docs/report.md): the text and JSON reports
-- [Design](docs/design.md): how it works and how it adapts to the target system
-- [Testing](docs/testing.md): how the tests work and how to run them
-- [Comparison](docs/comparison.md): all-strip next to other stripping tools
+- [Passes](https://github.com/Fee0/all-strip/blob/master/docs/passes.md): every pass, its tier and default, and what the data reveals
+- [Usage](https://github.com/Fee0/all-strip/blob/master/docs/usage.md): command-line options, the configuration file and exit codes
+- [Report format](https://github.com/Fee0/all-strip/blob/master/docs/report.md): the text and JSON reports
+- [Design](https://github.com/Fee0/all-strip/blob/master/docs/design.md): how it works and how it adapts to the target system
+- [Testing](https://github.com/Fee0/all-strip/blob/master/docs/testing.md): how the tests work and how to run them
+- [Comparison](https://github.com/Fee0/all-strip/blob/master/docs/comparison.md): all-strip next to other stripping tools
 
 ## Library
 
-The core is a library crate, `all-strip-core`:
+The core is a library crate, [`all-strip-core`](https://crates.io/crates/all-strip-core) ([API documentation](https://docs.rs/all-strip-core)):
 
 ```rust
 let cfg = all_strip_core::Config::preset(all_strip_core::Preset::Default);
@@ -111,4 +116,4 @@ let (stripped, report) = all_strip_core::strip(&std::fs::read("app")?, &cfg)?;
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.
+Licensed under either of [Apache License, Version 2.0](https://github.com/Fee0/all-strip/blob/master/LICENSE-APACHE) or [MIT license](https://github.com/Fee0/all-strip/blob/master/LICENSE-MIT), at your option.

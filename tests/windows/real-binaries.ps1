@@ -4,7 +4,7 @@
 # Usage (from the repository root):  powershell -File tests\windows\real-binaries.ps1
 # Native tools write to stderr; Windows PowerShell would turn that into terminating errors.
 $ErrorActionPreference = 'Continue'
-cargo build -q --release -p all-strip-cli
+cargo build -q --release -p astrip
 $U = (Resolve-Path 'target\release\astrip.exe').Path
 $W = Join-Path $env:TEMP "all-strip-real-$PID"
 New-Item -ItemType Directory -Force $W | Out-Null

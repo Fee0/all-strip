@@ -7,8 +7,11 @@ use crate::macho::parse::{FAT_MAGIC, FAT_MAGIC_64, MH_CIGAM, MH_CIGAM_64, MH_MAG
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Format {
+    /// ELF: Linux, Android and the BSDs.
     Elf,
+    /// PE (Portable Executable): Windows and UEFI.
     Pe,
+    /// A thin Mach-O file, for one architecture: macOS, iOS and the other Apple platforms.
     MachO,
     /// A universal (fat) Mach-O holding several thin slices.
     MachOFat,
@@ -22,6 +25,7 @@ impl serde::Serialize for Format {
 }
 
 impl Format {
+    /// The name used in reports: `elf`, `pe`, `macho` or `macho-fat`.
     pub fn name(self) -> &'static str {
         match self {
             Format::Elf => "elf",

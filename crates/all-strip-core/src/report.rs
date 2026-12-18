@@ -10,7 +10,9 @@ use crate::toolchain::Toolchain;
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
 pub struct Change {
+    /// The pass that made it.
     pub pass: PassId,
+    /// What was removed or overwritten, such as a section name.
     pub what: String,
     /// Size of the change: for a removed item its size, for an in-place edit the number of bytes
     /// that differ. A rough measure for the report, not an exact byte diff.
@@ -23,7 +25,9 @@ pub struct Change {
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
 pub struct Skip {
+    /// The pass.
     pub pass: PassId,
+    /// Why it declined, or which check it ran past.
     pub reason: String,
 }
 
@@ -32,7 +36,9 @@ pub struct Skip {
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
 pub struct ScrubMatch {
+    /// The configured string ([`ScrubPath::from`](crate::ScrubPath::from)).
     pub from: String,
+    /// How often it was found, as an 8-bit or a UTF-16 string.
     pub matches: usize,
 }
 
@@ -41,7 +47,9 @@ pub struct ScrubMatch {
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
 pub struct Residue {
+    /// What remains, such as Go's function names.
     pub what: String,
+    /// Why it stays, usually because the program reads it at run time.
     pub why: String,
 }
 
@@ -60,14 +68,20 @@ pub struct Report {
     pub env: Option<Env>,
     /// Toolchains and runtimes recognised in the input (`rust`, `go`, `msvc`, ...).
     pub toolchains: Vec<Toolchain>,
+    /// The size of the input in bytes.
     pub input_size: usize,
+    /// The size of the output in bytes.
     pub output_size: usize,
+    /// Every modification, in the order the passes made them.
     pub changes: Vec<Change>,
+    /// Enabled passes that declined, or ran only partly, with the reason.
     pub skipped: Vec<Skip>,
     /// Forced passes that went ahead although one of their checks would have made them
     /// decline, with that check's reason.
     pub forced: Vec<Skip>,
+    /// Metadata that remains in the output, and why.
     pub residue: Vec<Residue>,
+    /// Problems worth a person's attention, such as a signature the strip made invalid.
     pub warnings: Vec<String>,
     /// Every configured scrub path with its number of matches, while `scrub.paths` runs.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
@@ -76,7 +90,7 @@ pub struct Report {
 
 impl Report {
     /// An empty report for an input of `input_size` bytes.
-    pub fn new(format: Format, input_size: usize) -> Self {
+    pub(crate) fn new(format: Format, input_size: usize) -> Self {
         Report {
             format,
             kind: String::new(),

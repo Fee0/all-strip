@@ -7,6 +7,8 @@
 
 use std::fmt;
 
+/// The environment a binary is built for, detected from the file. Its string form (see
+/// [`Display`](fmt::Display)) is the one reports use, such as `linux-glibc` or `android-21`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Env {
@@ -17,8 +19,10 @@ pub enum Env {
     /// Android: bionic's linker. `api` is the API level the NDK recorded in
     /// `.note.android.ident`, when present.
     Android {
+        /// The API level from `.note.android.ident`.
         api: Option<u32>,
     },
+    /// FreeBSD's run-time linker.
     FreeBsd,
     /// An executable linked statically, naming no C library (Go, static musl): the kernel loads
     /// it alone, with no dynamic loader involved.
@@ -26,7 +30,9 @@ pub enum Env {
     /// An Apple platform, from `LC_BUILD_VERSION` or `LC_VERSION_MIN_*`. `min` is the minimum
     /// OS version, encoded as major << 16 | minor << 8 | patch (0 when the file gives none).
     Apple {
+        /// The platform the file is built for.
         platform: ApplePlatform,
+        /// The minimum OS version, as major << 16 | minor << 8 | patch.
         min: u32,
     },
     /// Windows in user mode: the GUI and console subsystems (no different for a DLL).
@@ -37,13 +43,16 @@ pub enum Env {
     WindowsBoot,
     /// UEFI firmware: applications, boot service and runtime drivers, option ROMs.
     Efi,
+    /// Windows CE.
     WindowsCe,
+    /// The Xbox subsystem.
     Xbox,
     /// Nothing in the file tells which loader runs it.
     Unknown,
 }
 
 impl Env {
+    /// Whether the file is built for Android, with or without an API level.
     pub fn is_android(self) -> bool {
         matches!(self, Env::Android { .. })
     }
@@ -83,17 +92,29 @@ impl Env {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ApplePlatform {
+    /// macOS.
     MacOs,
+    /// iOS and iPadOS.
     Ios,
+    /// tvOS.
     TvOs,
+    /// watchOS.
     WatchOs,
+    /// bridgeOS, which runs on the T2 security chip.
     BridgeOs,
+    /// Mac Catalyst: iPad apps built to run on macOS.
     MacCatalyst,
+    /// The iOS simulator, on macOS.
     IosSimulator,
+    /// The tvOS simulator, on macOS.
     TvOsSimulator,
+    /// The watchOS simulator, on macOS.
     WatchOsSimulator,
+    /// DriverKit: drivers that run in user space on macOS.
     DriverKit,
+    /// visionOS.
     VisionOs,
+    /// The visionOS simulator, on macOS.
     VisionOsSimulator,
 }
 

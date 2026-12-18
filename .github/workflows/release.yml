@@ -37,7 +37,7 @@ jobs:
           targets: ${{ matrix.target }}
       - run: sudo apt-get update && sudo apt-get install -y musl-tools
         if: contains(matrix.target, 'musl')
-      - run: cargo build --release --locked -p all-strip-cli --target ${{ matrix.target }}
+      - run: cargo build --release --locked -p astrip --target ${{ matrix.target }}
       # Dogfood: strip the release binary with itself, then make sure it still runs.
       - name: Strip astrip with astrip
         shell: bash

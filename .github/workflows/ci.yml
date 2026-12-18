@@ -47,5 +47,28 @@ jobs:
         with:
           go-version: stable
           cache: false
-      - run: cargo build --release --locked -p all-strip-cli
+      - run: cargo build --release --locked -p astrip
       - run: bash tests/macos/native.sh target/release/astrip
+
+  # What crates.io and docs.rs will see, and the oldest Rust the manifests promise.
+  publish-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      # The workspace always turns on core's `serde` feature through the CLI; build it without.
+      - run: cargo clippy -p all-strip-core --locked -- -D warnings
+      - run: cargo doc --workspace --no-deps --all-features --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+      # Packages both crates and builds them from the packages, as crates.io would.
+      - run: cargo publish --workspace --dry-run --locked
+
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.85
+      - run: cargo check --workspace --all-targets --locked

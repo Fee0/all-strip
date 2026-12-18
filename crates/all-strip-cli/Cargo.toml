@@ -1,11 +1,17 @@
 [package]
-name = "all-strip-cli"
-description = "astrip: strip metadata from ELF, PE and Mach-O binaries"
+name = "astrip"
+description = "Strip build paths, user names, timestamps and other metadata from ELF, PE and Mach-O binaries without changing how they run"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
+documentation = "https://github.com/Fee0/all-strip/blob/master/docs/usage.md"
+readme = "../../README.md"
+keywords = ["strip", "elf", "pe", "mach-o", "reproducible"]
+categories = ["command-line-utilities", "development-tools::build-utils"]
+# The tests read fixtures and docs from the repository, which are not published.
+include = ["src/**", "LICENSE-*"]
 
 [[bin]]
 name = "astrip"

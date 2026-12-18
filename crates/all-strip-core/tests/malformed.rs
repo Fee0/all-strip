@@ -220,11 +220,7 @@ thread_local! {
 
 fn outcome(input: &[u8], cfg: &Config) -> String {
     match catch_unwind(AssertUnwindSafe(|| all_strip_core::strip(input, cfg))) {
-        Ok(Ok((data, report))) => format!(
-            "ok {} {}",
-            short(&data),
-            short(serde_json::to_vec(&report).unwrap())
-        ),
+        Ok(Ok((data, report))) => format!("ok {} {}", short(&data), short(format!("{report:?}"))),
         Ok(Err(e)) => format!("err {e}"),
         Err(p) => {
             let msg = p
