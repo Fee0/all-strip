@@ -62,6 +62,16 @@ fn nsis_header(data: &[u8]) -> Option<usize> {
         })
 }
 
+/// Whether the CLR header (ECMA-335 II.25.3.3) names a strong-name signature.
+fn strong_name(pe: &Pe, data: &[u8]) -> bool {
+    let Some((_, rva, size)) = pe.dir(data, DIR_CLR) else {
+        return false;
+    };
+    pe.rva_to_off(rva, size.max(40))
+        .and_then(|at| Endian::Little.u32(data, at + 36).ok())
+        .is_some_and(|len| len != 0)
+}
+
 /// Passes that only change header fields, which lie before offset 512 when the section table
 /// does (outside an NSIS installer's CRC).
 const HEADER_PASSES: [PassId; 7] = [
@@ -85,6 +95,8 @@ pub(crate) struct Image {
     env: Env,
     /// The input carries an Authenticode signature.
     signed: bool,
+    /// A .NET assembly with a strong-name signature, which covers the headers and sections.
+    strong_name: bool,
     /// `IMAGE_DLLCHARACTERISTICS_FORCE_INTEGRITY`: Windows loads the image only with a valid
     /// signature (PE format spec: "Code Integrity checks are enforced").
     force_integrity: bool,
@@ -112,6 +124,7 @@ impl Container for Image {
             original_checksum: pe.checksum,
             env: subsystem_env(data, &pe),
             signed: pe.cert(data).is_some(),
+            strong_name: strong_name(&pe, data),
             force_integrity: Endian::Little
                 .u16(data, pe.opt + parse::opt_hdr::DLL_CHARACTERISTICS)
                 .is_ok_and(|c| c & DLL_FORCE_INTEGRITY != 0),
@@ -133,6 +146,16 @@ impl Container for Image {
         self.rich = header::rich_range(&self.pe, p);
         if self.rich.is_some() {
             ctx.toolchain(Toolchain::Msvc);
+        }
+        if self
+            .pe
+            .dir(p.bytes(), parse::DIR_BOUND_IMPORT)
+            .is_some_and(|(_, _, size)| size != 0)
+        {
+            ctx.residue(
+                "bound-import time stamps (the builds of the DLLs it was bound against, on the machine that bound it)",
+                "the loader compares them with the DLLs it loads; zeroed, one could match a DLL stamped 0 and stale addresses would be used",
+            );
         }
         if self.pe.dir(p.bytes(), DIR_CLR).is_some() {
             ctx.toolchain(Toolchain::Dotnet);
@@ -204,6 +227,37 @@ impl Container for Image {
             .collect()
     }
 
+    /// Executable sections, without the data directories and debug payloads a linker may
+    /// merge into them (`/MERGE:.rdata=.text`).
+    fn code_ranges(&self, p: &Patcher) -> Vec<Range<usize>> {
+        let (pe, d) = (&self.pe, p.bytes());
+        let at = |rva: u32, len: u32| pe.rva_to_off(rva, len).map(|o| o..o + len as usize);
+        let mut data: Vec<Range<usize>> = (0..pe.ndirs)
+            .filter(|&i| i != parse::DIR_SECURITY)
+            .filter_map(|i| pe.dir(d, i))
+            .filter_map(|(_, rva, size)| at(rva, size))
+            .collect();
+        if let Some(table) = pe.dir(d, parse::DIR_DEBUG).and_then(|(_, r, s)| at(r, s)) {
+            for e in table.step_by(parse::DEBUG_ENTRY_SIZE) {
+                let le = |o| Endian::Little.u32(d, e + o).unwrap_or(0);
+                data.extend(at(le(20), le(16)).filter(|_| le(20) != 0));
+            }
+        }
+        let code: Vec<Range<usize>> = pe
+            .sections
+            .iter()
+            .filter(|s| s.chars & SCN_MEM_EXECUTE != 0)
+            .map(|s| {
+                span(
+                    s.raw_ptr.into(),
+                    s.raw_size.min(s.vsize.max(1)).into(),
+                    d.len(),
+                )
+            })
+            .collect();
+        crate::bytes::subtract(&code, &data)
+    }
+
     /// The build ID string at the start of the first code section, and the build info in the
     /// first writable data section (cmd/go and debug/buildinfo look there).
     fn go_places(&self, p: &Patcher) -> GoPlaces {
@@ -267,6 +321,9 @@ impl Container for Image {
             && ctx.changed()
         {
             ctx.warn("the checksum is now wrong, and Windows checks it when it loads a driver (enable pe.checksum)");
+        }
+        if self.strong_name && ctx.changed() {
+            ctx.warn("the .NET strong-name signature is now invalid; .NET Framework refuses the assembly where it verifies strong names (the GAC, partial trust), .NET Core does not check it; re-sign it with sn -R");
         }
         let still_signed = pe.cert(p.bytes()).is_some();
         if self.signed && (ctx.changed() || !still_signed) {

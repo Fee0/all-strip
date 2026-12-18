@@ -13,6 +13,134 @@ fn coff_timestamp(d: &[u8]) -> u32 {
     u32le(d, u32le(d, 0x3c) as usize + 8)
 }
 
+/// Offset of the COFF header.
+fn coff(d: &[u8]) -> usize {
+    u32le(d, 0x3c) as usize + 4
+}
+
+/// Offset of data directory `i`.
+fn dir_at(d: &[u8], i: usize) -> usize {
+    let opt = coff(d) + 20;
+    opt + if u16le(d, opt) == 0x20b { 112 } else { 96 } + 8 * i
+}
+
+/// Sections as (name, va, raw_ptr, raw_size).
+fn sections(d: &[u8]) -> Vec<([u8; 8], u32, u32, u32)> {
+    let c = coff(d);
+    let table = c + 20 + u16le(d, c + 16) as usize;
+    (0..u16le(d, c + 2) as usize)
+        .map(|i| {
+            let at = table + 40 * i;
+            (
+                d[at..at + 8].try_into().unwrap(),
+                u32le(d, at + 12),
+                u32le(d, at + 20),
+                u32le(d, at + 16),
+            )
+        })
+        .collect()
+}
+
+fn rva_to_off(d: &[u8], rva: u32) -> usize {
+    let s = sections(d)
+        .into_iter()
+        .find(|s| rva >= s.1 && rva < s.1 + s.3)
+        .unwrap();
+    (rva - s.1 + s.2) as usize
+}
+
+/// The file range of the first executable section.
+fn text(d: &[u8]) -> std::ops::Range<usize> {
+    let s = sections(d)
+        .into_iter()
+        .find(|s| s.0.starts_with(b".text"))
+        .unwrap();
+    s.2 as usize..(s.2 + s.3) as usize
+}
+
+/// The loader never reads PointerToSymbolTable. One that leads into code (stale or crafted)
+/// must not make ustrip zero the code: only the pointer goes.
+#[test]
+fn symbol_table_pointer_into_code_leaves_the_code() {
+    let mut d = fixture("pe/standalone-stripped.exe");
+    let t = text(&d);
+    let c = coff(&d);
+    set_u32le(&mut d, c + 8, t.start as u32);
+    set_u32le(&mut d, c + 12, 1);
+    let (out, report) = strip_with(&d, &preset(Preset::Default));
+    assert_eq!(out[t.clone()], d[t]);
+    assert_eq!(u32le(&out, c + 8), 0);
+    assert!(
+        report
+            .skipped
+            .iter()
+            .any(|s| s.pass == "pe.coff-symbols" && s.reason.contains("loaded section"))
+    );
+}
+
+/// A debug entry's file pointer that disagrees with its address (stale after a relayout, or
+/// crafted) is not trusted: the entry goes, the bytes it points at stay.
+#[test]
+fn debug_payload_pointer_must_match_its_address() {
+    let mut d = fixture("pe/msvc-hello.exe");
+    let (rva, size) = (u32le(&d, dir_at(&d, 6)), u32le(&d, dir_at(&d, 6) + 4));
+    let table = rva_to_off(&d, rva);
+    let cv = (table..table + size as usize)
+        .step_by(28)
+        .find(|&e| u32le(&d, e + 12) == 2)
+        .expect("CodeView entry");
+    let t = text(&d);
+    set_u32le(&mut d, cv + 24, t.start as u32);
+    let (out, report) = strip_with(&d, &preset(Preset::Default));
+    assert_eq!(out[t.clone()], d[t]);
+    assert!(
+        report
+            .residue
+            .iter()
+            .any(|r| r.why.contains("file pointer"))
+    );
+    assert!(
+        report
+            .changes
+            .iter()
+            .any(|c| c.pass == "pe.debug-directory")
+    );
+}
+
+/// Like GNU strip: an image left without symbols and debug sections says so.
+#[test]
+fn stripped_images_are_marked_stripped() {
+    let input = fixture("pe/hello.exe");
+    let (out, _) = strip_with(&input, &preset(Preset::Default));
+    let c = coff(&out);
+    assert_eq!(u16le(&out, c + 18) & 0x020c, 0x020c);
+}
+
+/// A strong-name signature covers the headers and sections: a changed assembly gets a warning.
+#[test]
+fn strong_named_assemblies_get_a_warning() {
+    let mut d = fixture("pe/msvc-hello.exe");
+    // A CLR header in .rdata naming a 128-byte strong-name signature.
+    let rdata = sections(&d)
+        .into_iter()
+        .find(|s| s.0.starts_with(b".rdata"))
+        .unwrap();
+    let at = rdata.2 as usize;
+    d[at..at + 72].fill(0);
+    set_u32le(&mut d, at, 72);
+    set_u32le(&mut d, at + 32, rdata.1 + 0x100);
+    set_u32le(&mut d, at + 36, 128);
+    let dir = dir_at(&d, 14);
+    set_u32le(&mut d, dir, rdata.1);
+    set_u32le(&mut d, dir + 4, 72);
+    let (_, report) = strip_with(&d, &preset(Preset::Default));
+    assert!(
+        report.warnings.iter().any(|w| w.contains("strong-name")),
+        "{:?}",
+        report.warnings
+    );
+}
+
 #[test]
 fn msvc_rich_header_and_codeview_are_removed() {
     let input = fixture("pe/msvc-hello.exe");

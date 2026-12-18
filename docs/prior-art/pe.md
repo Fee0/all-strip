@@ -56,6 +56,8 @@ Sources read before implementing (December 2026):
 - The `IMAGE_DEBUG_TYPE_EX_DLLCHARACTERISTICS` entry is kept, because Windows reads it for CET shadow-stack compatibility. Removing it is a separate, risky pass.
 - The array is compacted in place and the data directory size updated.
 
+**Payload pointers:** no loader reads an entry's `PointerToRawData`, and tools that lay a file out again leave it stale; llvm-objcopy and GNU ld recompute it from `AddressOfRawData`. ustrip zeroes a loaded payload only where the two agree, and one that is not loaded only where it lies outside every section. Otherwise the entry still goes, its payload stays and is reported. Before, a stale pointer into code made ustrip zero code.
+
 ## Linker version (`pe.linker-version`)
 
 **What ustrip does:** adopts lld's reasoning and sets 14.0. A value of 0.0 makes Authenticode verification fail on Windows 7.
@@ -72,7 +74,9 @@ Sources read before implementing (December 2026):
 - Resolves long section names (`/4` refers to the COFF string table) before the table is dropped, and replaces each kept one by its first 8 bytes. Windows never reads section names, but a program reading its own file may: Go's `debug/pe` (`buildinfo.ReadFile(os.Executable())`) refuses a name it cannot resolve. llvm-objcopy writes a new string table holding only the section names instead.
 - `.gnu_debuglink` (the name and CRC of a separate debug file) goes with the debug sections.
 - Removes trailing discardable `.debug_*` sections: their headers are removed, `NumberOfSections` and `SizeOfImage` are reduced, and the raw data is cut.
-- Debug sections that are not trailing are zeroed in place, because removing them would move other sections.
+- Debug sections that are not trailing are zeroed in place, because removing them would move other sections. As for cutting, and as llvm-objcopy requires, only discardable ones that hold no data directory.
+- The symbol table is zeroed in place only where it lies in no section but a debug section. The loader never reads `PointerToSymbolTable`; one that leads into code (stale, or crafted) only loses the pointer. Before, ustrip zeroed the code it pointed at.
+- Sets `IMAGE_FILE_LINE_NUMS_STRIPPED`, `LOCAL_SYMS_STRIPPED` and `DEBUG_STRIPPED`, as GNU strip and ld do (`coffcode.h`), when the symbols or debug sections went: without them a stripped image still says it was built with symbols. No loader reads these bits.
 - Clears `PointerToSymbolTable` and `NumberOfSymbols`.
 
 ## Checksum (`pe.checksum`)
@@ -133,4 +137,6 @@ Images with stripped relocations or other relocation kinds are always left alone
 - **`FORCE_INTEGRITY`** (DllCharacteristics 0x80, "Code Integrity checks are enforced"): the same warning on any subsystem.
 - **UEFI:** EDK2's loader reads neither the checksum nor anything ustrip zeroes. It skips a debug directory whose RVA is 0 and reads only CodeView entries. With Secure Boot on, `DxeImageVerificationLib` refuses an image whose signature fails, so the warning names Secure Boot.
 - **Declining is no help:** a changed image's signature is invalid whether it is kept or removed, and unlike Mach-O's ad-hoc signatures there is nothing ustrip can refresh. So `pe.authenticode` warns rather than declines.
-- **Not checked:** the .NET strong-name hash (a strong-named assembly whose hash no longer matches may be refused where strong names are verified), and whether native programs other than drivers (smss.exe) are verified the same way. None of this was run on Windows in kernel mode or under UEFI.
+- **.NET strong names:** the signature covers the headers and every section (with the checksum hashed as zero), so any edit invalidates it. .NET Framework refuses such an assembly where it verifies strong names (the GAC, partial trust); .NET Core does not check. ustrip warns when the CLR header names a strong-name signature.
+- **Bound imports:** directory 11 holds the build stamps of the DLLs the image was bound against, which identify the binding machine's Windows build. No tool clears them. The loader compares each with the stamp of the DLL it loads and uses the bound addresses only on a match, so a zeroed stamp could match a DLL whose own stamp is 0 (as `pe.timestamp` in zero mode writes) and stale addresses would be used. ustrip leaves them and lists them as residue.
+- **Not checked:** whether native programs other than drivers (smss.exe) are verified the same way. None of this was run on Windows in kernel mode or under UEFI.

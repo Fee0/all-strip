@@ -45,6 +45,12 @@ pub(crate) trait Container: Sized {
         Vec::new()
     }
 
+    /// The machine code, which no pass may change (data that lies in it and that a pass edits
+    /// on purpose is declared with [`Patcher::data_in_code`]).
+    fn code_ranges(&self, _p: &Patcher) -> Vec<Range<usize>> {
+        Vec::new()
+    }
+
     /// Where the Go toolchain keeps this binary's own build ID and build info.
     fn go_places(&self, p: &Patcher) -> GoPlaces;
 
@@ -86,6 +92,8 @@ fn run<C: Container>(data: Vec<u8>, ctx: &mut Ctx) -> Result<Stripped> {
     let mut p = Patcher::new(data, c.endian());
     c.inspect(&p, ctx);
     crate::toolchain::detect(p.bytes(), ctx);
+    let code = c.code_ranges(&p);
+    p.protect_code(code);
     c.in_place(&mut p, ctx)?;
     let ranges = c.readonly_ranges(&p);
     let (idents, go) = (c.ident_ranges(&p), c.go_places(&p));

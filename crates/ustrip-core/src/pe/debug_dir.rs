@@ -33,13 +33,36 @@ pub(super) fn debug_directory(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result
         let at = off + i * DEBUG_ENTRY_SIZE;
         let entry = p.get(at, DEBUG_ENTRY_SIZE)?.to_vec();
         let ty = p.u32(at + 12)?;
-        let payload = span(p.u32(at + 24)?.into(), p.u32(at + 16)?.into(), p.len());
+        let (len, addr, ptr) = (p.u32(at + 16)?, p.u32(at + 20)?, p.u32(at + 24)?);
+        // No loader reads the file pointer, and tools that lay a file out again leave it
+        // stale (llvm-objcopy and GNU ld recompute it from the address). A payload that is
+        // loaded is zeroed only where both agree; one that is not must lie outside every
+        // section.
+        let trusted = if addr != 0 {
+            pe.rva_to_off(addr, len) == Some(ptr as usize)
+        } else {
+            let r = span(ptr.into(), len.into(), p.len());
+            !pe.sections
+                .iter()
+                .any(|s| s.raw.start < r.end && r.start < s.raw.end)
+        };
+        let payload = if trusted {
+            span(ptr.into(), len.into(), p.len())
+        } else {
+            0..0
+        };
         let pass = if ty == DEBUG_TYPE_EX_DLLCHARACTERISTICS {
             PassId::PeCetDebugEntry
         } else {
             PassId::PeDebugDirectory
         };
         if ctx.on(pass) {
+            if !trusted && len != 0 && ptr != 0 {
+                ctx.residue(
+                    format!("payload of the {} debug entry", debug_type_name(ty)),
+                    "its file pointer does not match its address, so it may point at other data; left as it is",
+                );
+            }
             removed.push((pass, ty, payload));
         } else {
             kept.push((entry, payload));

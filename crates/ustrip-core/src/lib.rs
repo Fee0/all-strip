@@ -65,6 +65,11 @@ pub fn strip(input: &[u8], config: &Config) -> Result<(Vec<u8>, Report)> {
     report.kind = kind;
     if report.changed() && config.validates() {
         validate::check_preserved(input, p.bytes(), preserved, p.allowed())?;
+        if let Some(at) = p.code_edit() {
+            return Err(Error::Validation(format!(
+                "byte at {at:#x}, in machine code, was edited"
+            )));
+        }
         validate::check_parses(p.bytes(), format)?;
         // Android's linker refuses files that fail its checks. Judge ustrip's edit, not the
         // input: an input that already fails gets a warning, not a refusal.

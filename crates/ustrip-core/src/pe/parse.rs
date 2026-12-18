@@ -51,6 +51,7 @@ pub const DIR_DEBUG: usize = 6;
 /// Size of an IMAGE_DEBUG_DIRECTORY entry.
 pub const DEBUG_ENTRY_SIZE: usize = 28;
 pub const DIR_LOAD_CONFIG: usize = 10;
+pub const DIR_BOUND_IMPORT: usize = 11;
 pub const DIR_DELAY_IMPORT: usize = 13;
 pub const DIR_CLR: usize = 14;
 

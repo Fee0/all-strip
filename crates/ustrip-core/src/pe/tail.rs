@@ -8,6 +8,10 @@
 use std::ops::Range;
 
 use super::parse::{DIR_SECURITY, Pe, SCN_MEM_DISCARDABLE, Section, coff_hdr, opt_hdr};
+
+const FILE_LINE_NUMS_STRIPPED: u16 = 0x0004;
+const FILE_LOCAL_SYMS_STRIPPED: u16 = 0x0008;
+const FILE_DEBUG_STRIPPED: u16 = 0x0200;
 use crate::bytes::{align_up, span};
 use crate::ctx::Ctx;
 use crate::error::Result;
@@ -80,6 +84,8 @@ pub(super) struct TailPlan {
     zero_sections: Vec<usize>,
     /// The symbol table when it lies inside the image and is zeroed there.
     zero_symtab: Option<Range<usize>>,
+    /// The symbol table pointer leads into headers or loaded data, which stay as they are.
+    symtab_in_data: bool,
     /// Clear PointerToSymbolTable and NumberOfSymbols.
     clear_symtab_ptr: bool,
     /// The security directory entry and whether the certificate table goes.
@@ -149,9 +155,20 @@ impl TailPlan {
         let symtab_cut = symtab
             .as_ref()
             .is_some_and(|s| s.start >= kept_end && s.start < image_end);
+        // The loader never reads PointerToSymbolTable: in place, only what lies in no section
+        // but a debug section (or none at all, after the headers) is the symbol table.
+        let symtab_in_data = symtab.as_ref().is_some_and(|r| {
+            r.start < pe.size_of_headers as usize
+                || pe.sections.iter().any(|s| {
+                    s.raw.start < r.end
+                        && r.start < s.raw.end
+                        && !is_debug_section(&s.name)
+                        && !holds_symtab(pe, s)
+                })
+        });
         let zero_symtab = symtab
             .clone()
-            .filter(|_| drop_symtab && symtab_in_image && !symtab_cut);
+            .filter(|_| drop_symtab && symtab_in_image && !symtab_cut && !symtab_in_data);
         let rebuild = keep_count < pe.sections.len()
             || (drop_symtab && !symtab_in_image)
             || drop_cert
@@ -208,6 +225,7 @@ impl TailPlan {
             keep_count,
             zero_sections,
             zero_symtab,
+            symtab_in_data: drop_symtab && symtab_in_data,
             clear_symtab_ptr: drop_symtab,
             cert_dir: cert.map(|(at, _)| (at, drop_cert)),
             layout,
@@ -239,6 +257,29 @@ impl TailPlan {
         if let Some(r) = self.zero_symtab {
             let n = p.zero(r)?;
             ctx.change(PassId::PeCoffSymbols, "COFF symbol table zeroed", n);
+        }
+        if self.symtab_in_data {
+            ctx.skip(
+                PassId::PeCoffSymbols,
+                "the COFF symbol table pointer leads into the headers or a loaded section; only the pointer is cleared",
+            );
+        }
+        // What GNU strip and ld write for an image without symbols or debug sections.
+        let mut stripped = 0u16;
+        if self.clear_symtab_ptr {
+            stripped |= FILE_LINE_NUMS_STRIPPED | FILE_LOCAL_SYMS_STRIPPED;
+        }
+        if self.keep_count < pe.sections.len() || !self.zero_sections.is_empty() {
+            stripped |= FILE_DEBUG_STRIPPED;
+        }
+        if pe.characteristics & stripped != stripped {
+            let at = pe.coff_field(coff_hdr::CHARACTERISTICS);
+            let n = p.overwrite(at, &(pe.characteristics | stripped).to_le_bytes())?;
+            ctx.change(
+                PassId::PeCoffSymbols,
+                "marked as stripped in the COFF characteristics",
+                n,
+            );
         }
         if self.clear_symtab_ptr {
             p.overwrite(pe.coff_field(coff_hdr::POINTER_TO_SYMBOL_TABLE), &[0; 8])?;
@@ -356,7 +397,11 @@ fn debug_sections(pe: &Pe, data: &[u8], keep_layout: bool) -> (usize, Vec<usize>
         .enumerate()
         .take(keep_count)
         .filter(|(_, s)| {
-            (is_debug_section(&s.name) || (keep_layout && holds_symtab(pe, s))) && s.raw_size > 0
+            // As for cutting: discardable, and holding no directory.
+            (is_debug_section(&s.name) || (keep_layout && holds_symtab(pe, s)))
+                && s.raw_size > 0
+                && s.chars & SCN_MEM_DISCARDABLE != 0
+                && !dirs.iter().any(|&(r, _)| r >= s.va && r < s.mem_end())
         })
         .map(|(i, _)| i)
         .collect();

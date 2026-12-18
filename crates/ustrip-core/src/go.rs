@@ -123,7 +123,9 @@ fn buildid(p: &mut Patcher, ctx: &mut Ctx, places: &GoPlaces) -> Result<()> {
         .collect();
     if let Some(t) = &places.text {
         if let Some((at, len)) = buildid_span(&p.bytes()[t.clone()]) {
-            spans.push(t.start + at..t.start + at + len);
+            let r = t.start + at..t.start + at + len;
+            p.data_in_code(r.clone());
+            spans.push(r);
         }
     }
     spans.retain(|r| !p.bytes()[r.clone()].iter().all(|&b| b == b'0' || b == b'/'));

@@ -89,6 +89,29 @@ pub(crate) fn span(off: u64, len: u64, total: usize) -> Range<usize> {
     start as usize..end as usize
 }
 
+/// `ranges` without the bytes of `holes`.
+pub(crate) fn subtract(ranges: &[Range<usize>], holes: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut holes = holes.to_vec();
+    holes.sort_by_key(|h| h.start);
+    let mut out = Vec::new();
+    for r in ranges {
+        let mut at = r.start;
+        for h in &holes {
+            if h.end <= at || h.start >= r.end {
+                continue;
+            }
+            if h.start > at {
+                out.push(at..h.start);
+            }
+            at = at.max(h.end);
+        }
+        if at < r.end {
+            out.push(at..r.end);
+        }
+    }
+    out
+}
+
 pub(crate) fn align_up(v: u64, a: u64) -> u64 {
     if a <= 1 { v } else { v.div_ceil(a) * a }
 }

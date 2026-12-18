@@ -18,6 +18,10 @@ pub(crate) struct Patcher {
     data: Vec<u8>,
     endian: Endian,
     allowed: Vec<Range<usize>>,
+    /// The input's machine code.
+    code: Vec<Range<usize>>,
+    /// Data inside `code` that passes may edit.
+    data_in_code: Vec<Range<usize>>,
 }
 
 impl Patcher {
@@ -26,6 +30,8 @@ impl Patcher {
             data,
             endian,
             allowed: Vec::new(),
+            code: Vec::new(),
+            data_in_code: Vec::new(),
         }
     }
 
@@ -48,6 +54,36 @@ impl Patcher {
     /// Ranges of the output that passes deliberately modified in place.
     pub fn allowed(&self) -> &[Range<usize>] {
         &self.allowed
+    }
+
+    /// Records the input's machine code, which no pass may edit (see [`Patcher::code_edit`]).
+    pub fn protect_code(&mut self, code: Vec<Range<usize>>) {
+        self.code = code;
+    }
+
+    /// Declares `r`, inside code, as data a pass edits on purpose (Go's build ID at the start
+    /// of the text, a relocated pointer).
+    pub fn data_in_code(&mut self, r: Range<usize>) {
+        self.data_in_code.push(r);
+    }
+
+    /// The first byte of machine code that an in-place edit changed, if any. Independent of the
+    /// recorded edits: a pass that writes where it should not is caught here.
+    pub fn code_edit(&self) -> Option<usize> {
+        let mut data = self.data_in_code.clone();
+        data.sort_by_key(|r| r.start);
+        for c in &self.code {
+            for r in &self.allowed {
+                let (mut at, end) = (r.start.max(c.start), r.end.min(c.end));
+                while at < end {
+                    match data.iter().find(|d| d.start <= at && at < d.end) {
+                        Some(d) => at = d.end,
+                        None => return Some(at),
+                    }
+                }
+            }
+        }
+        None
     }
 
     pub fn allow(&mut self, r: Range<usize>) {
@@ -157,9 +193,12 @@ impl Patcher {
             .and_then(|end| self.data.get_mut(at..end))
             .ok_or_else(|| oob(at, sub.len(), total))?;
         dst.copy_from_slice(&sub.data);
-        for r in &sub.allowed {
-            self.allowed.push(r.start + at..r.end + at);
-        }
+        let shift = |rs: &[Range<usize>]| -> Vec<Range<usize>> {
+            rs.iter().map(|r| r.start + at..r.end + at).collect()
+        };
+        self.allowed.extend(shift(&sub.allowed));
+        self.code.extend(shift(&sub.code));
+        self.data_in_code.extend(shift(&sub.data_in_code));
         Ok(())
     }
 }
@@ -178,5 +217,19 @@ mod tests {
         assert_eq!(p.u16(2).unwrap(), 0xbeef);
         assert_eq!(p.zero(4..8).unwrap(), 4);
         assert!(p.write(7, &[1, 2]).is_err());
+    }
+
+    #[test]
+    fn edits_in_code_are_found_unless_declared_data() {
+        let mut p = Patcher::new(vec![1; 16], Endian::Little);
+        p.protect_code(vec![4..12]);
+        p.zero(0..4).unwrap();
+        p.zero(12..16).unwrap();
+        assert_eq!(p.code_edit(), None);
+        p.data_in_code(6..8);
+        p.zero(6..8).unwrap();
+        assert_eq!(p.code_edit(), None);
+        p.zero(6..10).unwrap();
+        assert_eq!(p.code_edit(), Some(8));
     }
 }

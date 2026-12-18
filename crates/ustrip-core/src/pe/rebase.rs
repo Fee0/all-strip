@@ -73,6 +73,7 @@ pub(super) fn image_base(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> 
     let delta = new.wrapping_sub(old);
     let mut n = 0;
     for (off, kind) in targets {
+        p.data_in_code(off..off + if kind == REL_DIR64 { 8 } else { 4 });
         if kind == REL_DIR64 {
             let v = p.word(off, true)?;
             n += p.overwrite(off, &v.wrapping_add(delta).to_le_bytes())?;

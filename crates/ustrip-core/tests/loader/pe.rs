@@ -59,7 +59,9 @@ pub fn view(d: &[u8]) -> Option<View<'_>> {
             "machine {:#x} characteristics {:#x} magic {:#x} entry {:#x} \
              alignment {:#x}/{:#x} os {}.{} subsystem {} {}.{} dll {:#x} stack/heap {stack_heap:x?}",
             r.u16(coff)?,
-            r.u16(coff + 18)?,
+            // Without the bits that only say what was stripped (line numbers, local symbols,
+            // debug information), which no loader reads.
+            r.u16(coff + 18)? & !0x020c,
             r.u16(opt)?,
             r.u32(opt + 16)?,
             r.u32(opt + 32)?,

@@ -101,6 +101,18 @@ impl Container for Image {
         sections::go_places(&self.segs)
     }
 
+    /// Sections marked as holding instructions.
+    fn code_ranges(&self, _p: &Patcher) -> Vec<Range<usize>> {
+        const S_ATTR_PURE_INSTRUCTIONS: u32 = 0x8000_0000;
+        const S_ATTR_SOME_INSTRUCTIONS: u32 = 0x0000_0400;
+        self.segs
+            .iter()
+            .flat_map(|s| s.sections.iter())
+            .filter(|s| s.flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS) != 0)
+            .map(|s| s.data.clone())
+            .collect()
+    }
+
     /// __LINKEDIT, then the load commands, then the signature; the file is cut only when the
     /// signature at its end goes.
     fn rebuild(&mut self, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {

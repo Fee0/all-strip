@@ -125,6 +125,17 @@ impl Container for Image {
         readonly_ranges(&self.elf, p)
     }
 
+    /// Executable sections. Without section headers nothing is claimed: an executable segment
+    /// may hold read-only data too.
+    fn code_ranges(&self, _p: &Patcher) -> Vec<Range<usize>> {
+        self.elf
+            .shdrs
+            .iter()
+            .filter(|s| s.flags & parse::SHF_EXECINSTR != 0)
+            .map(|s| s.data.clone())
+            .collect()
+    }
+
     /// The `Go` build ID notes the loader maps, and `.go.buildinfo` (or, without section
     /// headers, the first writable segment, where the linker puts it).
     fn go_places(&self, p: &Patcher) -> GoPlaces {

@@ -39,7 +39,12 @@ ustrip --force elf.section-headers lib.so    # remove them where ustrip is unsur
 ustrip --report json -n app                  # machine-readable report (docs/report.md)
 ```
 
-Files are rewritten atomically. With `-o` the input is left untouched. The exit code is 0 on success, 1 if any file failed and 2 for usage errors.
+Files are rewritten atomically. With `-o` the input is left untouched. Before a file is written, the output is checked:
+- the part of the file that keeps its position may differ from the input only where a pass recorded an edit;
+- no edit may touch machine code, apart from data a pass declares there (relocated pointers, Go's build ID);
+- the output must parse.
+
+A file that fails a check is not written. The exit code is 0 on success, 1 if any file failed and 2 for usage errors.
 
 `--deny-warnings` turns warnings into failures, for CI:
 - A warning about the configuration stops ustrip with exit code 2 before any file is read.
