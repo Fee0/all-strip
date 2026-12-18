@@ -1,0 +1,37 @@
+# Testing
+
+## Running the tests
+
+```sh
+cargo test --workspace         # unit tests, fixture tests, run-equivalence for fixtures this host can run
+sh tests/docker/test-linux.sh  # the same on Linux (prefix MSYS_NO_PATHCONV=1 in Git Bash)
+```
+
+`test-linux.sh` installs musl's loader in the container so that the musl fixtures run; this needs network access. The CI workflow installs musl on Linux. A host that should run a fixture but lacks its loader fails the tests; `ALL_STRIP_SKIP_HOSTS=linux-x86_64-musl` skips those fixtures on purpose.
+
+**Fixtures.** The fixtures in `tests/fixtures/bin` are small programs: C, C++ with exceptions, Rust, Go, a shared library, static, cross-architecture, Android (NDK, API 21 to 35) and musl, signed, and with an overlay. They are built by a user named `alice`, so leftover build paths are easy to find.
+
+- `tests/fixtures/build.sh` builds them in the `tests/docker/fixtures.Dockerfile` image, which includes the Android NDK. Section names build only those sections, for example `build.sh android musl`.
+- `tests/fixtures/build-msvc.ps1` builds the MSVC fixtures.
+
+**What the tests check.**
+
+- **Fixed points and run-equivalence.** Every fixture is stripped with every preset and with every applicable pass alone, in each of its modes but `random`, and each result must be a fixed point: a second run changes nothing. Every stripped fixture the host can run is then run next to the original (except under the modes that remove or redirect load paths by design: `elf.rpath=remove`, `macho.rpath=remove` and `macho.dylib-paths=loader-path`), and their stdout and exit codes must match, plus stderr for the safe and tooling passes. Every fixture for the host must run at least once, and the manifest must list exactly the fixture files. CI runs it on Linux, Windows and macOS (x86_64, and arm64 with the x86_64 fixtures through Rosetta).
+- **What the loader reads** (`tests/loader`). Every input is stripped under every config of the golden matrix: the presets, all passes, and each pass alone in each mode, 3,162 combinations. The test then compares what a loader reads before and after: the mapped image byte by byte, by address, and the entry point, segment and section tables, dynamic entries and their strings, symbol versions, imports, data directories, load commands, dyld binding data and the external and indirect symbols. It parses these with its own small parsers, not all-strip's. A change counts only if a pass that reported a change made it, and `MAY_CHANGE` lists what each pass may touch. This covers the fixtures no host runs (Android, aarch64, ppc64be, i686), and the test also checks that the report says truthfully whether anything changed. A second test corrupts stripped outputs where the loader reads and requires the check to notice.
+- **Leftover build paths** (`tests/leaks.rs`). After `--preset max`, the build user's name may survive only where the test lists it, searched as UTF-8 and UTF-16.
+- **Golden hashes** (`tests/golden.rs`). These pin every output and report, so refactoring cannot change behaviour unnoticed.
+
+**Real binaries and privacy.** Three more scripts check all-strip outside the fixtures:
+
+- **`tests/docker/real-binaries.sh` (Linux):** strips system tools (bash, coreutils, python3, perl, git, curl, openssl, gpg) with the default and max presets and compares their output with unstripped copies. It also strips the Rust toolchain, `rustc` plus the 160 MB `librustc_driver.so`, then compiles and runs a program with it. It also runs a program against a stripped Rust dylib, compiles a crate with a stripped proc-macro, and strips with the default preset the whole library closure of a Python and Qt program in place (129 files: `libc.so.6`, `ld-linux`, Python's extension modules and every Qt plugin), then runs the program again. 33 variants pass.
+- **`tests/macos/native.sh` (macOS, run by CI):** builds programs with the Mac's own toolchains (C with a dylib found through `@rpath` and one opened with `dlopen`, C++ with exceptions and RTTI, Objective-C, Swift, Rust and Go, plus a universal file), strips each with every preset, runs it next to the original and checks every refreshed ad-hoc signature with `codesign --verify --strict`. On Apple silicon the x86_64 builds run through Rosetta. It also strips Homebrew programs with ad-hoc signatures, and all-strip itself.
+- **`tests/windows/real-binaries.ps1` (Windows):** does the same with System32 tools, Git, cargo, and `rustc.exe` plus `rustc_driver.dll`. 14 variants pass. This found that removing the version resource breaks MUI-localised system tools when their `.mui` file is not next to them, so that pass now declines on them.
+- **`tests/docker/privacy-diff.sh`:** builds the same sources as two users (`alice` and `carol`) at different times, as ELF, PE and Mach-O from C, Rust and Go. After `--preset max`, 10 of 11 outputs are byte-identical. In the Go arm64 Mach-O, the differing bytes are confined to the load commands and the code signature. The script checks this: Go compresses DWARF, and the zeroed `__DWARF` sections keep their compressed sizes, which the report lists as residue. The diff also found that GNU ld derives a DLL's base from its output path; `pe.image-base` now rebases such DLLs.
+
+**Prior art.** Each format's passes were designed after reading how existing tools do the same job. The reviews are in [`prior-art/`](prior-art/):
+
+- llvm-objcopy, lld, sstrip, patchelf and object-rewrite (ELF, PE and Mach-O);
+- bionic's linker, for Android (ELF);
+- ducible, osslsigncode, the PE format specification, Microsoft's driver signing policy and EDK2's image loader (PE);
+- cctools strip and install_name_tool, dyld, arwen and Apple Platform Security (Mach-O);
+- nuke-refs and Go's runtime (scrubbing).
