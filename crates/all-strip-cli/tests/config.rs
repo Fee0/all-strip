@@ -10,7 +10,7 @@ mod common;
 use common::{fixtures_dir, scratch};
 
 fn all_strip(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_all-strip"))
+    Command::new(env!("CARGO_BIN_EXE_astrip"))
         .args(args)
         .output()
         .unwrap()
@@ -62,7 +62,7 @@ to = "/src"
 #[test]
 fn a_file_strips_like_its_flags() {
     let dir = scratch("config");
-    let file = dir.join("all-strip.toml");
+    let file = dir.join("astrip.toml");
     fs::write(&file, FILE).unwrap();
 
     let by_flags = strip(&dir, "flags", FLAGS);
@@ -129,7 +129,7 @@ fn bad_files_are_usage_errors() {
 #[test]
 fn the_report_records_the_configuration() {
     let dir = scratch("config-json");
-    let file = dir.join("all-strip.toml");
+    let file = dir.join("astrip.toml");
     fs::write(&file, FILE).unwrap();
     let input = fixtures_dir().join("bin/elf/hello");
     let json = |args: &[&str]| -> serde_json::Value {

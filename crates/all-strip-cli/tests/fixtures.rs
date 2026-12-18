@@ -282,7 +282,7 @@ fn cli_end_to_end() {
     let dir = scratch("cli");
     let src = stage(&f, &dir, &f.bytes(), None).0;
     let dest = dir.join("out");
-    let bin = env!("CARGO_BIN_EXE_all-strip");
+    let bin = env!("CARGO_BIN_EXE_astrip");
 
     let list = Command::new(bin).arg("--list-passes").output().unwrap();
     assert!(list.status.success());

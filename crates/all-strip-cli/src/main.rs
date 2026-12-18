@@ -1,4 +1,4 @@
-//! `all-strip`: strip metadata from ELF, PE and Mach-O binaries.
+//! `astrip`: strip metadata from ELF, PE and Mach-O binaries.
 
 mod args;
 mod config_file;
@@ -27,19 +27,19 @@ fn main() -> ExitCode {
     } = match build_config(&cli) {
         Ok(b) => b,
         Err(e) => {
-            eprintln!("all-strip: {e}");
+            eprintln!("astrip: {e}");
             return ExitCode::from(2);
         }
     };
     if cli.deny_warnings && !warnings.is_empty() {
         for w in &warnings {
-            eprintln!("all-strip: {w} (--deny-warnings)");
+            eprintln!("astrip: {w} (--deny-warnings)");
         }
         return ExitCode::from(2);
     }
     let warn = |w: &str| {
         if !cli.quiet {
-            eprintln!("all-strip: warning: {w}");
+            eprintln!("astrip: warning: {w}");
         }
     };
     warnings.iter().for_each(|w| warn(w));
@@ -48,7 +48,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if cli.output.is_some() && cli.files.len() != 1 {
-        eprintln!("all-strip: --output needs exactly one input file");
+        eprintln!("astrip: --output needs exactly one input file");
         return ExitCode::from(2);
     }
     let file = cli.config.as_ref().map(|p| p.display().to_string());
@@ -71,7 +71,7 @@ fn main() -> ExitCode {
     let late = unmatched_scrub_paths(&cfg, &entries);
     for w in &late {
         if cli.deny_warnings {
-            eprintln!("all-strip: {w} (--deny-warnings)");
+            eprintln!("astrip: {w} (--deny-warnings)");
         } else {
             warn(w);
         }
@@ -130,7 +130,7 @@ fn unmatched_scrub_paths(cfg: &Config, entries: &[FileEntry]) -> Vec<String> {
 /// reports; the returned entry is for the JSON document and the exit code.
 fn process(cli: &Cli, cfg: &Config, path: &Path) -> FileEntry {
     let fail = |stderr: String, error: String| {
-        eprintln!("all-strip: {stderr}");
+        eprintln!("astrip: {stderr}");
         FileEntry::Failed {
             file: path.display().to_string(),
             error,
@@ -164,7 +164,7 @@ fn process(cli: &Cli, cfg: &Config, path: &Path) -> FileEntry {
             Ok(warnings) => {
                 // Shown even with --quiet: the file lost metadata.
                 for w in &warnings {
-                    eprintln!("all-strip: {}: warning: {w}", dest.display());
+                    eprintln!("astrip: {}: warning: {w}", dest.display());
                 }
                 report.warnings.extend(warnings);
             }

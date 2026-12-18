@@ -10,7 +10,7 @@ use crate::config_file::ConfigFile;
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "all-strip",
+    name = "astrip",
     version,
     about = "Strip metadata from ELF, PE and Mach-O binaries without changing how they run",
     long_about = "Strip metadata from ELF, PE and Mach-O binaries without changing how they run.\n\n\
@@ -23,15 +23,15 @@ The default preset runs safe and tooling passes. A pass still declines where it 
 given binary unless it is forced with --force. -e, -d, --force and --scrub-path apply in the order \
 given. Files are modified in place unless --output is given.",
     after_help = "Examples:\n  \
-all-strip app                          strip with the default preset, in place\n  \
-all-strip -n --preset max app          show everything that could be removed, change nothing\n  \
-all-strip -e scrub.paths -o out app    also scrub home-directory paths, write to out\n  \
-all-strip --only 'pe.*' -d pe.checksum app.exe\n  \
-all-strip -m elf.build-id=zero --scrub-path /home/alice/src=/src app\n  \
-all-strip --force elf.section-headers libfoo.so    also where all-strip is unsure they are unused\n  \
-all-strip --config all-strip.toml -e elf.rpath app\n  \
-all-strip --config all-strip.toml --deny-warnings -n app    check in CI that the policy applies\n  \
-all-strip --preset max -d pe.checksum --print-config > all-strip.toml"
+astrip app                          strip with the default preset, in place\n  \
+astrip -n --preset max app          show everything that could be removed, change nothing\n  \
+astrip -e scrub.paths -o out app    also scrub home-directory paths, write to out\n  \
+astrip --only 'pe.*' -d pe.checksum app.exe\n  \
+astrip -m elf.build-id=zero --scrub-path /home/alice/src=/src app\n  \
+astrip --force elf.section-headers libfoo.so    also where all-strip is unsure they are unused\n  \
+astrip --config astrip.toml -e elf.rpath app\n  \
+astrip --config astrip.toml --deny-warnings -n app    check in CI that the policy applies\n  \
+astrip --preset max -d pe.checksum --print-config > astrip.toml"
 )]
 pub struct Cli {
     /// Files to strip.

@@ -25,10 +25,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, exe: all-strip }
-          - { os: windows-latest, target: x86_64-pc-windows-msvc, exe: all-strip.exe }
-          - { os: macos-15-intel, target: x86_64-apple-darwin, exe: all-strip }
-          - { os: macos-15, target: aarch64-apple-darwin, exe: all-strip }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, exe: astrip }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, exe: astrip.exe }
+          - { os: macos-15-intel, target: x86_64-apple-darwin, exe: astrip }
+          - { os: macos-15, target: aarch64-apple-darwin, exe: astrip }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -39,7 +39,7 @@ jobs:
         if: contains(matrix.target, 'musl')
       - run: cargo build --release --locked -p all-strip-cli --target ${{ matrix.target }}
       # Dogfood: strip the release binary with itself, then make sure it still runs.
-      - name: Strip all-strip with all-strip
+      - name: Strip astrip with astrip
         shell: bash
         run: |
           bin=target/${{ matrix.target }}/release/${{ matrix.exe }}
@@ -51,7 +51,7 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          name=all-strip-${GITHUB_REF_NAME}-${{ matrix.target }}
+          name=astrip-${GITHUB_REF_NAME}-${{ matrix.target }}
           mkdir "$name"
           cp target/${{ matrix.target }}/release/${{ matrix.exe }} README.md "$name"/
           for f in LICENSE*; do if [ -e "$f" ]; then cp "$f" "$name"/; fi; done

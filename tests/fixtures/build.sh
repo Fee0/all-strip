@@ -1,6 +1,5 @@
 #!/bin/sh
-# Builds the all-strip test fixtures (the strings "ustrip fixture" and ustrip_interp are baked
-# into the checked-in binaries, from before the rename). Runs inside the all-strip-fixtures image as user alice:
+# Builds the all-strip test fixtures. Runs inside the all-strip-fixtures image as user alice:
 #   docker run --rm -u alice -v "$PWD/tests/fixtures:/fixtures" all-strip-fixtures sh /fixtures/build.sh [section...]
 # Sections: elf pe macho android musl (default: all). Outputs go to tests/fixtures/bin/{elf,pe,macho}.
 set -eu
@@ -55,7 +54,7 @@ rm -f "$O/pe/rhello.pdb"
 # Signed copy (self-signed test certificate) and a copy with an overlay.
 openssl req -x509 -newkey rsa:2048 -nodes -subj "/CN=Alice Example Signing/O=Alice Example Corp" \
     -keyout "$W/key.pem" -out "$W/cert.pem" -days 3650 2>/dev/null
-osslsigncode sign -certs "$W/cert.pem" -key "$W/key.pem" -n "ustrip fixture" \
+osslsigncode sign -certs "$W/cert.pem" -key "$W/key.pem" -n "astrip fixture" \
     -in "$O/pe/standalone-stripped.exe" -out "$W/signed.exe" >/dev/null
 cp "$W/signed.exe" "$O/pe/standalone-signed.exe"
 cp "$O/pe/standalone-stripped.exe" "$O/pe/standalone-overlay.exe"

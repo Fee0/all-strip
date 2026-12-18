@@ -1,6 +1,6 @@
 # all-strip
 
-`all-strip` removes metadata from ELF, PE and Mach-O binaries without changing how they run.
+all-strip removes metadata from ELF, PE and Mach-O binaries without changing how they run. The command is `astrip`.
 
 Ordinary `strip` removes symbols and debug sections. A lot of metadata survives it:
 
@@ -13,7 +13,7 @@ Ordinary `strip` removes symbols and debug sections. A lot of metadata survives 
 - Go module and build information
 - MinGW's GCC ident strings
 
-`all-strip` removes or neutralises each of these as a separate *pass* that can be switched on or off. Afterwards it reports what changed and what metadata is still in the file, and why.
+all-strip removes or neutralises each of these as a separate *pass* that can be switched on or off. Afterwards it reports what changed and what metadata is still in the file, and why.
 
 It is written in Rust and does not call any other tool.
 
@@ -22,21 +22,21 @@ It is written in Rust and does not call any other tool.
 ```sh
 cargo install --path crates/all-strip-cli
 
-all-strip -n app                  # dry run: what the default preset would remove
-all-strip app                     # strip in place with the default preset
-all-strip --preset max -o out app # everything that is safe for this binary, to a new file
-all-strip --list-passes           # all passes with tier, default and modes
+astrip -n app                  # dry run: what the default preset would remove
+astrip app                     # strip in place with the default preset
+astrip --preset max -o out app # everything that is safe for this binary, to a new file
+astrip --list-passes           # all passes with tier, default and modes
 ```
 
 More examples:
 
 ```sh
-all-strip -e scrub.paths app                    # also overwrite /home/<user>/... paths
-all-strip --scrub-path /home/alice/src=/src app # overwrite a specific prefix (same length)
-all-strip --only 'pe.*' -d pe.checksum app.exe  # only PE passes, except the checksum
-all-strip -m elf.build-id=zero app              # zero the build ID instead of hashing it
-all-strip --force elf.section-headers lib.so    # remove them where all-strip is unsure
-all-strip --report json -n app                  # machine-readable report (docs/report.md)
+astrip -e scrub.paths app                    # also overwrite /home/<user>/... paths
+astrip --scrub-path /home/alice/src=/src app # overwrite a specific prefix (same length)
+astrip --only 'pe.*' -d pe.checksum app.exe  # only PE passes, except the checksum
+astrip -m elf.build-id=zero app              # zero the build ID instead of hashing it
+astrip --force elf.section-headers lib.so    # remove them where all-strip is unsure
+astrip --report json -n app                  # machine-readable report (docs/report.md)
 ```
 
 Files are rewritten atomically. With `-o` the input is left untouched. Before a file is written, the output is checked:
@@ -56,7 +56,7 @@ A file that fails a check is not written. The exit code is 0 on success, 1 if an
 The pass settings can also be kept in a TOML file and given with `--config`. Each key corresponds to a flag:
 
 ```toml
-# all-strip.toml
+# astrip.toml
 version = 1                      # optional: the file format version
 preset  = "max"                  # --preset; or only = ["pe.*", "elf.symtab"] for --only
 disable = ["pe.checksum", "macho.code-signature"]   # --disable
@@ -72,9 +72,9 @@ to   = '/src'                    # optional
 ```
 
 ```sh
-all-strip --config all-strip.toml app
-all-strip --config all-strip.toml -e pe.authenticode app.exe   # flags apply on top of the file
-all-strip --preset max -d 'macho.*' --print-config > all-strip.toml
+astrip --config astrip.toml app
+astrip --config astrip.toml -e pe.authenticode app.exe   # flags apply on top of the file
+astrip --preset max -d 'macho.*' --print-config > astrip.toml
 ```
 
 - **Only a file named with `--config` is read.** all-strip does not look for one in the working directory or the environment.

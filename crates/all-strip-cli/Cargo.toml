@@ -1,6 +1,6 @@
 [package]
 name = "all-strip-cli"
-description = "all-strip: strip metadata from ELF, PE and Mach-O binaries"
+description = "astrip: strip metadata from ELF, PE and Mach-O binaries"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,7 +8,7 @@ rust-version.workspace = true
 repository.workspace = true
 
 [[bin]]
-name = "all-strip"
+name = "astrip"
 path = "src/main.rs"
 
 [dependencies]

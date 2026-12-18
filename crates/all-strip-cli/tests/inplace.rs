@@ -16,7 +16,7 @@ fn fixture() -> Vec<u8> {
 }
 
 fn all_strip(args: &[&Path]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_all-strip"))
+    Command::new(env!("CARGO_BIN_EXE_astrip"))
         .arg("-q")
         .args(args)
         .output()
@@ -60,7 +60,7 @@ fn hard_links_are_not_split() {
     );
     // --output is fine.
     let o = d.join("out");
-    let status = Command::new(env!("CARGO_BIN_EXE_all-strip"))
+    let status = Command::new(env!("CARGO_BIN_EXE_astrip"))
         .args(["-q", "-o"])
         .arg(&o)
         .arg(&a)

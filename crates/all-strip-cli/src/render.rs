@@ -26,7 +26,7 @@ pub struct ConfigSummary {
 pub struct JsonDocument {
     /// Version of this layout; bumped on incompatible changes.
     pub schema: u32,
-    #[serde(rename = "all-strip")]
+    #[serde(rename = "astrip")]
     pub all_strip: &'static str,
     pub config: ConfigSummary,
     pub files: Vec<FileEntry>,

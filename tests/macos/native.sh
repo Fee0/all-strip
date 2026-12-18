@@ -5,9 +5,9 @@
 # preset and must print the same and exit the same; a file that was signed must still pass
 # `codesign --verify --strict` (the refreshed ad-hoc signature). x86_64 builds run natively on
 # Intel and through Rosetta on Apple silicon; universal files are stripped slice by slice.
-# Homebrew programs with ad-hoc signatures are stripped too, and so is all-strip itself.
+# Homebrew programs with ad-hoc signatures are stripped too, and so is astrip itself.
 #
-# Usage: tests/macos/native.sh path/to/all-strip
+# Usage: tests/macos/native.sh path/to/astrip
 set -u
 AS=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 SRC=$(cd "$(dirname "$0")" && pwd)/src
@@ -39,7 +39,7 @@ check() {
         for f in "$out"/*; do lipo -info "$f" >/dev/null 2>&1 && files="$files $f"; done
         # shellcheck disable=SC2086
         if ! report=$("$AS" --preset "$preset" $files 2>&1); then
-            bad "$name $preset: all-strip failed: $report"
+            bad "$name $preset: astrip failed: $report"
             continue
         fi
         case $report in *macho.function-starts*) starts=$((starts + 1)) ;; esac
@@ -128,12 +128,12 @@ for tool in jq xz zstd pkg-config; do
     check "brew-$tool" "$d" run.sh
 done
 
-# all-strip stripped with itself still strips the same.
+# astrip stripped with itself still strips the same.
 cp "$AS" "$W/self"
 "$AS" -q --preset max "$W/self"
 cp "$W/c-$native/hello" "$W/h1"; cp "$W/c-$native/hello" "$W/h2"
 "$AS" -q "$W/h1"; "$W/self" -q "$W/h2"
-if cmp -s "$W/h1" "$W/h2"; then checked=$((checked + 1)); echo "ok    self"; else bad "stripped all-strip strips differently"; fi
+if cmp -s "$W/h1" "$W/h2"; then checked=$((checked + 1)); echo "ok    self"; else bad "stripped astrip strips differently"; fi
 
 [ "$starts" -gt 0 ] || bad "no build had LC_FUNCTION_STARTS to remove"
 echo "macOS native: $checked checks passed"

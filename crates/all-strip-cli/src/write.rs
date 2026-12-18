@@ -45,7 +45,7 @@ pub fn write_atomic(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let tmp = dir.join(format!(".{name}.all-strip-{}.tmp", std::process::id()));
+    let tmp = dir.join(format!(".{name}.astrip-{}.tmp", std::process::id()));
     let result = (|| {
         let mut f = fs::File::create(&tmp)?;
         f.write_all(data)?;

@@ -48,4 +48,4 @@ jobs:
           go-version: stable
           cache: false
       - run: cargo build --release --locked -p all-strip-cli
-      - run: bash tests/macos/native.sh target/release/all-strip
+      - run: bash tests/macos/native.sh target/release/astrip

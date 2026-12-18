@@ -284,7 +284,7 @@ mod tests {
     use crate::args::{Cli, merge};
 
     fn cli(args: &[&str]) -> Cli {
-        let all = ["all-strip"].iter().chain(args).chain(&["x"]);
+        let all = ["astrip"].iter().chain(args).chain(&["x"]);
         Cli::try_parse_ordered_from(all).unwrap()
     }
 
@@ -549,10 +549,10 @@ mod tests {
             );
         }
         assert!(
-            Cli::try_parse_ordered_from(["all-strip", "--preset", "max", "--only", "pe.*", "x"])
+            Cli::try_parse_ordered_from(["astrip", "--preset", "max", "--only", "pe.*", "x"])
                 .is_err()
         );
-        assert!(Cli::try_parse_ordered_from(["all-strip", "--print-config", "x"]).is_err());
+        assert!(Cli::try_parse_ordered_from(["astrip", "--print-config", "x"]).is_err());
         assert!(merge(&cli(&["-d", "*"]), None).is_err());
         assert!(merge(&cli(&["--force", "pe.*"]), None).is_err());
     }

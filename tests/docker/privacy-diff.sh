@@ -3,12 +3,12 @@
 # layouts match) a few seconds apart, strips both with --preset max and requires the outputs to
 # be byte-identical, i.e. nothing about the builder or the build time survives, apart from the
 # Mach-O load-command residue checked below.
-# Needs the Linux all-strip binary (run tests/docker/real-binaries.sh or a release build first):
+# Needs the Linux astrip binary (run tests/docker/real-binaries.sh or a release build first):
 #   docker run --rm -v "$(pwd):/src:ro" -v all-strip-linux-target:/target all-strip-fixtures \
 #     sh /src/tests/docker/privacy-diff.sh
 # (prefix MSYS_NO_PATHCONV=1 in Git Bash)
 set -eu
-U=/target/release/all-strip
+U=/target/release/astrip
 OUT=/tmp/privacy
 id carol >/dev/null 2>&1 || { useradd -m carol && ln -s /home/carol /Users/carol; }
 

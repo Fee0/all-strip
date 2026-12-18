@@ -9,7 +9,7 @@
 #     sh tests/docker/real-binaries.sh
 set -eu
 cargo build -q --release -p all-strip-cli
-U=/target/release/all-strip
+U=/target/release/astrip
 W=$(mktemp -d)
 fail=0
 checked=0
