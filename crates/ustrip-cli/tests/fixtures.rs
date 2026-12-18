@@ -3,8 +3,11 @@
 //! - Every fixture is stripped with each preset and with each pass alone; stripping must succeed
 //!   (the core validates every output) and a second run with the same settings must change
 //!   nothing.
-//! - Fixtures that can run on the current host are executed before and after stripping; stdout
-//!   and the exit code must be identical, and stderr too unless a diagnostic or risky pass ran.
+//! - Fixtures for the current host (chosen by its OS and architecture) are executed before and
+//!   after stripping; stdout and the exit code must be identical, and stderr too unless a
+//!   diagnostic or risky pass ran. Every such fixture must be run at least once, and a missing
+//!   loader (musl's) fails the test; `USTRIP_SKIP_HOSTS=linux-x86_64-musl` opts out.
+//! - The manifest lists exactly the fixture files, and all of them must be present.
 //! - The CLI is exercised end to end on one fixture.
 
 use std::fs;
@@ -54,29 +57,54 @@ fn fixtures() -> Vec<Fixture> {
             Fixture { path, host, deps }
         })
         .collect();
-    let present: Vec<Fixture> = all
-        .into_iter()
-        .filter(|f| root().join("bin").join(&f.path).exists())
+    // The fixtures are checked in: a missing one is an error, not something to skip.
+    let missing: Vec<&str> = all
+        .iter()
+        .filter(|f| !root().join("bin").join(&f.path).exists())
+        .map(|f| f.path.as_str())
         .collect();
     assert!(
-        !present.is_empty(),
-        "no fixtures found; run tests/fixtures/build.sh"
+        missing.is_empty(),
+        "fixtures missing (run tests/fixtures/build.sh): {missing:?}"
     );
-    present
+    all
 }
 
-fn host_can_run(host: &str) -> bool {
-    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
-    match host {
-        "linux-x86_64" => os == "linux" && arch == "x86_64",
-        "linux-x86_64-musl" => {
-            os == "linux" && arch == "x86_64" && Path::new("/lib/ld-musl-x86_64.so.1").exists()
-        }
-        "windows-x86_64" => os == "windows" && arch == "x86_64",
-        "macos-x86_64" | "macos-any" => os == "macos",
-        "macos-aarch64" => os == "macos" && arch == "aarch64",
-        _ => false,
+const MUSL_LOADER: &str = "/lib/ld-musl-x86_64.so.1";
+
+/// The hosts whose fixtures this machine must run, from its OS and architecture alone, so that a
+/// missing loader fails the test instead of skipping fixtures. `USTRIP_SKIP_HOSTS`
+/// (comma-separated host names) opts out explicitly.
+fn hosts_here() -> Vec<&'static str> {
+    let mut hosts = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") => vec!["linux-x86_64", "linux-x86_64-musl"],
+        ("windows", "x86_64") => vec!["windows-x86_64"],
+        // x86_64 code runs on Apple silicon through Rosetta.
+        ("macos", "x86_64") => vec!["macos-x86_64", "macos-any"],
+        ("macos", "aarch64") => vec!["macos-aarch64", "macos-x86_64", "macos-any"],
+        _ => vec![],
+    };
+    if let Ok(skip) = std::env::var("USTRIP_SKIP_HOSTS") {
+        hosts.retain(|h| !skip.split(',').any(|s| s.trim() == *h));
     }
+    hosts
+}
+
+#[test]
+fn manifest_lists_every_fixture() {
+    let listed: std::collections::BTreeSet<String> =
+        fixtures().into_iter().map(|f| f.path).collect();
+    let mut on_disk = std::collections::BTreeSet::new();
+    for dir in ["elf", "pe", "macho"] {
+        for e in fs::read_dir(root().join("bin").join(dir)).unwrap() {
+            let name = e.unwrap().file_name().to_string_lossy().into_owned();
+            on_disk.insert(format!("{dir}/{name}"));
+        }
+    }
+    assert_eq!(
+        listed, on_disk,
+        "tests/fixtures/manifest.txt and tests/fixtures/bin differ"
+    );
 }
 
 /// The settings each fixture is stripped with: the presets and every applicable pass alone.
@@ -197,13 +225,25 @@ fn every_fixture_strips_and_is_idempotent() {
 #[test]
 fn runnable_fixtures_behave_identically() {
     let all = fixtures();
-    let runnable: Vec<&Fixture> = all.iter().filter(|f| host_can_run(&f.host)).collect();
+    let hosts = hosts_here();
+    let runnable: Vec<&Fixture> = all
+        .iter()
+        .filter(|f| hosts.contains(&f.host.as_str()))
+        .collect();
     if runnable.is_empty() {
-        eprintln!("no fixtures runnable on this host; skipping run-equivalence");
+        eprintln!("no fixtures for this host; run-equivalence not checked");
         return;
+    }
+    if hosts.contains(&"linux-x86_64-musl") {
+        assert!(
+            Path::new(MUSL_LOADER).exists(),
+            "{MUSL_LOADER} is missing: install musl (apt-get install musl), or set \
+             USTRIP_SKIP_HOSTS=linux-x86_64-musl to skip its fixtures"
+        );
     }
     let mut checked = 0;
     for f in runnable {
+        let before = checked;
         let input = f.bytes();
         let base_dir = scratch("orig");
         let base = run(&stage(f, &base_dir, &input, None).0);
@@ -228,6 +268,7 @@ fn runnable_fixtures_behave_identically() {
             let _ = fs::remove_dir_all(&dir);
         }
         let _ = fs::remove_dir_all(&base_dir);
+        assert!(checked > before, "{}: no stripped variant was run", f.path);
     }
     eprintln!("run-equivalence: {checked} stripped variants behaved identically");
 }

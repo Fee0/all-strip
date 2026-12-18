@@ -10,104 +10,9 @@ use std::path::Path;
 
 mod common;
 
-use common::{as_objc, fat, fixture, fixtures_dir, rename_dylib, sign};
+use common::{configs, inputs};
 use sha2::{Digest, Sha256};
-use ustrip_core::{Config, PASSES, Preset};
-
-fn fixtures() -> Vec<(String, Vec<u8>)> {
-    let root = fixtures_dir();
-    let mut out = Vec::new();
-    for dir in ["elf", "macho", "pe"] {
-        let mut files: Vec<_> = std::fs::read_dir(root.join(dir))
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .filter(|p| p.is_file())
-            .collect();
-        files.sort();
-        for f in files {
-            let name = format!("{dir}/{}", f.file_name().unwrap().to_string_lossy());
-            out.push((name, std::fs::read(&f).unwrap()));
-        }
-    }
-    out.extend(derived());
-    out
-}
-
-/// Inputs built from fixtures for layouts no fixture has: appended data and certificate tables in
-/// different orders, a fat file whose slices differ, and dylib names in a home directory.
-fn derived() -> Vec<(String, Vec<u8>)> {
-    let overlay = |mut d: Vec<u8>| {
-        d.extend_from_slice(b"OVERLAY-PAYLOAD-0123456789");
-        d
-    };
-    let mingw = fixture("pe/hello.exe");
-    vec![
-        ("derived/pe-mingw+sig".into(), sign(&mingw)),
-        ("derived/pe-mingw+sig+overlay".into(), overlay(sign(&mingw))),
-        ("derived/pe-mingw+overlay+sig".into(), sign(&overlay(mingw))),
-        ("derived/pe-dll+sig".into(), sign(&fixture("pe/fix.dll"))),
-        (
-            "derived/elf-hello+overlay".into(),
-            overlay(fixture("elf/hello")),
-        ),
-        (
-            "derived/elf-lib+overlay".into(),
-            overlay(fixture("elf/libfix.so")),
-        ),
-        (
-            "derived/fat-objc-x86_64+arm64".into(),
-            fat(&[
-                &as_objc(&fixture("macho/hello-x86_64")),
-                &fixture("macho/hello-aarch64"),
-            ]),
-        ),
-        (
-            "derived/macho-lib+home-id".into(),
-            rename_dylib(
-                &fixture("macho/libfix-aarch64.dylib"),
-                b"@rpath/libfix.dylib",
-                b"/Users/al/libfix.dylib",
-            ),
-        ),
-        (
-            "derived/macho-hello+home-dep".into(),
-            rename_dylib(
-                &fixture("macho/hello-aarch64"),
-                b"@rpath/libfix.dylib",
-                b"/Users/al/libfix.dylib",
-            ),
-        ),
-    ]
-}
-fn configs() -> Vec<(String, Config)> {
-    let mut v = vec![
-        ("minimal".to_string(), Config::preset(Preset::Minimal)),
-        ("default".to_string(), Config::preset(Preset::Default)),
-        ("max".to_string(), Config::preset(Preset::Max)),
-    ];
-    let mut all = Config::empty();
-    for p in PASSES {
-        all.force(p.id).unwrap();
-    }
-    v.push(("all-forced".to_string(), all));
-    for p in PASSES {
-        let mut c = Config::empty();
-        c.force(p.id).unwrap();
-        v.push((p.id.to_string(), c));
-        for m in p.modes.iter().skip(1).filter(|m| **m != "random") {
-            let mut c = Config::empty();
-            c.force(p.id).unwrap();
-            c.set_mode(p.id, m).unwrap();
-            v.push((format!("{}={m}", p.id), c));
-        }
-    }
-    let mut c = Config::empty();
-    c.force("scrub.paths").unwrap();
-    c.add_scrub_path("/home/alice", "/src").unwrap();
-    c.add_scrub_path("C:\\Users\\alice", "").unwrap();
-    v.push(("scrub-path".to_string(), c));
-    v
-}
+use ustrip_core::Config;
 
 fn short(d: impl AsRef<[u8]>) -> String {
     Sha256::digest(d.as_ref())[..8]
@@ -130,7 +35,7 @@ fn render_one(name: &str, input: &[u8], configs: &[(String, Config)]) -> String 
 
 fn render() -> String {
     let configs = configs();
-    let fixtures = fixtures();
+    let fixtures = inputs();
     std::thread::scope(|s| {
         let handles: Vec<_> = fixtures
             .iter()

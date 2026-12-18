@@ -37,7 +37,7 @@
           { "pass": "macho.code-signature", "reason": "arm64 code must be signed to run; ..." }
         ],
         "forced": [
-          { "pass": "elf.section-headers", "reason": "shared library: linkers need its section headers" }
+          { "pass": "elf.section-headers", "reason": "shared library for unknown: whether its loader needs the section headers is not known" }
         ],
         "residue": [
           { "what": "dynamic symbol names (.dynsym)", "why": "required for dynamic linking" }

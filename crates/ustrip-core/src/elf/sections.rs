@@ -8,6 +8,7 @@
 
 use std::ops::Range;
 
+use super::Reader;
 use super::parse::{
     Elf, SHF_INFO_LINK, SHN_LORESERVE, SHT_DYNSYM, SHT_GROUP, SHT_NOBITS, SHT_NULL, SHT_REL,
     SHT_RELA, SHT_SYMTAB, SHT_SYMTAB_SHNDX, Shdr,
@@ -51,6 +52,8 @@ fn classify(name: &[u8], sh_type: u32) -> PassId {
         PassId::ElfBuildId
     } else if name == b".note.package" {
         PassId::ElfPackageNote
+    } else if name == b".rustc" {
+        PassId::ElfRustMetadata
     } else {
         PassId::ElfOtherNonalloc
     }
@@ -113,7 +116,15 @@ struct Rebuild {
 }
 
 impl SectionPlan {
-    pub(super) fn new(elf: &Elf, len: usize, cfg: &Config, env: Env) -> SectionPlan {
+    /// `reader` names a program that reads this file's sections at run time (a Qt plugin
+    /// loader, rustc loading a proc-macro); their headers and .rustc then stay.
+    pub(super) fn new(
+        elf: &Elf,
+        len: usize,
+        cfg: &Config,
+        env: Env,
+        reader: Option<Reader>,
+    ) -> SectionPlan {
         let image_end = elf.image_end() as usize;
         let n = elf.shdrs.len();
         let has_headers = n > 0;
@@ -131,13 +142,19 @@ impl SectionPlan {
         let mut remove = vec![false; n];
         let mut stuck: Vec<String> = Vec::new();
         for (i, s) in elf.shdrs.iter().enumerate().skip(1) {
-            // .rustc holds the crate metadata of Rust dylibs: rustc needs it to build against
-            // them.
-            if s.alloc() || s.sh_type == SHT_NULL || i == elf.shstrndx || s.name == b".rustc" {
+            if s.alloc() || s.sh_type == SHT_NULL || i == elf.shstrndx {
                 continue;
             }
             let pass = classify(&s.name, s.sh_type);
             if !cfg.on(pass) {
+                continue;
+            }
+            // Without its section headers rustc cannot read it anyway.
+            if pass == PassId::ElfRustMetadata
+                && reader == Some(Reader::ProcMacro)
+                && !(cfg.on(PassId::ElfSectionHeaders) && cfg.forced(PassId::ElfSectionHeaders))
+            {
+                skips.push((pass, format!("{} reads it", Reader::ProcMacro)));
                 continue;
             }
             if in_fixed(s, fixed_end) {
@@ -228,19 +245,32 @@ impl SectionPlan {
         let mut forced = Vec::new();
         if cfg.on(PassId::ElfSectionHeaders) {
             let pass = PassId::ElfSectionHeaders;
-            let decline = if env.is_android() {
+            const FORCE: &str = " (force the pass to remove them)";
+            let decline: Option<(String, &str)> = if env.is_android() {
                 Some((
-                    "Android: bionic's linker refuses libraries without section headers, and reads them when it starts a program itself",
-                    " (force the pass to remove them)",
+                    "Android: bionic's linker refuses libraries without section headers, and reads them when it starts a program itself".into(),
+                    FORCE,
                 ))
-            } else if elf.is_library() {
+            } else if let Some(reader) = reader {
+                Some((format!("{reader} reads the sections through them"), FORCE))
+            } else if !cfg.on(PassId::ElfRustMetadata)
+                && elf.shdrs.iter().any(|s| s.name == b".rustc")
+            {
                 Some((
-                    "shared library: linkers need its section headers",
-                    " (force the pass to remove them)",
+                    ".rustc stays (elf.rust-metadata is off), and rustc finds it through them"
+                        .into(),
+                    FORCE,
+                ))
+            } else if elf.is_library() && !matches!(env, Env::Glibc | Env::Musl) {
+                Some((
+                    format!(
+                        "shared library for {env}: whether its loader needs the section headers is not known"
+                    ),
+                    FORCE,
                 ))
             } else if keep_layout {
                 Some((
-                    "data is appended after the image and would move",
+                    "data is appended after the image and would move".into(),
                     " (enable elf.trailing-data to remove it, or force this pass)",
                 ))
             } else {
@@ -251,7 +281,7 @@ impl SectionPlan {
                     skips.push((pass, format!("{why}{hint}")))
                 }
                 Some((why, _)) => {
-                    forced.push((pass, why.to_string()));
+                    forced.push((pass, why));
                     drop_headers = true;
                 }
                 None => drop_headers = true,
@@ -414,6 +444,7 @@ impl Rebuild {
         } = self;
         let n = elf.shdrs.len();
         let table_len = (elf.shentsize * n as u64) as usize;
+        const SHN_ABS: u32 = 0xfff1;
         let remap = |idx: u32| -> u32 {
             if idx == 0 || idx >= SHN_LORESERVE || idx as usize >= n {
                 idx
@@ -431,15 +462,27 @@ impl Rebuild {
             );
         }
 
-        // .dynsym section indices are patched in place when the numbering changes.
+        // .dynsym section indices are patched in place when the numbering changes. A dynamic
+        // symbol defined in a removed section (rustc's `rust_metadata_*` in .rustc) becomes
+        // absolute, not undefined: the loader must still find it defined.
         let ent = if elf.wide { 24 } else { 16 };
         let shndx_at = if elf.wide { 6 } else { 14 };
-        if !drop_headers && !identity {
+        if drop_headers || !identity {
             for s in elf.shdrs.iter().filter(|s| s.sh_type == SHT_DYNSYM) {
                 for k in 0..(s.size as usize / ent) {
                     let at = (s.offset as usize).saturating_add(k * ent + shndx_at);
                     let old = u32::from(p.u16(at)?);
-                    let new = remap(old);
+                    let gone = old != 0
+                        && (old as usize) < n
+                        && old < SHN_LORESERVE
+                        && remove[old as usize];
+                    let new = if gone {
+                        SHN_ABS
+                    } else if drop_headers {
+                        old
+                    } else {
+                        remap(old)
+                    };
                     if new != old {
                         p.set_u16(at, new as u16)?;
                     }
@@ -643,6 +686,7 @@ mod tests {
             data.len(),
             &Config::preset(Preset::Default),
             Env::Unknown,
+            None,
         );
         assert!(matches!(&plan.action, Action::ZeroInPlace(s) if !s.is_empty()));
         assert!(
@@ -653,7 +697,7 @@ mod tests {
 
         let mut cfg = Config::preset(Preset::Default);
         cfg.enable("elf.trailing-data").unwrap();
-        let plan = SectionPlan::new(&elf, data.len(), &cfg, Env::Unknown);
+        let plan = SectionPlan::new(&elf, data.len(), &cfg, Env::Unknown, None);
         let Action::Rebuild(r) = &plan.action else {
             panic!("expected a rebuild: {plan:?}")
         };

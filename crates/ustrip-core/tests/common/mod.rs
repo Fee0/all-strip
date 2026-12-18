@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ustrip_core::{Config, Preset, Report};
+use ustrip_core::{Config, PASSES, Preset, Report};
 
 /// The directory the fixture build scripts write to.
 pub fn fixtures_dir() -> PathBuf {
@@ -210,4 +210,103 @@ pub fn set_subsystem(d: &[u8], subsystem: u16) -> Vec<u8> {
     let at = opt_header(d).0 + 68;
     out[at..at + 2].copy_from_slice(&subsystem.to_le_bytes());
     out
+}
+
+/// Every fixture file, then the derived inputs, in the order golden.txt lists them.
+pub fn inputs() -> Vec<(String, Vec<u8>)> {
+    let root = fixtures_dir();
+    let mut out = Vec::new();
+    for dir in ["elf", "macho", "pe"] {
+        let mut files: Vec<_> = std::fs::read_dir(root.join(dir))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.is_file())
+            .collect();
+        files.sort();
+        for f in files {
+            let name = format!("{dir}/{}", f.file_name().unwrap().to_string_lossy());
+            out.push((name, std::fs::read(&f).unwrap()));
+        }
+    }
+    out.extend(derived());
+    out
+}
+
+/// Inputs built from fixtures for layouts no fixture has: appended data and certificate tables in
+/// different orders, a fat file whose slices differ, and dylib names in a home directory.
+pub fn derived() -> Vec<(String, Vec<u8>)> {
+    let overlay = |mut d: Vec<u8>| {
+        d.extend_from_slice(b"OVERLAY-PAYLOAD-0123456789");
+        d
+    };
+    let mingw = fixture("pe/hello.exe");
+    vec![
+        ("derived/pe-mingw+sig".into(), sign(&mingw)),
+        ("derived/pe-mingw+sig+overlay".into(), overlay(sign(&mingw))),
+        ("derived/pe-mingw+overlay+sig".into(), sign(&overlay(mingw))),
+        ("derived/pe-dll+sig".into(), sign(&fixture("pe/fix.dll"))),
+        (
+            "derived/elf-hello+overlay".into(),
+            overlay(fixture("elf/hello")),
+        ),
+        (
+            "derived/elf-lib+overlay".into(),
+            overlay(fixture("elf/libfix.so")),
+        ),
+        (
+            "derived/fat-objc-x86_64+arm64".into(),
+            fat(&[
+                &as_objc(&fixture("macho/hello-x86_64")),
+                &fixture("macho/hello-aarch64"),
+            ]),
+        ),
+        (
+            "derived/macho-lib+home-id".into(),
+            rename_dylib(
+                &fixture("macho/libfix-aarch64.dylib"),
+                b"@rpath/libfix.dylib",
+                b"/Users/al/libfix.dylib",
+            ),
+        ),
+        (
+            "derived/macho-hello+home-dep".into(),
+            rename_dylib(
+                &fixture("macho/hello-aarch64"),
+                b"@rpath/libfix.dylib",
+                b"/Users/al/libfix.dylib",
+            ),
+        ),
+    ]
+}
+
+/// The presets, every pass forced at once, every pass forced alone in each non-random mode, and
+/// explicit scrub paths.
+pub fn configs() -> Vec<(String, Config)> {
+    let mut v = vec![
+        ("minimal".to_string(), Config::preset(Preset::Minimal)),
+        ("default".to_string(), Config::preset(Preset::Default)),
+        ("max".to_string(), Config::preset(Preset::Max)),
+    ];
+    let mut all = Config::empty();
+    for p in PASSES {
+        all.force(p.id).unwrap();
+    }
+    v.push(("all-forced".to_string(), all));
+    for p in PASSES {
+        let mut c = Config::empty();
+        c.force(p.id).unwrap();
+        v.push((p.id.to_string(), c));
+        for m in p.modes.iter().skip(1).filter(|m| **m != "random") {
+            let mut c = Config::empty();
+            c.force(p.id).unwrap();
+            c.set_mode(p.id, m).unwrap();
+            v.push((format!("{}={m}", p.id), c));
+        }
+    }
+    let mut c = Config::empty();
+    c.force("scrub.paths").unwrap();
+    c.add_scrub_path("/home/alice", "/src").unwrap();
+    c.add_scrub_path("C:\\Users\\alice", "").unwrap();
+    v.push(("scrub-path".to_string(), c));
+    v
 }

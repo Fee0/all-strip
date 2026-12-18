@@ -11,5 +11,6 @@ exec docker run --rm \
     -e CARGO_TARGET_DIR=/target \
     -w /src \
     rust:1-bookworm \
-    sh -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends musl >/dev/null \
+    sh -c 'apt-get update -qq \
+        && apt-get install -y -qq --no-install-recommends musl >/dev/null \
         && exec cargo test --workspace "$@"' sh "$@"

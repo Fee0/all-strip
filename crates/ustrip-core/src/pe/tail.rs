@@ -7,7 +7,7 @@
 
 use std::ops::Range;
 
-use super::parse::{Pe, SCN_MEM_DISCARDABLE, Section, coff_hdr, opt_hdr};
+use super::parse::{DIR_SECURITY, Pe, SCN_MEM_DISCARDABLE, Section, coff_hdr, opt_hdr};
 use crate::bytes::{align_up, span};
 use crate::config::Config;
 use crate::ctx::Ctx;
@@ -118,7 +118,12 @@ impl TailPlan {
         let drop_overlay = cfg.on(PassId::PeOverlay);
         let drop_symtab = syms_on && symtab.is_some();
 
-        let pieces = pieces(image_end, len, symtab.as_ref(), cert.as_ref().map(|c| &c.1));
+        let pieces = pieces(
+            data,
+            image_end,
+            symtab.as_ref(),
+            cert.as_ref().map(|c| &c.1),
+        );
         // A kept overlay (installer payload) must keep its offset: such programs locate it by
         // absolute offsets or from the end of the last section. Nothing before it moves then.
         let keep_layout = !drop_overlay
@@ -275,13 +280,15 @@ impl TailPlan {
     }
 }
 
-/// Splits everything from `image_end` to the end of the file into pieces by kind.
+/// Splits everything from `image_end` to the end of `data` into pieces by kind. The zeros that
+/// align the certificate table to 8 bytes belong to no piece: the new layout aligns it again.
 fn pieces(
+    data: &[u8],
     image_end: usize,
-    len: usize,
     symtab: Option<&Range<usize>>,
     cert: Option<&Range<usize>>,
 ) -> Vec<(Range<usize>, Piece)> {
+    let len = data.len();
     let mut marks: Vec<(usize, Piece)> = vec![(image_end, Piece::Overlay)];
     for (r, kind) in [(symtab, Piece::Symtab), (cert, Piece::Cert)] {
         if let Some(r) = r.filter(|r| r.start >= image_end) {
@@ -293,7 +300,11 @@ fn pieces(
     let mut pieces = Vec::new();
     for (k, &(start, kind)) in marks.iter().enumerate() {
         let end = marks.get(k + 1).map(|m| m.0).unwrap_or(len).min(len);
-        if start < end {
+        let cert_padding = kind == Piece::Overlay
+            && end - start < 8
+            && marks.get(k + 1).is_some_and(|m| m.1 == Piece::Cert)
+            && data[start..end].iter().all(|&b| b == 0);
+        if start < end && !cert_padding {
             pieces.push((start..end, kind));
         }
     }
@@ -306,7 +317,9 @@ fn debug_sections(pe: &Pe, data: &[u8], keep_layout: bool) -> (usize, Vec<usize>
     let mut keep_count = pe.sections.len();
     let mut by_va: Vec<usize> = (0..pe.sections.len()).collect();
     by_va.sort_by_key(|&i| pe.sections[i].va);
+    // The certificate table's entry is a file offset, not an address.
     let dirs: Vec<(u32, u32)> = (0..pe.ndirs)
+        .filter(|&i| i != DIR_SECURITY)
         .filter_map(|i| pe.dir(data, i))
         .map(|(_, r, s)| (r, s))
         .collect();
@@ -379,7 +392,7 @@ mod tests {
     #[test]
     fn pieces_split_the_tail_by_kind() {
         // Image ends at 100; symbol table 100..150, gap, certificate 160..200, then overlay.
-        let p = pieces(100, 220, Some(&(100..150)), Some(&(160..200)));
+        let p = pieces(&[0; 220], 100, Some(&(100..150)), Some(&(160..200)));
         assert_eq!(
             p,
             vec![
@@ -391,8 +404,19 @@ mod tests {
         );
         // A symbol table inside the image is not a tail piece.
         assert_eq!(
-            pieces(100, 120, Some(&(50..80)), None),
+            pieces(&[0; 120], 100, Some(&(50..80)), None),
             vec![(100..120, Piece::Overlay)]
+        );
+        // Zeros that only align the certificate table are not overlay data; anything else is.
+        let mut data = [0; 140];
+        assert_eq!(
+            pieces(&data, 98, None, Some(&(104..140))),
+            vec![(104..140, Piece::Cert)]
+        );
+        data[100] = 1;
+        assert_eq!(
+            pieces(&data, 98, None, Some(&(104..140)))[0],
+            (98..104, Piece::Overlay)
         );
     }
 }

@@ -51,7 +51,7 @@ Not reviewed: LIEF.
 - **Dylib command layout:** adopted from cctools. The name follows the 24-byte `dylib_command` (name offset 24), `cmdsize` is rounded to 4 bytes for 32-bit files and 8 for 64-bit, the padding is zero, and the timestamp and version fields are kept. LLVM always rounds to 8 bytes and never resets the name offset; arwen hard-codes offset 24.
 - **Room:** cctools grows the load commands into the header padding (up to the first non-zerofill section, keeping 16 bytes for a future signature) and refuses with "larger updated load commands do not fit" otherwise. ustrip never grows commands: a rename that does not fit in its own command is skipped and reported. Replacing a home-directory path with `@rpath/` almost always shortens the name; `@loader_path/` is 6 bytes longer and can miss on short paths.
 - **Signatures:** cctools regenerates linker-signed signatures and otherwise warns that the signature is invalid; llvm-objcopy regenerates an ad-hoc one; arwen tells the user to run `codesign`. ustrip does the same as cctools through `macho.adhoc-signature`.
-- **Function starts and data-in-code:** removed (risky) and their data zeroed.
+- **Function starts and data-in-code:** removed and their data zeroed, by default: profilers, crash tools and disassemblers read them, the loader does not, and ld64 leaves them out on request (`-no_function_starts`, `-no_data_in_code_info`). Not yet run on a Mac.
 - **Rewriting:** load commands are edited as a list and written back once into the header area, padded with zeros. `ncmds` and `sizeofcmds` are updated; nothing outside the header moves.
 
 ## Sections

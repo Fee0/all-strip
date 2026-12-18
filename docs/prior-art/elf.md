@@ -39,7 +39,18 @@ Sources read before implementing (December 2026):
 
 - **Adopted:** the same end-of-image computation and header updates. `e_shentsize` is also zeroed, so no trace of the table remains.
 - **Improvement: appended data survives.** sstrip silently drops data appended after the image (self-extracting payloads). ustrip keeps it unless `elf.trailing-data` is enabled.
-- **Improvement: shared libraries are protected.** The pass declines on shared libraries unless forced, because linkers need section headers to link against a library. A PIE executable is told apart from a library by the presence of `PT_INTERP`.
+- **Shared libraries:** glibc's and musl's loaders never read section headers, so they go from libraries too. Checked on the whole library closure of a Python and Qt 5 program, stripped in place on Debian (glibc, 129 files) and on Alpine (musl, 194 files). Linking against such a library then fails, which is not ustrip's concern: only running is. The pass declines, unless forced, where something reads them at run time: Android's linker, Qt 5's plugin loader (which reads `.qtmetadata`; a platform plugin without section headers is not found, while Qt 6 plugins load without them), rustc loading a proc-macro, and libraries whose C library is not known (an Android library without the NDK's note looks like a musl one). A PIE executable is told apart from a library by the presence of `PT_INTERP`.
+
+## Rust crate metadata (`elf.rust-metadata`)
+
+**What it is:** a Rust dylib (`--crate-type dylib`, and every proc-macro) carries its crate metadata in the unloaded `.rustc` section: item names, source file names and crate hashes. rustc reads it to compile crates against the library, and when it loads a proc-macro. Nothing reads it when a program runs. GNU strip and llvm-strip keep it, as they keep every section they do not know.
+
+**What ustrip does**
+
+- Removes `.rustc` with the other unloaded sections. Its own pass id lets it stay without keeping everything `elf.other-nonalloc` removes; while it stays, so do the section headers rustc finds it through.
+- rustc defines a dynamic symbol `rust_metadata_<crate>_<hash>` inside `.rustc`. When the section goes and the headers stay, that symbol becomes absolute (`SHN_ABS`) instead of undefined, so the loader still sees the same defined symbols.
+- Proc-macros, recognised by their exported `__rustc_proc_macro_decls_*` symbol, keep `.rustc` and their section headers.
+- Checked by `tests/docker/real-binaries.sh`: a program built against an unstripped dylib runs against the stripped one, and rustc runs with its own `librustc_driver.so` stripped.
 
 ## Notes inside segments (`elf.build-id`, `elf.package-note`, `elf.abi-note`, `elf.gnu-property`)
 
@@ -53,7 +64,7 @@ Sources read before implementing (December 2026):
 
 - **build-id:** the descriptor is replaced by a hash of the stripped output (default), zeros, or random bytes. Its length is kept.
 - **package note:** the JSON is replaced by `{}` followed by NULs, which is still a valid empty JSON object.
-- **ABI tag:** the kernel version words are zeroed. The OS word stays, so the loader's version check always passes.
+- **ABI tag:** the kernel version words are zeroed, by default. The OS word stays, so glibc's check against the running kernel always passes.
 - **GNU property:** the descriptor is zeroed and the note type changed, and `PT_GNU_PROPERTY` is turned into `PT_NULL`. This disables CET/BTI marking, so the pass is risky and off by default.
 
 ## RPATH and `.dynstr` (`elf.rpath`, `elf.dynstr-slack`)

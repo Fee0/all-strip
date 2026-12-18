@@ -296,3 +296,45 @@ fn a_stale_checksum_is_residue() {
     let (_, report) = strip_with(&fixture("pe/msvc-hello.exe"), &off);
     assert!(report.changed() && !stale(&report));
 }
+
+/// Removing a signature gives back the file as it was before signing, padding included, apart
+/// from the checksum when that is not recomputed.
+#[test]
+fn removing_a_signature_restores_the_unsigned_file() {
+    for f in ["pe/hello.exe", "pe/fix.dll"] {
+        let unsigned = fixture(f);
+        let signed = common::sign(&unsigned);
+        assert_ne!(signed.len(), unsigned.len());
+        let (out, report) = strip_with(&signed, &only(&["pe.authenticode", "pe.checksum"]));
+        assert_eq!(out.len(), unsigned.len(), "{f}: {:?}", report.changes);
+        let field = common::opt_header(&out).0 + 64;
+        assert_eq!(&out[..field], &unsigned[..field], "{f}");
+        assert_eq!(&out[field + 4..], &unsigned[field + 4..], "{f}");
+    }
+}
+
+/// A signature does not change how the rest of a file is stripped: the stripped signed file is
+/// the stripped unsigned one with the certificate table after it (the certificate's directory
+/// entry is a file offset, which once kept debug sections that seemed to hold it).
+#[test]
+fn signed_files_strip_like_unsigned_ones() {
+    for f in ["pe/hello.exe", "pe/fix.dll"] {
+        let cfg = preset(Preset::Default);
+        let (plain, _) = strip_with(&fixture(f), &cfg);
+        let (signed, report) = strip_with(&common::sign(&fixture(f)), &cfg);
+        assert!(signed.len() > plain.len(), "{f}");
+        let (opt, plus) = common::opt_header(&plain);
+        let security = opt + if plus { 112 } else { 96 } + 4 * 8;
+        let at = u32le(&signed, security) as usize;
+        assert_eq!(
+            at,
+            plain.len().next_multiple_of(8),
+            "{f}: {:?}",
+            report.changes
+        );
+        for (i, (a, b)) in plain.iter().zip(&signed).enumerate() {
+            let skip = (opt + 64..opt + 68).contains(&i) || (security..security + 8).contains(&i);
+            assert!(skip || a == b, "{f}: byte {i:#x} differs");
+        }
+    }
+}

@@ -28,7 +28,7 @@ ustrip -n --preset max app          show everything that could be removed, chang
 ustrip -e scrub.paths -o out app    also scrub home-directory paths, write to out\n  \
 ustrip --only 'pe.*' -d pe.checksum app.exe\n  \
 ustrip -m elf.build-id=zero --scrub-path /home/alice/src=/src app\n  \
-ustrip --force elf.section-headers libfoo.so\n  \
+ustrip --force elf.section-headers libfoo.so    also where ustrip is unsure they are unused\n  \
 ustrip --config ustrip.toml -e elf.rpath app\n  \
 ustrip --config ustrip.toml --deny-warnings -n app    check in CI that the policy applies\n  \
 ustrip --preset max -d pe.checksum --print-config > ustrip.toml"

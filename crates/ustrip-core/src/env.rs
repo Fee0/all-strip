@@ -3,7 +3,7 @@
 //!
 //! Most passes touch only data no loader reads, and those are safe everywhere. The few that
 //! touch what a loader reads or checks consult the environment, detected from the file itself,
-//! and decline where it would break the binary (unless the pass was enabled by its exact id).
+//! and decline where it would break the binary (unless the pass is forced).
 
 use std::fmt;
 

@@ -184,30 +184,48 @@ fn shoff_shnum(d: &[u8]) -> (u64, u16) {
     (u64le(d, 40), u16le(d, 60))
 }
 
-/// glibc's libc.so.6 has a PT_INTERP (it can be run) but is a library: linkers need its
-/// section headers, so the default preset must keep them.
+/// glibc's libc.so.6 has a PT_INTERP (it can be run) but is a library. Its loader never reads
+/// section headers, so the default preset removes them; the dynamic section stays readable.
 #[test]
-fn library_with_an_interpreter_keeps_section_headers() {
+fn glibc_library_loses_section_headers() {
     let input = fixture("elf/libinterp.so");
     let (out, report) = strip_with(&input, &preset(Preset::Default));
     assert!(report.kind.contains("shared library"), "{}", report.kind);
     assert!(
         report
-            .skipped
+            .changes
             .iter()
-            .any(|s| s.pass == "elf.section-headers")
+            .any(|c| c.pass == "elf.section-headers")
     );
-    assert_ne!(shoff_shnum(&out).1, 0);
+    assert_eq!(shoff_shnum(&out).1, 0);
     let f = object::File::parse(&*out).unwrap();
-    assert!(f.section_by_name(".dynsym").is_some());
+    assert!(f.imports().is_ok());
 }
 
-/// The .rustc section of a Rust dylib is what rustc compiles other crates against.
+/// A library that names no C library may be for Android, whose loader refuses it without
+/// section headers: the headers stay unless the pass is named.
 #[test]
-fn rust_dylib_keeps_crate_metadata() {
+fn library_for_an_unknown_loader_keeps_section_headers() {
+    let input = fixture("elf/libfix.so");
+    let (out, report) = strip_with(&input, &preset(Preset::Default));
+    assert!(
+        report
+            .skipped
+            .iter()
+            .any(|s| s.pass == "elf.section-headers" && s.reason.contains("not known"))
+    );
+    assert_ne!(shoff_shnum(&out).1, 0);
+    let (out, _) = strip_with(&input, &only(&["elf.section-headers"]));
+    assert_eq!(shoff_shnum(&out).1, 0);
+}
+
+/// Only rustc reads the crate metadata of a Rust dylib, to compile against it: default removes
+/// it, and with elf.rust-metadata off it stays with the headers rustc finds it through.
+#[test]
+fn rust_dylib_crate_metadata() {
     let input = fixture("elf/librdylib.so");
-    let before = object::File::parse(&*input).unwrap();
-    let meta = before
+    let meta = object::File::parse(&*input)
+        .unwrap()
         .section_by_name(".rustc")
         .unwrap()
         .data()
@@ -215,11 +233,85 @@ fn rust_dylib_keeps_crate_metadata() {
         .to_vec();
     for p in [Preset::Default, Preset::Max] {
         let (out, report) = strip_with(&input, &preset(p));
-        let f = object::File::parse(&*out).unwrap();
-        let kept = f.section_by_name(".rustc").expect(".rustc removed");
-        assert_eq!(kept.data().unwrap(), &meta[..]);
-        assert!(report.residue.iter().any(|r| r.what.contains(".rustc")));
+        assert!(report.changes.iter().any(|c| c.pass == "elf.rust-metadata"));
+        assert_eq!(shoff_shnum(&out).1, 0);
+        assert!(!contains(&out, &meta[..meta.len().min(64)]));
     }
+    let mut cfg = preset(Preset::Default);
+    cfg.disable("elf.rust-metadata").unwrap();
+    let (out, report) = strip_with(&input, &cfg);
+    let f = object::File::parse(&*out).unwrap();
+    assert_eq!(
+        f.section_by_name(".rustc").unwrap().data().unwrap(),
+        &meta[..]
+    );
+    assert!(report.residue.iter().any(|r| r.what.contains(".rustc")));
+    assert!(
+        report
+            .skipped
+            .iter()
+            .any(|s| s.pass == "elf.section-headers" && s.reason.contains(".rustc"))
+    );
+}
+
+/// `name` overwritten, at its first occurrence, with `with`, a prefix of the same length or
+/// shorter (the rest of the name stays, so the string table keeps its layout).
+fn rename_symbol(input: &[u8], name: &[u8], with: &[u8]) -> Vec<u8> {
+    assert!(with.len() <= name.len());
+    let at = input
+        .windows(name.len())
+        .position(|w| w == name)
+        .expect("symbol name");
+    let mut d = input.to_vec();
+    d[at..at + with.len()].copy_from_slice(with);
+    d
+}
+
+/// rustc loads a proc-macro library and reads its .rustc through the section headers; both stay
+/// by default. rustc marks proc-macros with an exported `__rustc_proc_macro_decls_*` symbol.
+#[test]
+fn proc_macro_keeps_crate_metadata_and_headers() {
+    let input = rename_symbol(
+        &fixture("elf/librdylib.so"),
+        b"rust_metadata_rdylib_972b",
+        b"__rustc_proc_macro_decls_",
+    );
+    let (out, report) = strip_with(&input, &preset(Preset::Max));
+    let f = object::File::parse(&*out).unwrap();
+    assert!(f.section_by_name(".rustc").is_some());
+    assert!(!report.changes.iter().any(|c| c.pass == "elf.rust-metadata"));
+    assert!(
+        report
+            .skipped
+            .iter()
+            .any(|s| s.pass == "elf.section-headers" && s.reason.contains("proc-macro"))
+    );
+    // Forced, the headers go, and with them .rustc, which rustc can no longer find.
+    let (out, report) = strip_with(&input, &only(&["elf.section-headers"]));
+    assert_eq!(shoff_shnum(&out).1, 0);
+    assert!(!report.skipped.iter().any(|s| s.pass == "elf.rust-metadata"));
+    assert!(!report.residue.iter().any(|r| r.what.contains(".rustc")));
+}
+
+/// Qt 5 reads a plugin's metadata through its section headers before loading it; a library that
+/// exports `qt_plugin_query_metadata` keeps them (but not a .rustc, which Qt does not read).
+#[test]
+fn qt_plugin_keeps_section_headers() {
+    let input = rename_symbol(
+        &fixture("elf/librdylib.so"),
+        b"rust_metadata_rdylib_972b",
+        b"qt_plugin_query_metadata\0",
+    );
+    let (out, report) = strip_with(&input, &preset(Preset::Max));
+    assert_ne!(shoff_shnum(&out).1, 0);
+    assert!(
+        report
+            .skipped
+            .iter()
+            .any(|s| s.pass == "elf.section-headers" && s.reason.contains("Qt"))
+    );
+    let f = object::File::parse(&*out).unwrap();
+    assert!(f.section_by_name(".rustc").is_none());
 }
 
 /// GNU ld stores the symbol name `init` inside the RPATH `$ORIGIN:/home/alice/work/init`;

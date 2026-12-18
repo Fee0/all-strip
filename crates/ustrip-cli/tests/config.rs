@@ -166,8 +166,8 @@ fn the_report_records_the_configuration() {
 
 #[test]
 fn forcing_is_reported() {
-    let input = fixtures_dir().join("bin/elf/libfix.so");
-    // Enabled by id, the pass still declines on a shared library.
+    let input = fixtures_dir().join("bin/elf/android-libfix-aarch64.so");
+    // Enabled by id, the pass still declines on Android.
     let out = ustrip(&["-n", "--only", "elf.section-headers", s(&input)]);
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("skipped  elf.section-headers"), "{text}");
@@ -177,7 +177,7 @@ fn forcing_is_reported() {
     assert!(
         text.lines().any(|l| {
             let w: Vec<_> = l.split_whitespace().collect();
-            w.starts_with(&["forced", "elf.section-headers", "shared", "library:"])
+            w.starts_with(&["forced", "elf.section-headers", "Android:"])
         }),
         "{text}"
     );
