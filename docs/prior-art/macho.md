@@ -9,7 +9,7 @@ Sources read before implementing (December 2026):
 
 - **Platforms:** LLVM `BinaryFormat/MachO.def` (platform ids, `LC_VERSION_MIN_*`), and Apple Platform Security, "App code signing process in iOS, iPadOS, tvOS, watchOS and visionOS" (December 2026).
 
-Not reviewed: LIEF.
+LIEF (Binary.cpp) removes a symbol only when no binding names it; nothing it does changes the choices below.
 
 ## Symbols (`macho.stabs`, `macho.local-symbols`, `macho.exported-symbols`)
 
@@ -22,8 +22,10 @@ Not reviewed: LIEF.
 
 - **Adopted:** the same keep rules (referenced, `REFERENCED_DYNAMICALLY`, undefined symbols) and the same index remap of the indirect symbol table, external relocations and `LC_DYSYMTAB` ranges.
 - **Improvement, no relayout:** the nlist array, indirect symbol table and string table are rewritten inside the span they already occupy. The string table is padded to fill it, so `__LINKEDIT` keeps no gaps, nothing else moves, and the code signature offset stays valid. When other data sits in that span, the tables are rewritten at their own offsets and the freed bytes zeroed.
+- **Only the names symbols use are rewritten:** the string table ends where the last name any symbol (an `N_INDR` symbol's target included, through its `n_value`) points into. Bytes after that stay, and are reported when they are not zeros: PyInstaller appends its archive to `__LINKEDIT` and grows `strsize` over it, then finds it from the end of the file.
 - **Declines** when old-style TOC or module tables, or section relocations, refer to symbol indices.
-- **`macho.exported-symbols`:** only for executables. It keeps `__mh_execute_header` and weak definitions, which are coalesced across images through the export trie, and rebuilds the export trie with the remaining names using the ld64 pre-order layout with ULEB offsets iterated to a fixed point. llvm-objcopy copies the trie unchanged, so removed exports stay visible there.
+- **`macho.local-symbols`:** `dladdr` and crash backtraces name a code address by the nearest symbol; without the locals that is the nearest exported one.
+- **`macho.exported-symbols`:** only for executables. A bundle linked with `-bundle_loader` and flat-namespace or `-undefined dynamic_lookup` images bind to the executable's exports when they load (dyld `Loader.cpp`), so such a plugin fails to load, and runtime hooks the executable defines (weak sanitizer callbacks) are ignored. It is risky for that reason. It keeps `__mh_execute_header` and weak definitions, which are coalesced across images through the export trie, and rebuilds the export trie with the remaining names using the ld64 pre-order layout with ULEB offsets iterated to a fixed point. llvm-objcopy copies the trie unchanged, so removed exports stay visible there.
 
 ## Code signature (`macho.adhoc-signature`, `macho.code-signature`)
 
@@ -41,16 +43,16 @@ Not reviewed: LIEF.
 
 ## Load commands
 
-- **`LC_UUID`:** replaced, never removed (macOS 15 needs it for local-network privacy prompts). The hash mode leaves out the UUID field and the code signature, so the value is a fixed point and a second run changes nothing.
+- **`LC_UUID`:** replaced, never removed: dyld refuses images without one, dylibs and bundles built for the Fall 2021 epoch and executables for Fall 2025 (`MachOAnalyzer.cpp`, `mach_o/Policy.cpp`), and macOS keys local network privacy on it. The `zero` mode gives every stripped program the same UUID, which TN3179 warns makes local network privacy "behave weirdly"; `hash` and `random` do not. The hash mode leaves out the UUID field and the code signature, so the value is a fixed point and a second run changes nothing.
 - **`LC_BUILD_VERSION`:** the tool entries are dropped and `ntools` set to 0. The `platform`, `minos` and `sdk` fields are kept, because dyld bases linked-on-or-after behaviour on the SDK version.
 - **Dylib commands:** timestamps are set to 2 for loads and 1 for `LC_ID_DYLIB`, the values ld64 writes.
 - **`LC_SOURCE_VERSION`:** zeroed.
-- **Absolute `LC_RPATH`:** removed (risky).
+- **Absolute `LC_RPATH`:** removed (risky), except those in the system directories (`/usr/lib/`, `/System/`, `/Library/Apple/`): Swift programs built for old systems carry `/usr/lib/swift`, which names no one.
 - **Install name (`macho.install-name`):** an absolute `LC_ID_DYLIB` outside `/usr/lib/`, `/System/` and `/Library/Apple/` becomes `@rpath/` plus the file name, or plus the path from the innermost `Name.framework/` on. This is `install_name_tool -id`. dyld finds a library through the name stored in each client, so existing clients still load it, and clients linked later need a matching rpath. The pass is risky, not tooling, because dyld4 also uses the install name at run time: when a dylib's ID differs from the path it was loaded from, a later request for exactly that ID reuses the loaded image (`JustInTimeLoader::make` sets `altInstallName`, `matchesPath` compares against it, and `Loader::getLoader` checks loaded images this way before searching rpaths). Renaming the ID moves that alias, so an image that asks for the old name no longer finds the loaded library, and one that asks for `@rpath/<name>` now does.
 - **Dependency paths (`macho.dylib-paths`, risky):** loads in a home directory become `@rpath/` or `@loader_path/` plus the same relative name. This is `install_name_tool -change`. Like `-change`, it covers the plain, weak, re-export, lazy and upward loads, but not `LC_ID_DYLIB`. A rewrite that would make two loads name the same library is skipped. In `rpath` mode an executable with no `LC_RPATH` left (after `macho.rpath`) cannot resolve the new name, so the pass declines there unless forced.
 - **Dylib command layout:** adopted from cctools. The name follows the 24-byte `dylib_command` (name offset 24), `cmdsize` is rounded to 4 bytes for 32-bit files and 8 for 64-bit, the padding is zero, and the timestamp and version fields are kept. LLVM always rounds to 8 bytes and never resets the name offset; arwen hard-codes offset 24.
 - **Room:** cctools grows the load commands into the header padding (up to the first non-zerofill section, keeping 16 bytes for a future signature) and refuses with "larger updated load commands do not fit" otherwise. ustrip never grows commands: a rename that does not fit in its own command is skipped and reported. Replacing a home-directory path with `@rpath/` almost always shortens the name; `@loader_path/` is 6 bytes longer and can miss on short paths.
-- **Signatures:** cctools regenerates linker-signed signatures and otherwise warns that the signature is invalid; llvm-objcopy regenerates an ad-hoc one; arwen tells the user to run `codesign`. ustrip does the same as cctools through `macho.adhoc-signature`.
+- **Signatures:** cctools regenerates linker-signed signatures and otherwise warns that the signature is invalid; llvm-objcopy regenerates an ad-hoc one; arwen tells the user to run `codesign`. ustrip regenerates any ad-hoc signature (cctools only linker-signed ones) through `macho.adhoc-signature`, and warns about one made with a certificate.
 - **Function starts and data-in-code:** removed and their data zeroed, by default: profilers, crash tools and disassemblers read them, the loader does not, and ld64 leaves them out on request (`-no_function_starts`, `-no_data_in_code_info`). Not yet run on a Mac.
 - **Rewriting:** load commands are edited as a list and written back once into the header area, padded with zeros. `ncmds` and `sizeofcmds` are updated; nothing outside the header moves.
 

@@ -19,14 +19,14 @@ Sources read before implementing (December 2026):
 
 **What ustrip does**
 
-- **Adopted:** locate `Rich`, read the key, search backwards for `DanS ^ key`, and zero the block together with the padding up to the PE header.
+- **Adopted:** locate `Rich`, read the key, search backwards for `DanS ^ key`, and zero the block from `DanS` through the key.
 - **Improvement:** the checksum is fixed as part of the same run (`pe.checksum`).
 
 ## DOS stub (`pe.dos-stub`)
 
 **How others do it:** lld writes its own stub ending in `mode.$` (no CR CR LF) with mostly zero DOS header fields. MSVC writes `mode.\r\r\n$` with `e_maxalloc = 0xffff` and `e_sp = 0xb8`. The stub alone therefore tells linker families apart.
 
-**What ustrip does:** writes the canonical Microsoft header fields and 64-byte stub (the most common form in the wild) and keeps `e_lfanew`.
+**What ustrip does:** writes the canonical Microsoft header fields up to the reserved words (0x1c) and the 64-byte stub (the most common form in the wild), and keeps `e_lfanew`. It does so only where the bytes at 0x40 are a linker's stub (MSVC, lld and GNU ld; Borland and Watcom) and nothing but zeros and the Rich header follows them: a program may keep its own data there. Old Inno Setup keeps "Inno" and an offset at 0x30, in the reserved words, and Wine marks its builtin DLLs with text at 0x40. Anything else is left as it is and the pass is reported as skipped.
 
 ## Timestamps (`pe.timestamp`, `pe.dir-timestamps`)
 
@@ -69,7 +69,8 @@ Sources read before implementing (December 2026):
 
 **What ustrip does**
 
-- Resolves long section names (`/4` refers to the COFF string table) before the table is dropped.
+- Resolves long section names (`/4` refers to the COFF string table) before the table is dropped, and replaces each kept one by its first 8 bytes. Windows never reads section names, but a program reading its own file may: Go's `debug/pe` (`buildinfo.ReadFile(os.Executable())`) refuses a name it cannot resolve. llvm-objcopy writes a new string table holding only the section names instead.
+- `.gnu_debuglink` (the name and CRC of a separate debug file) goes with the debug sections.
 - Removes trailing discardable `.debug_*` sections: their headers are removed, `NumberOfSections` and `SizeOfImage` are reduced, and the raw data is cut.
 - Debug sections that are not trailing are zeroed in place, because removing them would move other sections.
 - Clears `PointerToSymbolTable` and `NumberOfSymbols`.
@@ -96,6 +97,8 @@ Sources read before implementing (December 2026):
 
 **Overlay:** the bytes after the last section's raw data that are not the certificate table. stripcert and UPX document that removing them breaks installers, so the pass is risky.
 
+**NSIS installers** (Source/exehead/fileform.c `loadHeaders`, exec.c `EW_WRITEUNINSTALLER`, build.cpp, NSIS master, December 2026) find their first header (flags, `0xDEADBEEF`, `NullsoftInst`) at a 512-byte boundary and, unless built with `CRCCheck off`, check a CRC-32 over the file from offset 512 to the end of their data. The uninstaller an installer writes is its own file up to that header, with the uninstaller icons patched in, followed by data whose CRC the compiler took over that code as it was built. Refreshing the installer's CRC would therefore not be enough: every uninstaller it writes would fail its check. So on such an installer every pass that edits past offset 512 is held (a forced one goes ahead), the header passes run when the section table starts before offset 512, and `pe.overlay` is held too. Checked with an installer built by makensis 3: the default preset broke it before (exit code 2, the integrity check); now it installs, and its uninstaller uninstalls.
+
 **Version resource**
 
 - rcedit can only set version resources; no surveyed tool deletes them.
@@ -111,9 +114,9 @@ The way to change a base is the one Cygwin's `rebase`, `editbin /REBASE` and the
 - add the delta to every `IMAGE_REL_BASED_HIGHLOW`/`DIR64` target listed in `.reloc`;
 - then set `ImageBase`.
 
-These sources were not re-read for this note. The fixture test checks each relocation target against the delta, and run-equivalence loads the rebased `fix.dll` from `hello.exe`.
+The fixture test checks each relocation target against the delta, and run-equivalence loads the rebased `fix.dll` from `hello.exe`.
 
-ustrip moves DLLs to MSVC's default base: `0x180000000` for PE32+, `0x10000000` for PE32. Unless the pass is forced, it declines when the base can matter:
+ustrip moves every DLL off MSVC's default base to it, whatever chose the base: `0x180000000` for PE32+ DLLs based above 4 GB, `0x10000000` for the rest. Windows keeps an ASLR DLL on the side of 4 GB its preferred base is on, and a 64-bit DLL based below may hold 32-bit absolute pointers (HIGHLOW relocations), which a base above 4 GB would truncate. ReactOS's `LdrRelocateImageWithBias` (image.c) applies HIGHLOW and DIR64 as ustrip does. Unless the pass is forced, it declines when the base can matter:
 
 - non-ASLR DLLs;
 - DLLs that import `cygwin1.dll` or `msys-2.0.dll`, because fork() relies on their distinct bases, which is why Cygwin ships `rebaseall`.
@@ -130,4 +133,4 @@ Images with stripped relocations or other relocation kinds are always left alone
 - **`FORCE_INTEGRITY`** (DllCharacteristics 0x80, "Code Integrity checks are enforced"): the same warning on any subsystem.
 - **UEFI:** EDK2's loader reads neither the checksum nor anything ustrip zeroes. It skips a debug directory whose RVA is 0 and reads only CodeView entries. With Secure Boot on, `DxeImageVerificationLib` refuses an image whose signature fails, so the warning names Secure Boot.
 - **Declining is no help:** a changed image's signature is invalid whether it is kept or removed, and unlike Mach-O's ad-hoc signatures there is nothing ustrip can refresh. So `pe.authenticode` warns rather than declines.
-- **Not checked:** the .NET strong-name hash, and whether native programs other than drivers (smss.exe) are verified the same way. None of this was run on Windows in kernel mode or under UEFI.
+- **Not checked:** the .NET strong-name hash (a strong-named assembly whose hash no longer matches may be refused where strong names are verified), and whether native programs other than drivers (smss.exe) are verified the same way. None of this was run on Windows in kernel mode or under UEFI.
