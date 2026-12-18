@@ -310,3 +310,19 @@ pub fn configs() -> Vec<(String, Config)> {
     v.push(("scrub-path".to_string(), c));
     v
 }
+
+/// Every pass with a `random` mode in that mode, forced alone and within the max preset. Their
+/// outputs differ per run, so `configs()` leaves them out.
+pub fn random_configs() -> Vec<(String, Config)> {
+    let mut v = Vec::new();
+    for p in PASSES.iter().filter(|p| p.modes.contains(&"random")) {
+        let mut alone = Config::empty();
+        alone.force(p.id).unwrap();
+        alone.set_mode(p.id, "random").unwrap();
+        v.push((format!("{}=random", p.id), alone));
+        let mut max = Config::preset(Preset::Max);
+        max.set_mode(p.id, "random").unwrap();
+        v.push((format!("max+{}=random", p.id), max));
+    }
+    v
+}

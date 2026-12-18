@@ -1,0 +1,60 @@
+name: Extended
+
+# Slower checks that need root, Docker or real installed programs, which the CI workflow leaves
+# out: the Linux suite as root with no test allowed to skip itself, and the scripts that strip
+# real distribution binaries and compare two users' builds. Weekly, on demand, and on pull
+# requests that change the scripts or this workflow.
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/extended.yml
+      - tests/docker/**
+      - tests/windows/**
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      # As root, so the owner and set-user-ID test runs; a test that would skip itself fails.
+      - name: Tests as root, none skipped
+        run: sh tests/docker/test-linux.sh
+        env:
+          ALL_STRIP_REQUIRE_ALL: "1"
+      # System tools, the Rust toolchain, a Rust dylib and a Python and Qt program's libraries.
+      # Also builds the release binary that the privacy check uses.
+      - name: Real binaries
+        if: ${{ !cancelled() }}
+        run: >-
+          docker run --rm -v "$PWD:/src:ro"
+          -v all-strip-cargo-registry:/usr/local/cargo/registry
+          -v all-strip-linux-target:/target -e CARGO_TARGET_DIR=/target -w /src
+          rust:1-bookworm sh tests/docker/real-binaries.sh
+      # The fixture toolchains image includes the Android NDK, which takes disk space.
+      - name: Free disk space
+        if: ${{ !cancelled() }}
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Fixture toolchains image
+        if: ${{ !cancelled() }}
+        run: docker build -t all-strip-fixtures -f tests/docker/fixtures.Dockerfile tests/docker
+      - name: Privacy diff
+        if: ${{ !cancelled() }}
+        run: >-
+          docker run --rm -v "$PWD:/src:ro" -v all-strip-linux-target:/target
+          all-strip-fixtures sh /src/tests/docker/privacy-diff.sh
+
+  # System32 tools, Git with its DLLs, cargo, and rustc with rustc_driver.dll.
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\real-binaries.ps1

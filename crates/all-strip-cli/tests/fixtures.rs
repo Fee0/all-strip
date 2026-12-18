@@ -2,7 +2,7 @@
 //!
 //! - Every fixture is stripped with each preset and with each pass alone; stripping must succeed
 //!   (the core validates every output) and a second run with the same settings must change
-//!   nothing.
+//!   nothing, except in the random modes, which draw a new ID each run.
 //! - Fixtures for the current host (chosen by its OS and architecture) are executed before and
 //!   after stripping; stdout and the exit code must be identical, and stderr too unless a
 //!   diagnostic or risky pass ran. Every such fixture must be run at least once, and a missing
@@ -17,7 +17,7 @@ use std::process::Command;
 mod common;
 
 use all_strip_core::{Config, PASSES, Preset, Target};
-use common::{fixtures_dir as root, scratch};
+use common::{fixtures_dir as root, scratch, skip};
 
 struct Fixture {
     path: String,
@@ -119,9 +119,8 @@ fn variants(target: Target) -> Vec<(String, Config, bool)> {
         .iter()
         .filter(|p| p.target == target || p.target == Target::Any)
     {
-        // The pass alone in each mode but the random ones, whose output differs per run.
-        let modes = p.modes.iter().copied().filter(|m| *m != "random");
-        for mode in std::iter::once(None).chain(modes.skip(1).map(Some)) {
+        // The pass alone in each mode.
+        for mode in std::iter::once(None).chain(p.modes.iter().copied().skip(1).map(Some)) {
             let mut c = Config::empty();
             c.force(p.id).unwrap();
             // Any edit invalidates an ad-hoc signature, which Apple silicon enforces; keep the
@@ -150,6 +149,11 @@ const LOAD_PATH_MODES: &[&str] = &[
     "macho.rpath=remove",
     "macho.dylib-paths=loader-path",
 ];
+
+/// A random mode draws a new ID on every run, so its output is never a fixed point.
+fn is_random(variant: &str) -> bool {
+    variant.ends_with("=random")
+}
 
 /// Pass/fixture combinations that are expected to stop the program from running.
 fn expected_to_break(pass: &str, f: &Fixture) -> bool {
@@ -209,6 +213,9 @@ fn every_fixture_strips_and_is_idempotent() {
         for (name, cfg, _) in variants(f.target()) {
             let (out, report) = all_strip_core::strip(&input, &cfg)
                 .unwrap_or_else(|e| panic!("{} [{name}] failed: {e}", f.path));
+            if is_random(&name) {
+                continue;
+            }
             let (again, report2) = all_strip_core::strip(&out, &cfg)
                 .unwrap_or_else(|e| panic!("{} [{name}] second run failed: {e}", f.path));
             assert!(
@@ -231,7 +238,7 @@ fn runnable_fixtures_behave_identically() {
         .filter(|f| hosts.contains(&f.host.as_str()))
         .collect();
     if runnable.is_empty() {
-        eprintln!("no fixtures for this host; run-equivalence not checked");
+        skip("no fixtures for this host, so run-equivalence is not checked");
         return;
     }
     if hosts.contains(&"linux-x86_64-musl") {

@@ -27,7 +27,7 @@ use std::fmt::Display;
 use std::ops::Range;
 
 use all_strip_core::{Config, Report};
-use common::{configs, inputs};
+use common::{configs, inputs, random_configs};
 
 /// ELF passes that remove sections: the section indices in .dynsym and, where the section
 /// header table is mapped (Go), the table itself change with them.
@@ -510,23 +510,22 @@ fn check_input(name: &str, input: &[u8], configs: &[(String, Config)]) -> Vec<St
     problems
 }
 
-#[test]
-fn only_documented_loader_data_changes() {
-    let configs = configs();
+/// The problems of every input under every config in `configs`.
+fn check_all(configs: &[(String, Config)]) -> Vec<String> {
     let inputs = inputs();
-    let problems: Vec<String> = std::thread::scope(|s| {
+    std::thread::scope(|s| {
         let handles: Vec<_> = inputs
             .iter()
-            .map(|(name, input)| s.spawn(|| check_input(name, input, &configs)))
+            .map(|(name, input)| s.spawn(|| check_input(name, input, configs)))
             .collect();
         handles
             .into_iter()
             .flat_map(|h| h.join().unwrap())
             .collect()
-    });
-    if let Some(path) = std::env::var_os("ALL_STRIP_LOADER_DUMP") {
-        std::fs::write(path, problems.join("\n")).unwrap();
-    }
+    })
+}
+
+fn assert_none(problems: &[String]) {
     assert!(
         problems.is_empty(),
         "{} problems:\n{}",
@@ -538,6 +537,21 @@ fn only_documented_loader_data_changes() {
             .collect::<Vec<_>>()
             .join("\n")
     );
+}
+
+#[test]
+fn only_documented_loader_data_changes() {
+    let problems = check_all(&configs());
+    if let Some(path) = std::env::var_os("ALL_STRIP_LOADER_DUMP") {
+        std::fs::write(path, problems.join("\n")).unwrap();
+    }
+    assert_none(&problems);
+}
+
+/// The same for the random modes, which the golden matrix leaves out.
+#[test]
+fn random_modes_change_only_documented_loader_data() {
+    assert_none(&check_all(&random_configs()));
 }
 
 /// The views of every input parse, and cover what the check relies on.

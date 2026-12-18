@@ -9,7 +9,7 @@ use std::process::Command;
 
 mod common;
 
-use common::{fixtures_dir, scratch};
+use common::{fixtures_dir, scratch, skip};
 
 fn fixture() -> Vec<u8> {
     fs::read(fixtures_dir().join("bin/elf/hello")).unwrap()
@@ -76,7 +76,7 @@ fn extended_attributes_are_kept() {
     let f = d.join("bin");
     fs::write(&f, fixture()).unwrap();
     if xattr::set(&f, "user.all-strip-test", b"kept").is_err() {
-        eprintln!("file system without user extended attributes; skipping");
+        skip("file system without user extended attributes");
         return;
     }
     assert!(all_strip(&[&f]).status.success());
@@ -88,14 +88,14 @@ fn extended_attributes_are_kept() {
     let _ = fs::remove_dir_all(&d);
 }
 
-/// Owner and set-user-ID bit (needs root, as in the Docker test container).
+/// Owner and set-user-ID bit (needs root, as in the Docker test job).
 #[test]
 fn owner_and_mode_are_kept() {
     let d = scratch("owner");
     let f = d.join("bin");
     fs::write(&f, fixture()).unwrap();
     if fs::metadata(&f).unwrap().uid() != 0 {
-        eprintln!("not root; skipping");
+        skip("not root");
         return;
     }
     std::os::unix::fs::chown(&f, Some(65534), Some(65534)).unwrap();
@@ -105,5 +105,32 @@ fn owner_and_mode_are_kept() {
     assert_ne!(fs::read(&f).unwrap(), fixture());
     assert_eq!((m.uid(), m.gid()), (65534, 65534));
     assert_eq!(m.permissions().mode() & 0o7777, 0o4750);
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// A read-only file is replaced by renaming over it, keeps its mode, and leaves no temporary
+/// file. (Windows refuses instead; see `inplace_windows.rs`.)
+#[test]
+fn read_only_file_is_stripped_and_stays_read_only() {
+    let d = scratch("readonly");
+    let f = d.join("bin");
+    fs::write(&f, fixture()).unwrap();
+    fs::set_permissions(&f, fs::Permissions::from_mode(0o555)).unwrap();
+    let out = all_strip(&[&f]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_ne!(fs::read(&f).unwrap(), fixture());
+    assert_eq!(
+        fs::metadata(&f).unwrap().permissions().mode() & 0o7777,
+        0o555
+    );
+    let left: Vec<_> = fs::read_dir(&d)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["bin"]);
     let _ = fs::remove_dir_all(&d);
 }
