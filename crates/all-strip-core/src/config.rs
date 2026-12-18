@@ -181,34 +181,23 @@ impl Config {
         &self.scrub_paths
     }
 
-    /// Whether the pass with this id is enabled (false for unknown ids).
-    pub fn is_enabled(&self, id: &str) -> bool {
-        PassId::from_id(id).is_some_and(|p| self.on(p))
-    }
-
-    /// Whether the pass with this id is forced (false for unknown ids).
-    pub fn is_forced(&self, id: &str) -> bool {
-        PassId::from_id(id).is_some_and(|p| self.forced.contains(&p))
-    }
-
-    /// The configured mode of a pass, or its default mode ("" for passes without modes).
-    pub fn mode(&self, id: &str) -> &'static str {
-        let Some(p) = PassId::from_id(id) else {
-            return "";
-        };
-        let names = p.info().modes;
-        names
-            .get(self.modes.get(&p).copied().unwrap_or(0))
-            .copied()
-            .unwrap_or("")
-    }
-
-    pub(crate) fn on(&self, pass: PassId) -> bool {
+    /// Whether `pass` is enabled.
+    pub fn is_enabled(&self, pass: PassId) -> bool {
         self.enabled.contains(&pass)
     }
 
-    pub(crate) fn forced(&self, pass: PassId) -> bool {
+    /// Whether `pass` is forced.
+    pub fn is_forced(&self, pass: PassId) -> bool {
         self.forced.contains(&pass)
+    }
+
+    /// The configured mode of `pass`, or its default mode ("" for passes without modes).
+    pub fn mode(&self, pass: PassId) -> &'static str {
+        let names = pass.info().modes;
+        names
+            .get(self.modes.get(&pass).copied().unwrap_or(0))
+            .copied()
+            .unwrap_or("")
     }
 
     /// The configured mode of the pass that `M` belongs to.
@@ -224,14 +213,14 @@ mod tests {
     #[test]
     fn presets_follow_risk() {
         let min = Config::preset(Preset::Minimal);
-        assert!(min.is_enabled("pe.rich-header"));
-        assert!(!min.is_enabled("elf.build-id"));
+        assert!(min.is_enabled(PassId::PeRichHeader));
+        assert!(!min.is_enabled(PassId::ElfBuildId));
         let def = Config::default();
-        assert!(def.is_enabled("elf.build-id"));
-        assert!(!def.is_enabled("scrub.paths"));
+        assert!(def.is_enabled(PassId::ElfBuildId));
+        assert!(!def.is_enabled(PassId::ScrubPaths));
         let max = Config::preset(Preset::Max);
-        assert!(max.is_enabled("scrub.paths"));
-        assert!(!max.is_forced("scrub.paths"));
+        assert!(max.is_enabled(PassId::ScrubPaths));
+        assert!(!max.is_forced(PassId::ScrubPaths));
     }
 
     #[test]
@@ -240,24 +229,24 @@ mod tests {
         // Enabling never overrides the passes' own safety checks, by wildcard or by id;
         // forcing does.
         c.enable("pe.*").unwrap();
-        assert!(c.is_enabled("pe.version-info") && !c.is_forced("pe.version-info"));
+        assert!(c.is_enabled(PassId::PeVersionInfo) && !c.is_forced(PassId::PeVersionInfo));
         c.enable("pe.overlay").unwrap();
-        assert!(c.is_enabled("pe.overlay") && !c.is_forced("pe.overlay"));
+        assert!(c.is_enabled(PassId::PeOverlay) && !c.is_forced(PassId::PeOverlay));
         c.force("pe.overlay").unwrap();
-        assert!(c.is_enabled("pe.overlay") && c.is_forced("pe.overlay"));
+        assert!(c.is_enabled(PassId::PeOverlay) && c.is_forced(PassId::PeOverlay));
         assert!(matches!(c.force("pe.*"), Err(Error::Config(_))));
         assert!(matches!(c.force("nope"), Err(Error::UnknownPass(_))));
         c.disable("pe.*").unwrap();
-        assert!(!c.is_enabled("pe.overlay") && !c.is_forced("pe.overlay"));
+        assert!(!c.is_enabled(PassId::PeOverlay) && !c.is_forced(PassId::PeOverlay));
         assert!(matches!(c.enable("nope.*"), Err(Error::UnknownPass(_))));
         // Only `*` is a wildcard.
         assert!(matches!(c.enable("pe.overla?"), Err(Error::UnknownPass(_))));
-        assert_eq!(c.mode("elf.build-id"), "hash");
+        assert_eq!(c.mode(PassId::ElfBuildId), "hash");
         c.set_mode("elf.build-id", "zero").unwrap();
-        assert_eq!(c.mode("elf.build-id"), "zero");
+        assert_eq!(c.mode(PassId::ElfBuildId), "zero");
         assert!(c.set_mode("elf.build-id", "bogus").is_err());
         assert!(c.add_scrub_path("/a", "/abc").is_err());
         c.add_scrub_path("/home/alice", "/src").unwrap();
-        assert!(!c.is_enabled("scrub.paths"));
+        assert!(!c.is_enabled(PassId::ScrubPaths));
     }
 }

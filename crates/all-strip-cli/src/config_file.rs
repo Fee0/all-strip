@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use all_strip_core::{Config, PASSES, Preset, Result as CoreResult};
+use all_strip_core::{Config, PassId, Preset, Result as CoreResult};
 use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -243,15 +243,15 @@ fn decode(bytes: &[u8]) -> Result<String, String> {
 /// passes that run, where they differ from the default, and scrub paths while scrub.paths runs:
 /// settings that do nothing would be warned about when the file is read.
 pub fn effective(cfg: &Config) -> ConfigFile {
-    let ids = |keep: &dyn Fn(&str) -> bool| -> Vec<String> {
-        PASSES
+    let ids = |keep: &dyn Fn(PassId) -> bool| -> Vec<String> {
+        PassId::ALL
             .iter()
-            .map(|p| p.id)
-            .filter(|id| keep(id))
-            .map(String::from)
+            .copied()
+            .filter(|&p| keep(p))
+            .map(|p| p.as_str().to_string())
             .collect()
     };
-    let scrub_path = if cfg.is_enabled("scrub.paths") {
+    let scrub_path = if cfg.is_enabled(PassId::ScrubPaths) {
         cfg.scrub_paths()
             .iter()
             .map(|s| ScrubPathEntry {
@@ -266,11 +266,12 @@ pub fn effective(cfg: &Config) -> ConfigFile {
         version: Some(VERSION),
         only: Some(ids(&|id| cfg.is_enabled(id))),
         force: ids(&|id| cfg.is_forced(id)),
-        modes: PASSES
+        modes: PassId::ALL
             .iter()
-            .filter(|p| cfg.is_enabled(p.id))
-            .filter(|p| p.modes.first().is_some_and(|d| cfg.mode(p.id) != *d))
-            .map(|p| (p.id.to_string(), cfg.mode(p.id).to_string()))
+            .copied()
+            .filter(|&p| cfg.is_enabled(p))
+            .filter(|&p| p.info().modes.first().is_some_and(|d| cfg.mode(p) != *d))
+            .map(|p| (p.as_str().to_string(), cfg.mode(p).to_string()))
             .collect(),
         scrub_path,
         ..ConfigFile::default()
@@ -316,25 +317,15 @@ mod tests {
     }
 
     fn assert_same(a: &Config, b: &Config, case: &str) {
-        for p in PASSES {
-            assert_eq!(
-                a.is_enabled(p.id),
-                b.is_enabled(p.id),
-                "{case}: {} enabled",
-                p.id
-            );
-            assert_eq!(
-                a.is_forced(p.id),
-                b.is_forced(p.id),
-                "{case}: {} forced",
-                p.id
-            );
+        for &p in PassId::ALL {
+            assert_eq!(a.is_enabled(p), b.is_enabled(p), "{case}: {p} enabled");
+            assert_eq!(a.is_forced(p), b.is_forced(p), "{case}: {p} forced");
             // The mode of a pass that is off does nothing, and is not printed.
-            if a.is_enabled(p.id) {
-                assert_eq!(a.mode(p.id), b.mode(p.id), "{case}: {} mode", p.id);
+            if a.is_enabled(p) {
+                assert_eq!(a.mode(p), b.mode(p), "{case}: {p} mode");
             }
         }
-        if a.is_enabled("scrub.paths") {
+        if a.is_enabled(PassId::ScrubPaths) {
             assert_eq!(a.scrub_paths(), b.scrub_paths(), "{case}: scrub paths");
         }
     }
@@ -427,64 +418,66 @@ mod tests {
             &["-e", "elf.section-headers"],
             Some(r#"enable = ["macho.code-signature"]"#),
         );
-        assert!(c.is_enabled("elf.section-headers") && !c.is_forced("elf.section-headers"));
-        assert!(c.is_enabled("macho.code-signature") && !c.is_forced("macho.code-signature"));
+        assert!(c.is_enabled(PassId::ElfSectionHeaders) && !c.is_forced(PassId::ElfSectionHeaders));
+        assert!(
+            c.is_enabled(PassId::MachoCodeSignature) && !c.is_forced(PassId::MachoCodeSignature)
+        );
         let c = build(
             &["--force", "elf.section-headers"],
             Some(r#"force = ["pe.image-base"]"#),
         );
-        assert!(c.is_forced("elf.section-headers") && c.is_forced("pe.image-base"));
+        assert!(c.is_forced(PassId::ElfSectionHeaders) && c.is_forced(PassId::PeImageBase));
     }
 
     #[test]
     fn flags_apply_in_order() {
         let c = build(&["-d", "*", "-e", "elf.symtab"], None);
-        assert!(c.is_enabled("elf.symtab") && !c.is_enabled("elf.debug"));
+        assert!(c.is_enabled(PassId::ElfSymtab) && !c.is_enabled(PassId::ElfDebug));
         let c = build(
             &["-e", "pe.overlay", "-d", "pe.*", "-e", "pe.checksum"],
             None,
         );
-        assert!(!c.is_enabled("pe.overlay") && c.is_enabled("pe.checksum"));
+        assert!(!c.is_enabled(PassId::PeOverlay) && c.is_enabled(PassId::PeChecksum));
         let c = build(&["--scrub-path", "/home/a", "-d", "scrub.paths"], None);
-        assert!(!c.is_enabled("scrub.paths"));
+        assert!(!c.is_enabled(PassId::ScrubPaths));
         let c = build(&["--force", "pe.overlay", "-d", "pe.*"], None);
-        assert!(!c.is_enabled("pe.overlay") && !c.is_forced("pe.overlay"));
+        assert!(!c.is_enabled(PassId::PeOverlay) && !c.is_forced(PassId::PeOverlay));
     }
 
     #[test]
     fn the_file_applies_the_most_specific_entry() {
         // Written in either order, an exact id beats a pattern.
         let c = build(&[], Some("disable = [\"*\"]\nenable = [\"elf.symtab\"]\n"));
-        assert!(c.is_enabled("elf.symtab") && !c.is_enabled("elf.debug"));
+        assert!(c.is_enabled(PassId::ElfSymtab) && !c.is_enabled(PassId::ElfDebug));
         let c = build(
             &[],
             Some("enable = [\"pe.*\"]\ndisable = [\"pe.checksum\"]\n"),
         );
-        assert!(c.is_enabled("pe.overlay") && !c.is_enabled("pe.checksum"));
+        assert!(c.is_enabled(PassId::PeOverlay) && !c.is_enabled(PassId::PeChecksum));
         // Forcing beats a disabling pattern.
         let c = build(
             &[],
             Some("disable = [\"macho.*\"]\nforce = [\"macho.code-signature\"]\n"),
         );
-        assert!(c.is_forced("macho.code-signature") && !c.is_enabled("macho.uuid"));
+        assert!(c.is_forced(PassId::MachoCodeSignature) && !c.is_enabled(PassId::MachoUuid));
     }
 
     #[test]
     fn flags_apply_on_top_of_the_file() {
         // A flag beats the file where they disagree.
         let c = build(&["-e", "elf.rpath"], Some(r#"disable = ["elf.rpath"]"#));
-        assert!(c.is_enabled("elf.rpath"));
+        assert!(c.is_enabled(PassId::ElfRpath));
         let c = build(&["-d", "elf.rpath"], Some(r#"enable = ["elf.rpath"]"#));
-        assert!(!c.is_enabled("elf.rpath"));
+        assert!(!c.is_enabled(PassId::ElfRpath));
         let c = build(
             &["-m", "elf.build-id=random"],
             Some("[modes]\n\"elf.build-id\" = \"zero\"\n"),
         );
-        assert_eq!(c.mode("elf.build-id"), "random");
+        assert_eq!(c.mode(PassId::ElfBuildId), "random");
         // The file's starting set is used unless a flag replaces it.
-        assert!(build(&[], Some(r#"preset = "max""#)).is_enabled("go.buildinfo"));
+        assert!(build(&[], Some(r#"preset = "max""#)).is_enabled(PassId::GoBuildinfo));
         let c = build(&["--preset", "minimal"], Some(r#"only = ["go.*"]"#));
-        assert!(c.is_enabled("pe.rich-header") && !c.is_enabled("go.buildid"));
+        assert!(c.is_enabled(PassId::PeRichHeader) && !c.is_enabled(PassId::GoBuildid));
         // Scrub paths from both are kept, the file's first.
         let c = build(
             &["--scrub-path", "/home/bob"],
@@ -500,13 +493,13 @@ mod tests {
                     [modes]\n\"pe.timestamp\" = \"zero\"\n\
                     [[scrub-path]]\nfrom = \"/home/alice\"\n";
         let c = build(&["--only", "pe.*"], Some(file));
-        assert!(c.is_enabled("pe.overlay") && !c.is_enabled("elf.rpath"));
-        assert!(!c.is_forced("pe.image-base") && !c.is_enabled("scrub.paths"));
+        assert!(c.is_enabled(PassId::PeOverlay) && !c.is_enabled(PassId::ElfRpath));
+        assert!(!c.is_forced(PassId::PeImageBase) && !c.is_enabled(PassId::ScrubPaths));
         // Modes and scrub paths stay, for when the flags turn their passes on.
-        assert_eq!(c.mode("pe.timestamp"), "zero");
+        assert_eq!(c.mode(PassId::PeTimestamp), "zero");
         assert_eq!(c.scrub_paths().len(), 1);
         let c = build(&["--preset", "minimal", "-e", "scrub.paths"], Some(file));
-        assert!(!c.is_enabled("elf.rpath") && c.is_enabled("scrub.paths"));
+        assert!(!c.is_enabled(PassId::ElfRpath) && c.is_enabled(PassId::ScrubPaths));
         assert_eq!(c.scrub_paths().len(), 1);
         // The replaced selection is still checked.
         for bad in [

@@ -54,7 +54,7 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn on(&self, pass: PassId) -> bool {
-        self.cfg.on(pass) && !self.scope.held.contains(&pass)
+        self.cfg.is_enabled(pass) && !self.scope.held.contains(&pass)
     }
 
     /// Turns `pass` off for the rest of this image, because of something about the whole image
@@ -72,7 +72,7 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn forced(&self, pass: PassId) -> bool {
-        self.cfg.forced(pass)
+        self.cfg.is_forced(pass)
     }
 
     /// Decides a pass's own check: with `reason` set the pass would decline. A forced pass
@@ -151,7 +151,11 @@ impl<'a> Ctx<'a> {
     /// what enabling it costs.
     pub fn kept(&mut self, pass: PassId, what: impl Into<String>, note: Option<&str>) {
         // A held pass is on already; only forcing it helps.
-        let verb = if self.cfg.on(pass) { "force" } else { "enable" };
+        let verb = if self.cfg.is_enabled(pass) {
+            "force"
+        } else {
+            "enable"
+        };
         let why = match note {
             Some(n) => format!("kept ({verb} {pass}; {n})"),
             None => format!("kept ({verb} {pass})"),

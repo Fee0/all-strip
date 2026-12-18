@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use all_strip_core::{Config, PASSES, Preset};
+use all_strip_core::{Config, PassId, Preset};
 use clap::{ArgMatches, CommandFactory, FromArgMatches, Parser, ValueEnum};
 use serde::{Deserialize, Serialize};
 
@@ -295,7 +295,7 @@ pub fn merge(cli: &Cli, file: Option<(&str, &ConfigFile)>) -> Result<Built, Stri
     }
     cfg.set_validate(!cli.no_validate);
 
-    if PASSES.iter().all(|p| !cfg.is_enabled(p.id)) {
+    if PassId::ALL.iter().all(|&p| !cfg.is_enabled(p)) {
         return Err("no passes are enabled".into());
     }
     // Settings that do nothing because their pass is off. The file's are not mentioned when
@@ -309,13 +309,13 @@ pub fn merge(cli: &Cli, file: Option<(&str, &ConfigFile)>) -> Result<Built, Stri
     moded.sort_unstable();
     moded.dedup();
     for id in moded {
-        if !cfg.is_enabled(id) {
+        if PassId::from_id(id).is_some_and(|p| !cfg.is_enabled(p)) {
             warnings.push(format!("the mode of {id} has no effect: the pass is off"));
         }
     }
     let scrubbing = !cli.scrub_path.is_empty()
         || (file_selects && file.is_some_and(|(_, f)| !f.scrub_path.is_empty()));
-    if scrubbing && !cfg.is_enabled("scrub.paths") {
+    if scrubbing && !cfg.is_enabled(PassId::ScrubPaths) {
         warnings.push("the scrub paths have no effect: scrub.paths is off".into());
     }
     Ok(Built {

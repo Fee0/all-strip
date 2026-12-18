@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Display;
 use std::ops::Range;
 
-use all_strip_core::{Config, Report};
+use all_strip_core::{Config, PassId, Report};
 use common::{configs, inputs, random_configs};
 
 /// ELF passes that remove sections: the section indices in .dynsym and, where the section
@@ -451,7 +451,7 @@ fn honesty(input: &[u8], out: &[u8], report: &Report, cfg: &Config) -> Vec<Strin
         ));
     }
     for c in &report.changes {
-        if !cfg.is_enabled(c.pass.as_str()) {
+        if !cfg.is_enabled(c.pass) {
             p.push(format!(
                 "change by disabled pass {}: {}",
                 c.pass.as_str(),
@@ -468,7 +468,7 @@ fn signature(a: &View, b: &View, report: &Report, cfg: &Config) -> Option<String
     if a.signed != Some(true) || b.signed != Some(false) {
         return None;
     }
-    if cfg.is_enabled("macho.adhoc-signature") {
+    if cfg.is_enabled(PassId::MachoAdhocSignature) {
         Some("the code signature no longer matches the code".to_string())
     } else if !report.warnings.iter().any(|w| w.contains("signature")) {
         Some("the code signature is invalid, and no warning says so".to_string())

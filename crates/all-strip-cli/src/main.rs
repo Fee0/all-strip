@@ -11,7 +11,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 
-use all_strip_core::Config;
+use all_strip_core::{Config, PassId};
 use args::{Built, Cli, ReportFormat, build_config};
 use clap::CommandFactory;
 use inputs::Input;
@@ -182,7 +182,7 @@ fn unmatched_scrub_paths(cfg: &Config, entries: &[FileEntry]) -> Vec<String> {
             FileEntry::Failed { .. } => None,
         })
         .collect();
-    if reports.is_empty() || !cfg.is_enabled("scrub.paths") {
+    if reports.is_empty() || !cfg.is_enabled(PassId::ScrubPaths) {
         return Vec::new();
     }
     let mut out: Vec<String> = Vec::new();
