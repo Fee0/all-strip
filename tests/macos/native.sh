@@ -120,6 +120,11 @@ for tool in jq xz zstd pkg-config; do
     cp -L "$p" "$d/$tool"
     printf '#!/bin/sh\nexec "$(dirname "$0")/%s" --version\n' "$tool" >"$d/run.sh"
     chmod +x "$d/run.sh"
+    # A program that finds its libraries relative to the Homebrew prefix cannot run from a copy.
+    if ! "$d/run.sh" >/dev/null 2>&1; then
+        echo "skip  brew-$tool: the unstripped copy does not run outside Homebrew"
+        continue
+    fi
     check "brew-$tool" "$d" run.sh
 done
 
