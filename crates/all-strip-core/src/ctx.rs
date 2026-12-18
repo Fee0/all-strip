@@ -146,7 +146,7 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// Identifying data that `pass` removes, found while the pass is off. Every pass reports
+    /// Metadata that `pass` removes, found while the pass is off. Every pass reports
     /// such data the same way: as residue, `kept (enable <pass>)`, with an optional note on
     /// what enabling it costs.
     pub fn kept(&mut self, pass: PassId, what: impl Into<String>, note: Option<&str>) {

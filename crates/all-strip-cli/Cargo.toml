@@ -1,6 +1,6 @@
 [package]
 name = "all-strip-cli"
-description = "all-strip: strip identifying metadata from ELF, PE and Mach-O binaries"
+description = "all-strip: strip metadata from ELF, PE and Mach-O binaries"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -61,7 +61,7 @@ pub(crate) trait Container: Sized {
     /// Values derived from the final output: content hashes, checksums, signatures.
     fn finalize(&mut self, p: &mut Patcher, ctx: &mut Ctx) -> Result<()>;
 
-    /// Identifying data that always remains, with the reason (string literals and code are
+    /// Metadata that always remains, with the reason (string literals and code are
     /// added for every format).
     fn residue(&self, ctx: &mut Ctx);
 }

@@ -1,8 +1,8 @@
-//! Remove identifying metadata from ELF, PE and Mach-O binaries without changing how they run.
+//! Remove metadata from ELF, PE and Mach-O binaries without changing how they run.
 //!
 //! Every removal is a *pass* with a stable id (see [`PASSES`]) that a [`Config`] enables or
 //! disables. [`strip`] runs the enabled passes and returns the new bytes with a [`Report`] of
-//! what changed, what was skipped and what identifying data remains.
+//! what changed, what was skipped and what metadata remains.
 //!
 //! Design rules:
 //! - Data the loader maps is never moved. It is overwritten in place (zeroed, or replaced by a

@@ -1,6 +1,6 @@
 [package]
 name = "all-strip-core"
-description = "Remove identifying metadata from ELF, PE and Mach-O binaries without changing how they run"
+description = "Remove metadata from ELF, PE and Mach-O binaries without changing how they run"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

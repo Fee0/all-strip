@@ -12,8 +12,8 @@ use crate::config_file::ConfigFile;
 #[command(
     name = "all-strip",
     version,
-    about = "Strip identifying metadata from ELF, PE and Mach-O binaries without changing how they run",
-    long_about = "Strip identifying metadata from ELF, PE and Mach-O binaries without changing how they run.\n\n\
+    about = "Strip metadata from ELF, PE and Mach-O binaries without changing how they run",
+    long_about = "Strip metadata from ELF, PE and Mach-O binaries without changing how they run.\n\n\
 Every removal is a pass with its own switch (see --list-passes). Passes are grouped in tiers:\n  \
 safe        nothing reads the data\n  \
 tooling     only debuggers, crash reporters, profilers or linkers notice\n  \

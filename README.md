@@ -1,8 +1,8 @@
 # all-strip
 
-`all-strip` removes identifying metadata from ELF, PE and Mach-O binaries without changing how they run.
+`all-strip` removes metadata from ELF, PE and Mach-O binaries without changing how they run.
 
-Ordinary `strip` removes symbols and debug sections. A lot of identifying data survives it:
+Ordinary `strip` removes symbols and debug sections. A lot of metadata survives it:
 
 - build IDs and UUIDs
 - the PE Rich header, which records the exact linker toolchain
@@ -13,7 +13,7 @@ Ordinary `strip` removes symbols and debug sections. A lot of identifying data s
 - Go module and build information
 - MinGW's GCC ident strings
 
-`all-strip` removes or neutralises each of these as a separate *pass* that can be switched on or off. Afterwards it reports what changed and what identifying data is still in the file, and why.
+`all-strip` removes or neutralises each of these as a separate *pass* that can be switched on or off. Afterwards it reports what changed and what metadata is still in the file, and why.
 
 It is written in Rust and does not call any other tool.
 
@@ -200,7 +200,7 @@ Hashes are computed with the field itself treated as zero, so running all-strip 
 - **Ad-hoc signatures:** the linker signature that Apple silicon requires on every binary. After an edit, all-strip recomputes its page hashes in place, as llvm-objcopy does, so stripped arm64 binaries should keep launching. The recomputed hashes match the linkers' own byte for byte, but no stripped Mach-O has been run on a Mac yet.
 - **Real signatures (Authenticode, Apple Developer ID and distribution):** become invalid when the file changes, and all-strip says so. The warning says when the system will refuse the file, for example a Windows driver, a UEFI image under Secure Boot or an iOS app. Re-sign afterwards, or remove the signature with `pe.authenticode` or `macho.code-signature`.
 
-**What stays.** Every report has a `residue` list. It names the identifying data that remains and the reason:
+**What stays.** Every report has a `residue` list. It names the metadata that remains and the reason:
 
 - imports and exports, which the loader needs;
 - Go's pclntab, which the Go runtime needs;
@@ -301,3 +301,7 @@ sh tests/docker/test-linux.sh  # the same on Linux (prefix MSYS_NO_PATHCONV=1 in
 let cfg = all_strip_core::Config::preset(all_strip_core::Preset::Default);
 let (stripped, report) = all_strip_core::strip(&std::fs::read("app")?, &cfg)?;
 ```
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.

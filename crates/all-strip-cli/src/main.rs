@@ -1,4 +1,4 @@
-//! `all-strip`: strip identifying metadata from ELF, PE and Mach-O binaries.
+//! `all-strip`: strip metadata from ELF, PE and Mach-O binaries.
 
 mod args;
 mod config_file;

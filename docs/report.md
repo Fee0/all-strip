@@ -94,7 +94,7 @@ Each entry has either a `report` or an `error`.
 | `changes` | array | Each `{pass, what, bytes}`: a pass id, a description, and the number of bytes removed or overwritten. Fat Mach-O entries start with `[arch] `. |
 | `skipped` | array | Each `{pass, reason}`: an enabled pass that declined, for example because it would break this binary. `--force` overrides that. |
 | `forced` | array | Each `{pass, reason}`: a forced pass that went ahead although this check would have made it decline. |
-| `residue` | array | Each `{what, why}`: identifying data still in the output, with the reason it stays. |
+| `residue` | array | Each `{what, why}`: metadata still in the output, with the reason it stays. |
 | `warnings` | array of strings | Things the user should act on, for example a code signature that the edit invalidated. |
 | `scrub_paths` | array, optional | Each `{from, matches}`: a configured scrub path and how often it was found. Present while `scrub.paths` runs with scrub paths configured. |
 

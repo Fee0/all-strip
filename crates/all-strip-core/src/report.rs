@@ -32,7 +32,7 @@ pub struct ScrubMatch {
     pub matches: usize,
 }
 
-/// Identifying data that remains in the output, and why.
+/// Metadata that remains in the output, and why.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct Residue {
     pub what: String,
