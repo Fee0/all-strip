@@ -44,6 +44,10 @@ jobs:
         run: |
           bin=target/${{ matrix.target }}/release/${{ matrix.exe }}
           cp "$bin" "built-${{ matrix.exe }}"
+          # Cargo hard-links $bin to deps/, and astrip refuses to split hard links in place:
+          # give $bin a file of its own.
+          rm "$bin"
+          cp "built-${{ matrix.exe }}" "$bin"
           "./built-${{ matrix.exe }}" "$bin"
           "$bin" --version
           "$bin" -n "$bin" | tee second-run.txt

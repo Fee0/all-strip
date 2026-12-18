@@ -327,7 +327,7 @@ passes! {
         Elf,
         Risky,
         "build directories and user names in RPATH/RUNPATH",
-        "drop absolute RPATH/RUNPATH components, or the whole entry, and zero the string (an RPATH next to RUNPATH, which the loader ignores, goes whole)",
+        "drop absolute RPATH/RUNPATH components, or the whole entry, and zero the string (relative and empty components stay: glibc reads an empty one as the current directory; an RPATH next to RUNPATH, which the loader ignores, goes whole)",
         ElfRpathMode
     ),
     ElfAbiNote: (
@@ -379,7 +379,7 @@ passes! {
         Pe,
         Tooling,
         "PDB path (often with user name), PDB GUID/age, POGO and VC feature data, REPRO hash",
-        "remove debug directory entries and zero their payloads (the CET entry is kept; backtraces then cannot find the PDB to name functions)"
+        "remove debug directory entries and zero their loaded payloads (the CET entry is kept; backtraces then cannot find the PDB to name functions)"
     ),
     PeLinkerVersion: (
         "pe.linker-version",

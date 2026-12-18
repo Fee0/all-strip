@@ -150,6 +150,40 @@ fn go_binary_with_section_headers_inside_the_image() {
     );
 }
 
+/// Without section headers, a read-only PT_LOAD that ends inside the program header table gives
+/// no read-only range (it used to give an inverted one, which the Go pass sliced and panicked on).
+#[test]
+fn headerless_load_inside_the_headers_is_no_readonly_range() {
+    let mut d = fixture("elf/gohello");
+    assert_eq!(&d[4..6], &[2, 1], "ELF64 LE expected");
+    // No section headers: e_shoff, e_shnum, e_shstrndx.
+    d[40..48].fill(0);
+    d[60..64].fill(0);
+    let phoff = u64le(&d, 32) as usize;
+    let (phent, phnum) = (usize::from(u16le(&d, 54)), usize::from(u16le(&d, 56)));
+    let types: Vec<u32> = (0..phnum).map(|i| u32le(&d, phoff + i * phent)).collect();
+    // A static binary: no PT_INTERP or PT_DYNAMIC; the notes are the only hole.
+    assert!(!types.contains(&3) && !types.contains(&2), "{types:?}");
+    let note = types.iter().position(|&t| t == 4).unwrap();
+    // The note becomes a read-only PT_LOAD of the first 16 bytes, which lie before the end of
+    // the program headers.
+    let ph = phoff + note * phent;
+    set_u32le(&mut d, ph, 1);
+    set_u32le(&mut d, ph + 4, 4);
+    for (at, v) in [
+        (8, 0),
+        (16, 0x40_0000),
+        (24, 0x40_0000),
+        (32, 0x10),
+        (40, 0x10),
+    ] {
+        d[ph + at..ph + at + 8].copy_from_slice(&u64::to_le_bytes(v));
+    }
+    for cfg in [preset(Preset::Default), preset(Preset::Max)] {
+        let _ = all_strip_core::strip(&d, &cfg);
+    }
+}
+
 #[test]
 fn keeps_sections_when_their_pass_is_disabled() {
     let input = fixture("elf/hello");
@@ -680,4 +714,280 @@ fn android_dynamic_linking_data_is_unchanged() {
         "{:?}",
         report.skipped
     );
+}
+
+fn set_u64le(d: &mut [u8], at: usize, v: u64) {
+    d[at..at + 8].copy_from_slice(&v.to_le_bytes());
+}
+
+/// File range of a section, by name.
+fn section_range(d: &[u8], name: &str) -> std::ops::Range<usize> {
+    let f = object::File::parse(d).unwrap();
+    let (at, len) = f.section_by_name(name).unwrap().file_range().unwrap();
+    at as usize..(at + len) as usize
+}
+
+/// Offset of the section header of a 64-bit little-endian file's section `name`.
+fn section_header(d: &[u8], name: &str) -> usize {
+    let index = object::File::parse(d)
+        .unwrap()
+        .section_by_name(name)
+        .unwrap()
+        .index()
+        .0;
+    u64le(d, 40) as usize + index * u16le(d, 58) as usize
+}
+
+/// Offset of the first entry with `tag` in the dynamic section of a 64-bit little-endian file.
+fn dynamic_entry(d: &[u8], tag: u64) -> Option<usize> {
+    let (phoff, phnum) = (u64le(d, 32) as usize, u16le(d, 56) as usize);
+    let dynamic = (0..phnum)
+        .map(|i| phoff + 56 * i)
+        .find(|&ph| u32le(d, ph) == 2)?;
+    (u64le(d, dynamic + 8) as usize..)
+        .step_by(16)
+        .take_while(|&at| u64le(d, at) != 0)
+        .find(|&at| u64le(d, at) == tag)
+}
+
+/// The DT_RUNPATH string of `elf/hello` or a variant (its .dynstr has the same file offset as
+/// address).
+fn runpath(d: &[u8]) -> Option<Vec<u8>> {
+    let strtab = u64le(d, dynamic_entry(d, 5)? + 8) as usize;
+    let at = strtab + u64le(d, dynamic_entry(d, 29)? + 8) as usize;
+    Some(d[at..].iter().copied().take_while(|&b| b != 0).collect())
+}
+
+/// Dynamic values near 2^64 do not overflow the offset arithmetic: a string table size, a
+/// search path offset that would wrap to a string before .dynstr (which the pass must not
+/// edit), and tables in a segment whose file offset is near 2^64.
+#[test]
+fn dynamic_values_near_the_top_of_the_address_space() {
+    let input = fixture("elf/hello");
+    let configs = [
+        only(&["elf.rpath", "elf.dynstr-slack"]),
+        preset(Preset::Max),
+    ];
+
+    let mut d = input.clone();
+    let at = dynamic_entry(&d, 10).expect("DT_STRSZ");
+    set_u64le(&mut d, at + 8, u64::MAX);
+    for cfg in &configs {
+        strip_with(&d, cfg);
+    }
+
+    let mut d = input.clone();
+    let strtab = u64le(&d, dynamic_entry(&d, 5).expect("DT_STRTAB") + 8);
+    let target = section_range(&d, ".note.package").start + 16;
+    d[target..target + 16].copy_from_slice(b"rel:/home/alice\0");
+    let at = dynamic_entry(&d, 29).expect("DT_RUNPATH");
+    set_u64le(&mut d, at + 8, (target as u64).wrapping_sub(strtab));
+    let (out, _) = strip_with(&d, &configs[0]);
+    assert_eq!(out[target..target + 16], d[target..target + 16]);
+    strip_with(&d, &configs[1]);
+
+    // DT_VERNEED, then DT_HASH (in place of DT_DEBUG), at the start of the third PT_LOAD,
+    // whose file offset is 2^64 - 2.
+    let (phoff, phnum) = (u64le(&input, 32) as usize, u16le(&input, 56) as usize);
+    let load = (0..phnum)
+        .map(|i| phoff + 56 * i)
+        .filter(|&ph| u32le(&input, ph) == 1)
+        .nth(2)
+        .expect("third PT_LOAD");
+    let vaddr = u64le(&input, load + 16);
+    for (tag, replaces) in [(0x6fff_fffe, 0x6fff_fffe), (4, 21)] {
+        let mut d = input.clone();
+        set_u64le(&mut d, load + 8, u64::MAX - 1);
+        let at = dynamic_entry(&d, replaces).expect("dynamic entry");
+        set_u64le(&mut d, at, tag);
+        set_u64le(&mut d, at + 8, vaddr);
+        for cfg in &configs {
+            // An output or an error, never a panic.
+            let _ = all_strip_core::strip(&d, cfg);
+        }
+    }
+}
+
+/// glibc reads an empty search path component (`a::b`, a leading or trailing colon) as the
+/// current directory, and ignores an empty string. `drop-absolute` drops only the absolute
+/// components: empty ones stay, and a lone empty one is written `:`.
+#[test]
+fn rpath_keeps_empty_components() {
+    let input = fixture("elf/hello");
+    let old = b"$ORIGIN:/home/alice/work/lib\0";
+    let at = input
+        .windows(old.len())
+        .position(|w| w == old)
+        .expect("RUNPATH");
+    let cases: [(&[u8], Option<&[u8]>); 8] = [
+        (b"/home/alice/work/lib:", Some(b":")),
+        (b":/home/alice/work/lib", Some(b":")),
+        (b"$ORIGIN::/home/alice/lib", Some(b"$ORIGIN:")),
+        (b"/home/alice::/home/bob", Some(b":")),
+        (b"$ORIGIN:", Some(b"$ORIGIN:")),
+        (b":", Some(b":")),
+        (b"/home/alice/work/lib", None),
+        (b"", None),
+    ];
+    for (before, after) in cases {
+        let mut d = input.clone();
+        d[at..at + old.len()].fill(0);
+        d[at..at + before.len()].copy_from_slice(before);
+        let (out, _) = strip_with(&d, &only(&["elf.rpath"]));
+        assert_eq!(
+            runpath(&out).as_deref(),
+            after,
+            "{}",
+            String::from_utf8_lossy(before)
+        );
+    }
+}
+
+/// A kept .symtab that lies in the preserved prefix is renumbered in place when a section
+/// before one its symbols name goes.
+#[test]
+fn symtab_in_the_preserved_prefix_is_renumbered() {
+    let mut d = fixture("elf/hello");
+    let symtab = section_range(&d, ".symtab");
+    // PT_GNU_STACK becomes an unloaded segment over .symtab, which then lies in the prefix.
+    let (phoff, phnum) = (u64le(&d, 32) as usize, u16le(&d, 56) as usize);
+    let ph = (0..phnum)
+        .map(|i| phoff + 56 * i)
+        .find(|&at| u32le(&d, at) == 0x6474_e551)
+        .expect("PT_GNU_STACK");
+    set_u32le(&mut d, ph, 0x7000_0003);
+    set_u64le(&mut d, ph + 8, symtab.start as u64);
+    set_u64le(&mut d, ph + 32, symtab.len() as u64);
+    // `main` names .strtab, which comes after .comment.
+    let f = object::File::parse(&*d).unwrap();
+    let strtab = f.section_by_name(".strtab").unwrap().index().0 as u16;
+    let main = f
+        .symbols()
+        .find(|s| s.name() == Ok("main"))
+        .unwrap()
+        .index()
+        .0;
+    drop(f);
+    let at = symtab.start + main * 24 + 6;
+    d[at..at + 2].copy_from_slice(&strtab.to_le_bytes());
+    let sections = |d: &[u8]| -> Vec<(String, Option<String>)> {
+        let f = object::File::parse(d).unwrap();
+        f.symbols()
+            .map(|s| {
+                let section = s
+                    .section_index()
+                    .map(|i| f.section_by_index(i).unwrap().name().unwrap().to_string());
+                (s.name().unwrap().to_string(), section)
+            })
+            .collect()
+    };
+    let (out, report) = strip_with(&d, &only(&["elf.comment"]));
+    assert!(report.changes.iter().any(|c| c.pass == "elf.comment"));
+    assert_eq!(sections(&out), sections(&d));
+}
+
+/// The descriptors of the GNU build-id notes (20 bytes) of a little-endian file.
+fn build_id_descs(d: &[u8]) -> Vec<std::ops::Range<usize>> {
+    let header = [4, 0, 0, 0, 20, 0, 0, 0, 3, 0, 0, 0, b'G', b'N', b'U', 0];
+    d.windows(16)
+        .enumerate()
+        .filter(|(_, w)| *w == header)
+        .map(|(at, _)| at + 16..at + 36)
+        .collect()
+}
+
+/// A GNU build-id note of 20 bytes.
+fn build_id_note(id: &[u8; 20]) -> Vec<u8> {
+    [
+        &[4, 0, 0, 0, 20, 0, 0, 0, 3, 0, 0, 0, b'G', b'N', b'U', 0][..],
+        id,
+    ]
+    .concat()
+}
+
+/// In `hash` mode every build-id note gets the hash, not only the last one found.
+#[test]
+fn build_id_hash_covers_every_note() {
+    let mut d = fixture("elf/hello");
+    let id: [u8; 20] = object::File::parse(&*d)
+        .unwrap()
+        .build_id()
+        .unwrap()
+        .unwrap()
+        .try_into()
+        .unwrap();
+    // .note.package, after .note.gnu.build-id in the same PT_NOTE, becomes a second one.
+    let package = section_range(&d, ".note.package");
+    d[package.clone()].fill(0);
+    d[package.start..package.start + 36].copy_from_slice(&build_id_note(&id));
+    assert_eq!(count(&d, &id), 2);
+    for cfg in [only(&["elf.build-id"]), preset(Preset::Default)] {
+        let (out, _) = strip_with(&d, &cfg);
+        assert_eq!(count(&out, &id), 0, "original build-id left");
+        let descs = build_id_descs(&out);
+        assert_eq!(descs.len(), 2);
+        assert_eq!(out[descs[0].clone()], out[descs[1].clone()]);
+    }
+}
+
+/// In `hash` mode the hash goes to a build-id note in a loaded section outside every segment,
+/// which moves with the rebuilt tail, at its new offset, and nowhere else.
+#[test]
+fn build_id_hash_follows_a_note_moved_with_the_tail() {
+    let mut d = fixture("elf/hello");
+    let marker = *b"MOVED-BUILD-ID-NOTE!";
+    // .GCC.command.line, after .comment, becomes a loaded note section holding a build-id.
+    let gcc = section_range(&d, ".GCC.command.line");
+    let sh = section_header(&d, ".GCC.command.line");
+    d[gcc.clone()].fill(0);
+    d[gcc.start..gcc.start + 36].copy_from_slice(&build_id_note(&marker));
+    set_u32le(&mut d, sh + 4, 7); // SHT_NOTE
+    d[sh + 8] |= 2; // SHF_ALLOC
+    set_u64le(&mut d, sh + 32, 36);
+    set_u64le(&mut d, sh + 48, 4);
+    let cfg = only(&["elf.build-id", "elf.comment"]);
+    let (out, report) = strip_with(&d, &cfg);
+    assert!(report.changes.iter().any(|c| c.pass == "elf.comment"));
+    let moved = section_range(&out, ".GCC.command.line");
+    assert_ne!(moved.start, gcc.start, "the note did not move");
+    assert!(!contains(&out, &marker), "moved build-id left");
+    // Compared with `zero` mode, only the two descriptors differ.
+    let mut zero = cfg.clone();
+    zero.set_mode("elf.build-id", "zero").unwrap();
+    let (zeroed, _) = strip_with(&d, &zero);
+    let descs = build_id_descs(&out);
+    assert_eq!(descs.len(), 2);
+    assert_eq!(descs[1].start, moved.start + 16);
+    assert_eq!(out.len(), zeroed.len());
+    for (i, (a, b)) in out.iter().zip(&zeroed).enumerate() {
+        assert!(
+            a == b || descs.iter().any(|r| r.contains(&i)),
+            "byte {i:#x} differs outside the build-id descriptors"
+        );
+    }
+    assert_eq!(out[descs[0].clone()], out[descs[1].clone()]);
+}
+
+/// A section that starts inside the preserved prefix only because another section extends it
+/// (the two overlap) is kept whole, not cut where the rebuilt tail begins.
+#[test]
+fn sections_overlapping_the_extended_prefix_stay_whole() {
+    let mut d = fixture("elf/hello");
+    let comment = section_range(&d, ".comment");
+    let gcc = section_range(&d, ".GCC.command.line");
+    let sh = section_header(&d, ".comment");
+    // .comment now starts 8 bytes inside the last segment and ends 16 bytes into
+    // .GCC.command.line.
+    let start = comment.start - 8;
+    set_u64le(&mut d, sh + 24, start as u64);
+    set_u64le(&mut d, sh + 32, (gcc.start + 16 - start) as u64);
+    let data = |d: &[u8], name: &str| -> Vec<u8> {
+        let f = object::File::parse(d).unwrap();
+        f.section_by_name(name).unwrap().data().unwrap().to_vec()
+    };
+    let (out, report) = strip_with(&d, &only(&["elf.symtab"]));
+    assert!(report.changes.iter().any(|c| c.pass == "elf.symtab"));
+    for name in [".comment", ".GCC.command.line", ".debug_info"] {
+        assert_eq!(data(&out, name), data(&d, name), "{name}");
+    }
 }

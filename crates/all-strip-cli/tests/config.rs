@@ -113,6 +113,10 @@ fn bad_files_are_usage_errors() {
             "enable = [\"elf.rpath\"]\ndisable = [\"elf.rpath\"]\n",
         ),
         ("version.toml", "version = 2\n"),
+        (
+            "mode-twice.toml",
+            "[modes]\n\"elf.build-id\" = \"zero\"\n[modes.elf]\nbuild-id = \"random\"\n",
+        ),
     ] {
         let file = dir.join(name);
         fs::write(&file, text).unwrap();
@@ -123,6 +127,63 @@ fn bad_files_are_usage_errors() {
     }
     let out = all_strip(&["-n", "--config", s(&dir.join("missing.toml")), s(&input)]);
     assert_eq!(out.status.code(), Some(2));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `--only` or `--preset` replaces the file's selection, but a typo in it is still an error.
+#[test]
+fn a_replaced_selection_is_still_checked() {
+    let dir = scratch("config-replaced");
+    let input = fixtures_dir().join("bin/elf/hello");
+    for (name, text) in [
+        ("only.toml", "only = [\"nope\"]\n"),
+        ("enable.toml", "enable = [\"nope\"]\n"),
+    ] {
+        let file = dir.join(name);
+        fs::write(&file, text).unwrap();
+        for flags in [&["--preset", "max"][..], &["--only", "elf.*"]] {
+            let out = all_strip(&[&["-n", "--config", s(&file)], flags, &[s(&input)]].concat());
+            assert_eq!(out.status.code(), Some(2), "{name} {flags:?}");
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(err.contains(name) && err.contains("nope"), "{name}: {err}");
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// What `--print-config` writes under `--only` holds no settings for passes that are off, so
+/// it passes its own `--deny-warnings` run.
+#[test]
+fn a_printed_config_passes_its_own_deny_warnings_run() {
+    let dir = scratch("config-printed");
+    let input = fixtures_dir().join("bin/elf/hello");
+    let file = dir.join("shared.toml");
+    fs::write(
+        &file,
+        "[modes]\n\"pe.timestamp\" = \"zero\"\n\"elf.build-id\" = \"zero\"\n\
+         [[scrub-path]]\nfrom = \"/home/alice\"\n",
+    )
+    .unwrap();
+    let printed = all_strip(&["--config", s(&file), "--only", "elf.*", "--print-config"]);
+    assert!(printed.status.success());
+    let text = String::from_utf8(printed.stdout).unwrap();
+    assert!(!text.contains("pe.timestamp"), "{text}");
+    assert!(text.contains("\"elf.build-id\" = \"zero\""), "{text}");
+    let printed_file = dir.join("printed.toml");
+    fs::write(&printed_file, &text).unwrap();
+    let out = all_strip(&[
+        "--deny-warnings",
+        "-n",
+        "-q",
+        "--config",
+        s(&printed_file),
+        s(&input),
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 

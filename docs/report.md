@@ -66,7 +66,7 @@
 | `file` | string or null | The `--config` file as given on the command line, or `null` without one. |
 | `sha256` | string or null | SHA-256 of the config file's bytes, in hex. |
 | `flags` | integer | How many pass-selection flags (`--preset`, `--only`, `-e`, `-d`, `--force`, `-m`, `--scrub-path`) the command line added. |
-| `effective` | object | The resulting settings, in the form `--print-config` writes: `version`, `only` (every enabled pass), `force`, `modes` (where they differ from the default) and `scrub-path` (while `scrub.paths` runs). |
+| `effective` | object | The resulting settings, in the form `--print-config` writes: `version`, `only` (every enabled pass), `force`, `modes` (of passes that run, where they differ from the default) and `scrub-path` (while `scrub.paths` runs). |
 | `warnings` | array of strings | Settings that had no effect: a mode for a pass that is off, scrub paths while `scrub.paths` is off, a scrub path that no file contained. |
 
 ## File entry

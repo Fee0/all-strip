@@ -5,7 +5,8 @@
 //! Mach-O) implements [`Input`] itself and runs its members as containers. The order matters: in-place passes run
 //! while the original headers still describe the file, string scrubbing runs on read-only data
 //! and the language passes on the places their toolchain uses (never on the whole file, which
-//! may embed other binaries as data), the unloaded tail is rebuilt after that,
+//! may embed other binaries as data; what they look for in read-only data is found before string
+//! scrubbing rewrites it), the unloaded tail is rebuilt after that,
 //! and values derived from the output (hashes, checksums, signatures) are computed last, on the
 //! final bytes.
 
@@ -105,8 +106,10 @@ fn run<C: Container>(data: Vec<u8>, ctx: &mut Ctx) -> Result<Stripped> {
     let ranges = c.readonly_ranges(&p);
     let (idents, go, rust) = (c.ident_ranges(&p), c.go_places(&p), c.rust_sections(&p));
     rust.detect(ctx);
+    // Before scrubbing, which may rewrite runtime.modinfo's copy in read-only data.
+    let modinfo = crate::go::modinfo(&p, &go, &ranges);
     crate::scrub::run(&mut p, ctx, &ranges, &idents)?;
-    crate::go::run(&mut p, ctx, &go, &ranges)?;
+    crate::go::run(&mut p, ctx, &go, &modinfo)?;
     crate::rust::run(&mut p, ctx, &rust)?;
     let preserved = c.rebuild(&mut p, ctx)?;
     c.finalize(&mut p, ctx)?;

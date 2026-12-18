@@ -100,16 +100,16 @@ pub(crate) fn present(data: &[u8]) -> bool {
     buildinfo_header(data).is_some() || buildid_span(data).is_some() || !note_ids(data).is_empty()
 }
 
-/// Runs the `go.*` passes on this binary's own build ID and build info. `readonly` is the loaded
-/// read-only data, where `runtime.modinfo` keeps its copy of the module information.
+/// Runs the `go.*` passes on this binary's own build ID and on the module information that
+/// [`modinfo`] found before string scrubbing.
 pub(crate) fn run(
     p: &mut Patcher,
     ctx: &mut Ctx,
     places: &GoPlaces,
-    readonly: &[Range<usize>],
+    modinfo: &ModInfo,
 ) -> Result<()> {
     buildid(p, ctx, places)?;
-    buildinfo(p, ctx, places, readonly)?;
+    buildinfo(p, ctx, modinfo)?;
     Ok(())
 }
 
@@ -162,13 +162,14 @@ fn uvarint(data: &[u8], at: usize) -> Option<(usize, usize)> {
 
 /// The module information of the build info header at `h` (Go 1.18 and later store both
 /// strings after the header, each prefixed by its length): the text between the sentinels.
+/// `data` ends with the section that holds the header, and the strings.
 fn inline_modinfo(data: &[u8], h: usize) -> Option<Range<usize>> {
     const FLAGS_INLINE: u8 = 0x2;
     if data.get(h + 15)? & FLAGS_INLINE == 0 {
         return None;
     }
     let (vlen, n) = uvarint(data, h + BUILDINFO_HEADER)?;
-    let at = h + BUILDINFO_HEADER + n + vlen;
+    let at = (h + BUILDINFO_HEADER + n).checked_add(vlen)?;
     let (mlen, n) = uvarint(data, at)?;
     let m = at + n..(at + n).checked_add(mlen)?;
     let s = data.get(m.clone())?;
@@ -178,51 +179,79 @@ fn inline_modinfo(data: &[u8], h: usize) -> Option<Range<usize>> {
     .then(|| m.start + MODINFO_START.len()..m.end - MODINFO_END.len())
 }
 
+/// This binary's own module information, as found before string scrubbing, which may rewrite
+/// the copy in read-only data so that it no longer reads like the header's.
+#[derive(Debug)]
+pub(crate) enum ModInfo {
+    /// No build info header, or module information that is empty or already blanked.
+    None,
+    /// A build info header in the pre-1.18 format, or without module information.
+    Unhandled,
+    /// The text in the build info header, and its copies in read-only data (runtime.modinfo's):
+    /// the same text between the same sentinels.
+    Found {
+        header: Range<usize>,
+        copies: Vec<Range<usize>>,
+    },
+}
+
+/// Finds the module information in the build info header (what `go version -m` reads) and its
+/// copies in `readonly`, the loaded read-only data, where `runtime.modinfo` keeps the one that
+/// debug.ReadBuildInfo returns. A copy must hold the same text: a Go binary embedded as data
+/// has its own, which stays.
+pub(crate) fn modinfo(p: &Patcher, places: &GoPlaces, readonly: &[Range<usize>]) -> ModInfo {
+    let Some(data) = &places.data else {
+        return ModInfo::None;
+    };
+    let Some(h) = buildinfo_header(&p.bytes()[data.clone()]).map(|h| data.start + h) else {
+        return ModInfo::None;
+    };
+    let Some(header) = inline_modinfo(&p.bytes()[..data.end], h) else {
+        // Before Go 1.18 the header points at the strings instead of holding them.
+        return ModInfo::Unhandled;
+    };
+    let body = &p.bytes()[header.clone()];
+    if body.iter().all(|&b| b == b'\n') || !is_modinfo(body) {
+        return ModInfo::None;
+    }
+    let mut copies = Vec::new();
+    for r in readonly {
+        let Some(d) = p.bytes().get(r.clone()) else {
+            continue;
+        };
+        for s in find_iter(d, MODINFO_START) {
+            let b = s + MODINFO_START.len();
+            let copy = r.start + b..r.start + b + body.len();
+            if d[b..].starts_with(body)
+                && d[b + body.len()..].starts_with(MODINFO_END)
+                && copy != header
+                && !copies.contains(&copy)
+            {
+                copies.push(copy);
+            }
+        }
+    }
+    ModInfo::Found { header, copies }
+}
+
 /// Module path, main module and dependency versions, VCS revision and build settings: the text
 /// between the modinfo sentinels becomes blank lines, both in the build info header (what
 /// `go version -m` reads) and in `runtime.modinfo` (what debug.ReadBuildInfo returns). The Go
 /// runtime still parses it: debug.ReadBuildInfo skips empty lines.
-fn buildinfo(
-    p: &mut Patcher,
-    ctx: &mut Ctx,
-    places: &GoPlaces,
-    readonly: &[Range<usize>],
-) -> Result<()> {
-    let Some(data) = &places.data else {
-        return Ok(());
-    };
-    let Some(h) = buildinfo_header(&p.bytes()[data.clone()]).map(|h| data.start + h) else {
-        return Ok(());
-    };
-    let Some(own) = inline_modinfo(p.bytes(), h) else {
-        // Before Go 1.18 the header points at the strings instead of holding them.
-        if ctx.on(PassId::GoBuildinfo) {
-            ctx.skip(
-                PassId::GoBuildinfo,
-                "Go build info in the pre-1.18 format (or without modules) is not handled",
-            );
-        }
-        return Ok(());
-    };
-    let body = p.bytes()[own.clone()].to_vec();
-    if body.iter().all(|&b| b == b'\n') || !is_modinfo(&body) {
-        return Ok(());
-    }
-    // The header's copy, plus runtime.modinfo's: the same text between the same sentinels.
-    let mut spans = vec![own];
-    for r in readonly {
-        for s in find_iter(&p.bytes()[r.clone()], MODINFO_START) {
-            let b = r.start + s + MODINFO_START.len();
-            let copy = b..b + body.len();
-            if copy.end + MODINFO_END.len() <= r.end
-                && p.bytes()[copy.clone()] == body[..]
-                && p.bytes()[copy.end..].starts_with(MODINFO_END)
-                && !spans.contains(&copy)
-            {
-                spans.push(copy);
+fn buildinfo(p: &mut Patcher, ctx: &mut Ctx, modinfo: &ModInfo) -> Result<()> {
+    let (header, copies) = match modinfo {
+        ModInfo::None => return Ok(()),
+        ModInfo::Unhandled => {
+            if ctx.on(PassId::GoBuildinfo) {
+                ctx.skip(
+                    PassId::GoBuildinfo,
+                    "Go build info in the pre-1.18 format (or without modules) is not handled",
+                );
             }
+            return Ok(());
         }
-    }
+        ModInfo::Found { header, copies } => (header, copies),
+    };
     if !ctx.on(PassId::GoBuildinfo) {
         ctx.kept(
             PassId::GoBuildinfo,
@@ -232,9 +261,80 @@ fn buildinfo(
         return Ok(());
     }
     let mut n = 0;
-    for r in spans {
-        n += p.fill(r, b'\n')?;
+    for r in [header].into_iter().chain(copies) {
+        n += p.fill(r.clone(), b'\n')?;
     }
-    ctx.change(PassId::GoBuildinfo, "Go module information blanked", n);
+    let what = if copies.is_empty() {
+        "Go module information blanked in the build info header only (no runtime.modinfo copy of it in read-only data)"
+    } else {
+        "Go module information blanked"
+    };
+    ctx.change(PassId::GoBuildinfo, what, n);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `v` as an unsigned LEB128 varint.
+    fn varint(mut v: u64) -> Vec<u8> {
+        let mut out = Vec::new();
+        while v >= 0x80 {
+            out.push(v as u8 | 0x80);
+            v >>= 7;
+        }
+        out.push(v as u8);
+        out
+    }
+
+    /// A version string length that makes the module information's offset wrap around to 0
+    /// must be rejected, not wrap (and in debug builds, not panic).
+    #[test]
+    fn wrapping_string_length_is_rejected() {
+        // A length-prefixed module information body at offset 0.
+        let body = [MODINFO_START, b"path\tx\n", MODINFO_END].concat();
+        let mut d = vec![body.len() as u8];
+        d.extend(&body);
+        d.resize(64, 0);
+        let h = d.len();
+        d.extend(GO_BUILDINFO);
+        d.push(8);
+        d.resize(h + BUILDINFO_HEADER, 0);
+        d[h + 15] = 2;
+        let vlen = (1..=10)
+            .map(|n| (0usize.wrapping_sub(h + BUILDINFO_HEADER + n) as u64, n))
+            .find(|&(v, n)| varint(v).len() == n)
+            .unwrap()
+            .0;
+        d.extend(varint(vlen));
+        d.resize(d.len() + 16, 0);
+        assert_eq!(inline_modinfo(&d, h), None);
+    }
+
+    /// The strings follow the header in its own section: a length that points past the end of
+    /// that section is not followed.
+    #[test]
+    fn module_information_outside_the_section_is_not_taken() {
+        let body = [MODINFO_START, b"path\tx\n", MODINFO_END].concat();
+        let mut d = GO_BUILDINFO.to_vec();
+        d.push(8);
+        d.resize(BUILDINFO_HEADER, 0);
+        d[15] = 2;
+        // An empty version string would put the module information at 33; this one skips 64.
+        d.push(64);
+        d.resize(BUILDINFO_HEADER + 1 + 64, 0);
+        d.push(body.len() as u8);
+        d.extend(&body);
+        let p = Patcher::new(d.clone(), crate::bytes::Endian::Little);
+        let section = |end| GoPlaces {
+            data: Some(0..end),
+            ..GoPlaces::default()
+        };
+        assert!(matches!(
+            modinfo(&p, &section(d.len()), &[]),
+            ModInfo::Found { .. }
+        ));
+        assert!(matches!(modinfo(&p, &section(64), &[]), ModInfo::Unhandled));
+    }
 }

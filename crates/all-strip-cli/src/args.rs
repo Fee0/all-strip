@@ -245,6 +245,7 @@ pub fn merge(cli: &Cli, file: Option<(&str, &ConfigFile)>) -> Result<Built, Stri
             f.select(&mut cfg).map_err(in_file)?;
         } else {
             // Replaced by the flags, but still checked, so a typo shows up in every run.
+            f.start().map_err(in_file)?;
             f.select(&mut Config::empty()).map_err(in_file)?;
         }
         f.settings(&mut cfg).map_err(in_file)?;

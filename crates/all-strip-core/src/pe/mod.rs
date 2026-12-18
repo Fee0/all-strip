@@ -244,17 +244,13 @@ impl Container for Image {
                 data.extend(at(le(20), le(16)).filter(|_| le(20) != 0));
             }
         }
+        // As the loader maps them (from below an unaligned PointerToRawData), to agree with the
+        // directories' offsets.
         let code: Vec<Range<usize>> = pe
             .sections
             .iter()
             .filter(|s| s.chars & SCN_MEM_EXECUTE != 0)
-            .map(|s| {
-                span(
-                    s.raw_ptr.into(),
-                    s.raw_size.min(s.vsize.max(1)).into(),
-                    d.len(),
-                )
-            })
+            .map(|s| s.mapped(s.raw_size.min(s.vsize.max(1)), d.len()))
             .collect();
         crate::bytes::subtract(&code, &data)
     }

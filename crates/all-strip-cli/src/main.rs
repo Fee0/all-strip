@@ -126,6 +126,12 @@ fn unmatched_scrub_paths(cfg: &Config, entries: &[FileEntry]) -> Vec<String> {
     out
 }
 
+/// Whether two paths name the same directory entry once symlinks, `.` and `..` are resolved.
+/// Two hard links of one file are different entries: replacing one leaves the other as it was.
+fn same_entry(a: &Path, b: &Path) -> bool {
+    matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+}
+
 /// Strips one file and writes the result. Errors go to stderr as they happen, and so do text
 /// reports; the returned entry is for the JSON document and the exit code.
 fn process(cli: &Cli, cfg: &Config, path: &Path) -> FileEntry {
@@ -159,8 +165,12 @@ fn process(cli: &Cli, cfg: &Config, path: &Path) -> FileEntry {
     }
     let mut written = None;
     let dest = cli.output.as_deref().unwrap_or(path);
+    // `--output` naming the input, however spelt, replaces it: that is stripping in place, and
+    // the file keeps the name it has.
+    let in_place = cli.output.is_none() || same_entry(dest, path);
+    let target = if in_place { path } else { dest };
     if !cli.dry_run && (report.changed() || cli.output.is_some()) {
-        match write_atomic(dest, &out, path, cli.output.is_none()) {
+        match write_atomic(target, &out, path, in_place) {
             Ok(warnings) => {
                 // Shown even with --quiet: the file lost metadata.
                 for w in &warnings {

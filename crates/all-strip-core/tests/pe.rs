@@ -41,12 +41,14 @@ fn sections(d: &[u8]) -> Vec<([u8; 8], u32, u32, u32)> {
         .collect()
 }
 
+/// The file offset of an RVA as Windows maps it: a section's data starts at its
+/// PointerToRawData rounded down to 0x200 (observed with FileAlignment 0x200, 0x400 and 0x1000).
 fn rva_to_off(d: &[u8], rva: u32) -> usize {
     let s = sections(d)
         .into_iter()
         .find(|s| rva >= s.1 && rva < s.1 + s.3)
         .unwrap();
-    (rva - s.1 + s.2) as usize
+    (rva - s.1 + (s.2 & !0x1ff)) as usize
 }
 
 /// The file range of the first executable section.
@@ -575,4 +577,304 @@ fn signed_files_strip_like_unsigned_ones() {
             assert!(skip || a == b, "{f}: byte {i:#x} differs");
         }
     }
+}
+
+/// Offset of the header of the section named `name`.
+fn section_header(d: &[u8], name: &[u8]) -> usize {
+    let c = coff(d);
+    let table = c + 20 + u16le(d, c + 16) as usize;
+    (0..u16le(d, c + 2) as usize)
+        .map(|i| table + 40 * i)
+        .find(|&h| d[h..h + 8].split(|&b| b == 0).next() == Some(name))
+        .unwrap_or_else(|| panic!("no section {}", String::from_utf8_lossy(name)))
+}
+
+/// fix.dll with the PointerToRawData of `.data` (which holds relocated pointers) 0x10 bytes
+/// past where Windows reads the section from. It loads and runs like the original.
+fn fix_dll_with_unaligned_data() -> Vec<u8> {
+    let mut d = fixture("pe/fix.dll");
+    let h = section_header(&d, b".data");
+    let ptr = u32le(&d, h + 20);
+    assert_eq!(ptr % 0x200, 0);
+    set_u32le(&mut d, h + 20, ptr + 0x10);
+    d
+}
+
+/// (rva, width) of every HIGHLOW and DIR64 base relocation target.
+fn reloc_targets(d: &[u8]) -> Vec<(u32, usize)> {
+    let (rva, size) = (u32le(d, dir_at(d, 5)), u32le(d, dir_at(d, 5) + 4));
+    let base = rva_to_off(d, rva);
+    let mut out = Vec::new();
+    let mut at = base;
+    while at + 8 <= base + size as usize {
+        let (page, len) = (u32le(d, at), u32le(d, at + 4) as usize);
+        for e in (at + 8..at + len).step_by(2) {
+            let v = u16le(d, e);
+            match v >> 12 {
+                3 => out.push((page + u32::from(v & 0xfff), 4)),
+                10 => out.push((page + u32::from(v & 0xfff), 8)),
+                _ => {}
+            }
+        }
+        at += len;
+    }
+    out
+}
+
+/// pe.image-base writes each relocation target where the loader reads it from, also in a
+/// section whose PointerToRawData is not a multiple of 0x200 (it used to write 0x10 bytes off,
+/// and the DLL crashed).
+#[test]
+fn rebasing_follows_the_loaders_section_offsets() {
+    let input = fix_dll_with_unaligned_data();
+    let (out, report) = strip_with(&input, &preset(Preset::Default));
+    assert!(report.changes.iter().any(|c| c.pass == "pe.image-base"));
+    let (opt, _) = opt_header(&input);
+    let delta = u64le(&out, opt + 24).wrapping_sub(u64le(&input, opt + 24));
+    assert_ne!(delta, 0);
+    let data = section_header(&input, b".data");
+    let data_va = u32le(&input, data + 12);
+    let mut in_data = 0;
+    for (rva, width) in reloc_targets(&input) {
+        let at = rva_to_off(&input, rva);
+        if width == 8 {
+            assert_eq!(
+                u64le(&out, at),
+                u64le(&input, at).wrapping_add(delta),
+                "{rva:#x}"
+            );
+        } else {
+            assert_eq!(
+                u32le(&out, at),
+                u32le(&input, at).wrapping_add(delta as u32),
+                "{rva:#x}"
+            );
+        }
+        in_data += usize::from(rva >= data_va && rva < data_va + 0x200);
+    }
+    assert!(in_data > 0);
+}
+
+/// The same DLL, stripped, still runs: hello.exe calls into it.
+#[test]
+#[cfg(windows)]
+fn rebased_dll_with_an_unaligned_section_runs() {
+    unsafe extern "system" {
+        fn SetErrorMode(mode: u32) -> u32;
+    }
+    // No error dialogs for a crashing child (SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX).
+    unsafe { SetErrorMode(0x0001 | 0x0002) };
+    let dll = fix_dll_with_unaligned_data();
+    let (stripped, report) = strip_with(&dll, &preset(Preset::Default));
+    assert!(report.changes.iter().any(|c| c.pass == "pe.image-base"));
+    let run = |tag: &str, dll: &[u8]| {
+        let dir =
+            std::env::temp_dir().join(format!("all-strip-unaligned-{}-{tag}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("hello.exe"), fixture("pe/hello.exe")).unwrap();
+        std::fs::write(dir.join("fix.dll"), dll).unwrap();
+        let out = std::process::Command::new(dir.join("hello.exe"))
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+    let before = run("in", &dll);
+    assert_eq!(before.0, Some(7), "{before:?}");
+    assert_eq!(run("out", &stripped), before);
+}
+
+/// Offset of msvc-hello.exe's CodeView debug entry.
+fn codeview_entry(d: &[u8]) -> usize {
+    let (rva, size) = (u32le(d, dir_at(d, 6)), u32le(d, dir_at(d, 6) + 4));
+    let table = rva_to_off(d, rva);
+    (table..table + size as usize)
+        .step_by(28)
+        .find(|&e| u32le(d, e + 12) == 2)
+        .expect("CodeView entry")
+}
+
+/// A debug entry for data that is not loaded (address 0) leads to its payload through the file
+/// pointer alone. That must not zero what other passes own or keep: the headers, the
+/// certificate table, an overlay that stays.
+#[test]
+fn file_only_debug_payloads_leave_other_data_alone() {
+    let input = fixture("pe/msvc-hello.exe");
+    let cv = codeview_entry(&input);
+    let point = |d: &mut Vec<u8>, at: usize, len: u32| {
+        set_u32le(d, cv + 16, len);
+        set_u32le(d, cv + 20, 0);
+        set_u32le(d, cv + 24, at as u32);
+    };
+    let removed = |r: &all_strip_core::Report| {
+        r.changes
+            .iter()
+            .any(|c| c.pass == "pe.debug-directory" && c.what.contains("CodeView"))
+    };
+    // The entry goes; the payload stays, and the report says so.
+    let left = |r: &all_strip_core::Report| {
+        removed(r)
+            && r.residue
+                .iter()
+                .any(|r| r.what.contains("payload of the CodeView"))
+    };
+
+    // AddressOfEntryPoint.
+    let mut d = input.clone();
+    let entry = opt_header(&d).0 + 16;
+    point(&mut d, entry, 4);
+    let (out, report) = strip_with(&d, &preset(Preset::Default));
+    assert!(left(&report), "{report:?}");
+    assert_eq!(out[entry..entry + 4], d[entry..entry + 4]);
+    // The same through an address: the headers are loaded, but hold no debug data.
+    set_u32le(&mut d, cv + 20, entry as u32);
+    let (out, report) = strip_with(&d, &preset(Preset::Default));
+    assert!(left(&report), "{report:?}");
+    assert_eq!(out[entry..entry + 4], d[entry..entry + 4]);
+
+    // The certificate table, which the report says is kept.
+    let mut d = sign(&input);
+    let cert = u32le(&d, dir_at(&d, 4)) as usize..d.len();
+    point(&mut d, cert.start, cert.len() as u32);
+    let (out, report) = strip_with(&d, &preset(Preset::Default));
+    assert!(left(&report), "{report:?}");
+    let at = u32le(&out, dir_at(&out, 4)) as usize;
+    assert_eq!(out[at..at + cert.len()], d[cert]);
+    assert!(
+        report
+            .residue
+            .iter()
+            .any(|r| r.what.contains("Authenticode")),
+        "{:?}",
+        report.residue
+    );
+
+    // An overlay that stays. With pe.overlay, it goes as a whole.
+    let mut d = input.clone();
+    let at = d.len();
+    d.extend_from_slice(b"OVERLAY-PAYLOAD-0123456789");
+    point(&mut d, at, 8);
+    let (out, report) = strip_with(&d, &preset(Preset::Default));
+    assert!(left(&report), "{report:?}");
+    assert_eq!(out[at..], d[at..]);
+    let mut cfg = preset(Preset::Default);
+    cfg.enable("pe.overlay").unwrap();
+    let (out, report) = strip_with(&d, &cfg);
+    assert!(!contains(&out, b"OVERLAY-PAYLOAD"));
+    assert!(removed(&report) && !left(&report), "{report:?}");
+}
+
+/// hello-ver.exe with a resource directory `Size` of 0x500 (its section holds 0x400 bytes of
+/// file data) and the root entry's subdirectory at offset 0x47c: past the section's file data,
+/// where the file holds .reloc. Returns the input and the file range of .reloc.
+fn resources_past_their_section() -> (Vec<u8>, std::ops::Range<usize>) {
+    let mut d = fixture("pe/hello-ver.exe");
+    let dir = dir_at(&d, 2);
+    let base = rva_to_off(&d, u32le(&d, dir));
+    set_u32le(&mut d, dir + 4, 0x500);
+    set_u32le(&mut d, base + 16 + 4, 0x8000_0000 | 0x47c);
+    let reloc = section_header(&d, b".reloc");
+    let reloc =
+        u32le(&d, reloc + 20) as usize..(u32le(&d, reloc + 20) + u32le(&d, reloc + 16)) as usize;
+    assert!(reloc.contains(&(base + 0x47c)));
+    (d, reloc)
+}
+
+/// The resource tree is walked by address: a subdirectory past the resource section's file data
+/// is not read from (or zeroed in) what follows that data in the file.
+#[test]
+fn resource_walk_stays_in_the_resource_data() {
+    let (d, reloc) = resources_past_their_section();
+    for cfg in [only(&["pe.dir-timestamps"]), preset(Preset::Max)] {
+        let (out, _) = strip_with(&d, &cfg);
+        let changed = reloc.clone().find(|&i| out[i] != d[i]);
+        assert_eq!(changed, None, ".reloc changed");
+    }
+}
+
+/// The version resource is reported as removed only when its data is gone; otherwise the pass
+/// reports a skip and changes nothing.
+#[test]
+fn version_resource_is_removed_or_reported_kept() {
+    let input = fixture("pe/hello-ver.exe");
+    let text = utf16("Alice Example Corp");
+    let dir = dir_at(&input, 2);
+    let base = rva_to_off(&input, u32le(&input, dir));
+    // The version subdirectory past the directory's Size.
+    let mut small = input.clone();
+    set_u32le(&mut small, dir + 4, 0x20);
+    // Its data entry's size past the section's file data.
+    let mut unbacked = input.clone();
+    assert_eq!(u32le(&input, base + 0x48 + 4), 0x214);
+    set_u32le(&mut unbacked, base + 0x48 + 4, 0x10_0000);
+    let (past, _) = resources_past_their_section();
+    for (name, d) in [("small", small), ("unbacked", unbacked), ("past", past)] {
+        let (out, report) = strip_with(&d, &only(&["pe.version-info"]));
+        let removed = report.changes.iter().any(|c| c.pass == "pe.version-info");
+        assert_eq!(
+            removed,
+            !contains(&out, &text),
+            "{name}: {:?}",
+            report.changes
+        );
+        if !removed {
+            assert!(
+                report.skipped.iter().any(|s| s.pass == "pe.version-info"),
+                "{name}: {:?}",
+                report.skipped
+            );
+            assert!(out == d, "{name}");
+        }
+    }
+}
+
+/// A certificate table that ends where the COFF symbol table starts: the symbol table is still
+/// the symbol table, removed by pe.coff-symbols (it used to be taken for overlay data and kept,
+/// while the pointer to it was cleared).
+#[test]
+fn symbol_table_right_after_the_certificate_table() {
+    let mut d = fixture("pe/hello.exe");
+    let c = coff(&d);
+    let sym = u32le(&d, c + 8) as usize;
+    assert_eq!(sym % 8, 0);
+    let symbols = d[sym..sym + 18 * 8].to_vec();
+    let mut cert = Vec::new();
+    cert.extend_from_slice(&16u32.to_le_bytes());
+    cert.extend_from_slice(&[0, 2, 2, 0]);
+    cert.extend_from_slice(b"PKCS#7..");
+    d.splice(sym..sym, cert.iter().copied());
+    set_u32le(&mut d, c + 8, (sym + 16) as u32);
+    let security = dir_at(&d, 4);
+    set_u32le(&mut d, security, sym as u32);
+    set_u32le(&mut d, security + 4, 16);
+    let (out, report) = strip_with(&d, &preset(Preset::Default));
+    assert!(!contains(&out, &symbols), "{:?}", report.changes);
+    assert!(contains(&out, &cert));
+    assert!(
+        !report.residue.iter().any(|r| r.what.contains("overlay")),
+        "{:?}",
+        report.residue
+    );
+}
+
+/// A certificate directory entry with an offset but size 0 names no data: the overlay at that
+/// offset stays overlay, and pe.authenticode does not remove it.
+#[test]
+fn empty_certificate_entry_inside_the_overlay() {
+    let mut d = fixture("pe/standalone-overlay.exe");
+    let image_end = sections(&d)
+        .iter()
+        .map(|s| (s.2 + s.3) as usize)
+        .max()
+        .unwrap();
+    assert!(d.len() > image_end + 8);
+    let security = dir_at(&d, 4);
+    set_u32le(&mut d, security, (image_end + 8) as u32);
+    set_u32le(&mut d, security + 4, 0);
+    let (out, report) = strip_with(&d, &only(&["pe.authenticode"]));
+    assert!(contains(&out, b"OVERLAY-PAYLOAD"), "{:?}", report.changes);
 }

@@ -62,8 +62,9 @@ fn run_time_reader(elf: &Elf, p: &Patcher) -> Option<Reader> {
 /// An ELF executable or shared library being stripped.
 pub(crate) struct Image {
     elf: Elf,
-    /// The build-id descriptor, when `elf.build-id` derives it from the final output.
-    build_id: Option<Range<usize>>,
+    /// The build-id descriptors in the preserved prefix, when `elf.build-id` derives them from
+    /// the final output.
+    build_id: Option<Vec<Range<usize>>>,
     /// The loader that runs the file, detected in `inspect`.
     env: Env,
     /// A program that reads this file's sections at run time, detected in `inspect`.
@@ -122,7 +123,8 @@ impl Container for Image {
     /// In place, while the section headers still describe the file.
     fn in_place(&mut self, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
         dynamic::run(&self.elf, self.env, p, ctx)?;
-        self.build_id = notes::run(&self.elf, p, ctx)?;
+        let deferred = notes::run(&self.elf, p, ctx)?;
+        self.build_id = (!deferred.is_empty()).then_some(deferred);
         Ok(())
     }
 
@@ -173,12 +175,17 @@ impl Container for Image {
                 "Android's linker refuses to load a library without section headers (\"has no section headers\"), and reads them when it starts a program itself (linker64 <program>)",
             );
         }
-        plan.apply(&self.elf, p, ctx)
+        let preserved = plan.apply(&self.elf, p, ctx)?;
+        // A build-id after the prefix may have moved with the tail; finalize finds it again.
+        if let Some(descs) = &mut self.build_id {
+            descs.retain(|d| d.end <= preserved);
+        }
+        Ok(preserved)
     }
 
     fn finalize(&mut self, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
-        if let Some(desc) = self.build_id.take() {
-            notes::finalize_build_id(p, ctx, desc)?;
+        if let Some(descs) = self.build_id.take() {
+            notes::finalize_build_id(p, ctx, &descs)?;
         }
         Ok(())
     }
@@ -238,7 +245,9 @@ fn readonly_ranges(elf: &Elf, p: &Patcher) -> Vec<Range<usize>> {
         .phdrs
         .iter()
         .filter(|ph| ph.p_type == PT_LOAD && ph.flags & 0x3 == 0)
-        .map(|ph| ph.data.start.max(headers_end)..ph.data.end);
+        .map(|ph| ph.data.start.max(headers_end)..ph.data.end)
+        // A segment that ends inside the headers has no data after them.
+        .filter(|r| r.start < r.end);
     subtract(loads.collect(), &holes)
 }
 

@@ -62,7 +62,7 @@ pub struct ScrubPathEntry {
 
 /// Reads `[modes]` with pass ids as quoted keys (`"elf.build-id" = "zero"`), unquoted dotted
 /// keys (`elf.build-id = "zero"`) or nested tables (`[modes.elf]`): TOML reads the last two as
-/// tables, which are joined back into ids here.
+/// tables, which are joined back into ids here. One id given in two of these forms is an error.
 fn flat_modes<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, String>, D::Error> {
     fn flatten<E: serde::de::Error>(
         prefix: &str,
@@ -77,6 +77,12 @@ fn flat_modes<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, String
             };
             match value {
                 toml::Value::String(mode) => {
+                    if out.contains_key(&id) {
+                        return Err(E::custom(format!(
+                            "the mode of `{id}` is given twice: as a quoted key and as a \
+                             dotted key or table"
+                        )));
+                    }
                     out.insert(id, mode);
                 }
                 toml::Value::Table(t) => flatten(&id, t, out)?,
@@ -233,8 +239,9 @@ fn decode(bytes: &[u8]) -> Result<String, String> {
 /// A configuration file that gives exactly `cfg` when read back with no other flags.
 ///
 /// It is a snapshot: `only` lists every pass that runs and `force` the forced ones, by id, so
-/// passes that a later all-strip adds to a preset do not run under it. Modes are listed where
-/// they differ from the default, and scrub paths while scrub.paths runs.
+/// passes that a later all-strip adds to a preset do not run under it. Modes are listed for
+/// passes that run, where they differ from the default, and scrub paths while scrub.paths runs:
+/// settings that do nothing would be warned about when the file is read.
 pub fn effective(cfg: &Config) -> ConfigFile {
     let ids = |keep: &dyn Fn(&str) -> bool| -> Vec<String> {
         PASSES
@@ -261,6 +268,7 @@ pub fn effective(cfg: &Config) -> ConfigFile {
         force: ids(&|id| cfg.is_forced(id)),
         modes: PASSES
             .iter()
+            .filter(|p| cfg.is_enabled(p.id))
             .filter(|p| p.modes.first().is_some_and(|d| cfg.mode(p.id) != *d))
             .map(|p| (p.id.to_string(), cfg.mode(p.id).to_string()))
             .collect(),
@@ -321,7 +329,10 @@ mod tests {
                 "{case}: {} forced",
                 p.id
             );
-            assert_eq!(a.mode(p.id), b.mode(p.id), "{case}: {} mode", p.id);
+            // The mode of a pass that is off does nothing, and is not printed.
+            if a.is_enabled(p.id) {
+                assert_eq!(a.mode(p.id), b.mode(p.id), "{case}: {} mode", p.id);
+            }
         }
         if a.is_enabled("scrub.paths") {
             assert_eq!(a.scrub_paths(), b.scrub_paths(), "{case}: scrub paths");
@@ -378,6 +389,11 @@ mod tests {
                     "only = [\"macho.*\"]\nforce = [\"macho.rpath\"]\n[modes.macho]\nuuid = \"zero\"\n",
                 ),
             ),
+            // A shared file's modes for passes that --only leaves out.
+            (
+                &["--only", "elf.*"],
+                Some("[modes]\n\"pe.timestamp\" = \"zero\"\n\"elf.build-id\" = \"zero\"\n"),
+            ),
         ];
         for (args, text) in cases {
             let case = format!("{args:?} on {text:?}");
@@ -385,6 +401,8 @@ mod tests {
             let printed = render(&want);
             let have = build(&[], Some(&printed));
             assert_same(&want, &have, &case);
+            // Read back alone, it has nothing to warn about.
+            assert_eq!(warnings(&[], Some(&printed)), [] as [String; 0], "{case}");
             // A second round prints the same file.
             assert_eq!(render(&have), printed, "{case}");
         }
@@ -491,12 +509,18 @@ mod tests {
         assert!(!c.is_enabled("elf.rpath") && c.is_enabled("scrub.paths"));
         assert_eq!(c.scrub_paths().len(), 1);
         // The replaced selection is still checked.
-        for bad in ["enable = [\"elf.rpth\"]", "force = [\"pe.*\"]"] {
+        for bad in [
+            "enable = [\"elf.rpth\"]",
+            "force = [\"pe.*\"]",
+            "only = [\"pe.chksum\"]",
+        ] {
             let f = parse(bad);
-            assert!(
-                merge(&cli(&["--only", "pe.*"]), Some(("test.toml", &f))).is_err(),
-                "{bad}"
-            );
+            for flags in [&["--only", "pe.*"][..], &["--preset", "max"]] {
+                assert!(
+                    merge(&cli(flags), Some(("test.toml", &f))).is_err(),
+                    "{bad} {flags:?}"
+                );
+            }
         }
         // No warnings about the file's settings for passes the narrower run leaves out.
         assert!(warnings(&["--only", "pe.*"], Some(file)).is_empty());
@@ -527,6 +551,11 @@ mod tests {
             "force = [\"elf.rpath\"]\ndisable = [\"elf.rpath\"]\n",
             "disable = [\"scrub.paths\"]\n[[scrub-path]]\nfrom = \"/a\"\n",
             "[modes]\n\"elf.build-id\" = 1\n",
+            // One mode written both quoted and as a table.
+            "[modes]\n\"elf.build-id\" = \"zero\"\n[modes.elf]\nbuild-id = \"random\"\n",
+            "[modes.elf]\nbuild-id = \"random\"\n[modes]\n\"elf.build-id\" = \"zero\"\n",
+            "[modes]\n\"elf.build-id\" = \"zero\"\nelf.build-id = \"random\"\n",
+            "[modes]\nelf.build-id = \"random\"\n\"elf.build-id\" = \"zero\"\n",
         ] {
             let e = ConfigFile::parse(text, "test.toml").unwrap_err();
             assert!(e.starts_with("test.toml: "), "{text}: {e}");

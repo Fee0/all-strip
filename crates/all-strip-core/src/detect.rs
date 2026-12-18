@@ -43,7 +43,8 @@ pub fn detect(data: &[u8]) -> Result<Format> {
     }
     if data.len() >= 0x40 && &data[..2] == b"MZ" {
         let lfanew = u32::from_le_bytes(data[0x3c..0x40].try_into().unwrap()) as usize;
-        if data.get(lfanew..lfanew + 4) == Some(b"PE\0\0") {
+        let pe = lfanew.checked_add(4).and_then(|end| data.get(lfanew..end));
+        if pe == Some(b"PE\0\0") {
             return Ok(Format::Pe);
         }
         return Err(Error::Unsupported(
@@ -92,5 +93,14 @@ mod tests {
         );
         assert!(detect(&[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 52]).is_err());
         assert!(detect(b"hello world").is_err());
+    }
+
+    /// `e_lfanew` near `u32::MAX` must not overflow on 32-bit hosts.
+    #[test]
+    fn lfanew_at_the_end_of_the_address_space() {
+        let mut pe = vec![0u8; 0x40];
+        pe[..2].copy_from_slice(b"MZ");
+        pe[0x3c..0x40].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(detect(&pe).is_err());
     }
 }

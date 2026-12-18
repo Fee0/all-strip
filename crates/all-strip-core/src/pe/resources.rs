@@ -15,12 +15,17 @@ pub(super) fn version_info(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()
     let Some((_, rva, size)) = pe.dir(p.bytes(), DIR_RESOURCE) else {
         return Ok(());
     };
-    let Some(base) = pe.rva_to_off(rva, size.min(16)) else {
+    // Every part of the tree is found by address, as the loader finds it.
+    let map = |rel: u32, len: u32| pe.rva_to_off(rva.checked_add(rel)?, len);
+    let Some(base) = map(0, 16) else {
         return Ok(());
     };
     let named = p.u16(base + 12)? as usize;
     let ids = p.u16(base + 14)? as usize;
     let total = named + ids;
+    if map(0, 16 + total as u32 * 8) != Some(base) {
+        return Ok(());
+    }
     let Some(idx) = (named..total).find(|&e| p.u32(base + 16 + e * 8).ok() == Some(RT_VERSION))
     else {
         return Ok(());
@@ -31,10 +36,10 @@ pub(super) fn version_info(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()
     // to the system copy appears to need the version resource.
     let has_mui = (0..named).any(|e| {
         let name = p.u32(base + 16 + e * 8).unwrap_or(0);
-        let at = base + (name & 0x7fff_ffff) as usize;
         name & 0x8000_0000 != 0
-            && p.u16(at).ok() == Some(3)
-            && p.get(at + 2, 6).ok() == Some(&b"M\0U\0I\0"[..])
+            && map(name & 0x7fff_ffff, 8).is_some_and(|at| {
+                p.u16(at).ok() == Some(3) && p.get(at + 2, 6).ok() == Some(&b"M\0U\0I\0"[..])
+            })
     });
     let mui = has_mui.then_some("MUI resources are located through the version resource");
     if !ctx.check(
@@ -44,22 +49,32 @@ pub(super) fn version_info(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()
     ) {
         return Ok(());
     }
-    // Zero the data blobs of the subtree.
-    let mut n = 0;
+    // The data blobs of the subtree, every one located before anything changes: the resource
+    // is reported removed only when its data is gone.
     let target = p.u32(base + 16 + idx * 8 + 4)?;
-    let Some(tree) = walk(p.bytes(), base, size as usize, target, 4) else {
+    let blobs = walk(p.bytes(), size as usize, target, 4, map).and_then(|tree| {
+        if !tree.complete || tree.data.is_empty() {
+            return None;
+        }
+        tree.data
+            .iter()
+            .map(|&at| {
+                let (data_rva, data_size) = (p.u32(at).ok()?, p.u32(at + 4).ok()?);
+                let off = pe.rva_to_off(data_rva, data_size)?;
+                Some(off..off + data_size as usize)
+            })
+            .collect::<Option<Vec<_>>>()
+    });
+    let Some(blobs) = blobs else {
         ctx.skip(
             PassId::PeVersionInfo,
-            "the resource directory is malformed or implausibly large",
+            "its data cannot all be located in the file (the resource directory is malformed or implausibly large); left as it is",
         );
         return Ok(());
     };
-    for at in tree.data {
-        let data_rva = p.u32(at)?;
-        let data_size = p.u32(at + 4)?;
-        if let Some(off) = pe.rva_to_off(data_rva, data_size) {
-            n += p.zero(off..off + data_size as usize)?;
-        }
+    let mut n = 0;
+    for r in blobs {
+        n += p.zero(r)?;
     }
     // Remove the entry from the root directory.
     let first = base + 16;
@@ -77,47 +92,70 @@ pub(super) fn version_info(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()
 }
 
 /// The directory tables and data entries of a resource tree, as file offsets.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct Tree {
     pub dirs: Vec<usize>,
     pub data: Vec<usize>,
+    /// Nothing was passed over: no directory past the depth limit or the directory's size, and
+    /// no table or data entry that the file does not back.
+    pub complete: bool,
 }
 
 /// Walks the resource tree below `target` (an entry's offset field, relative to the resource
-/// directory at `base` of `size` bytes) through at most `levels` directory levels. Each directory
-/// is visited once, and the walk gives up (None) on unreadable or implausibly large trees, so
-/// crafted cycles cannot make it hang.
+/// directory of `size` bytes) through at most `levels` directory levels. `map` gives the file
+/// offset of `len` bytes at an offset relative to the directory, or None if the file does not
+/// back them: the loader finds each table by address, so the directory need not be contiguous in
+/// the file. Each directory is visited once, and the walk gives up (None) on unreadable or
+/// implausibly large trees, so crafted cycles cannot make it hang.
 pub(super) fn walk(
     data: &[u8],
-    base: usize,
     size: usize,
     target: u32,
     levels: u32,
+    map: impl Fn(u32, u32) -> Option<usize>,
 ) -> Option<Tree> {
     const MAX_ENTRIES: usize = 1 << 16;
     let le = crate::bytes::Endian::Little;
     let mut seen = std::collections::BTreeSet::new();
-    let mut tree = Tree::default();
+    let mut tree = Tree {
+        dirs: Vec::new(),
+        data: Vec::new(),
+        complete: true,
+    };
     let mut walked = 0usize;
     let mut stack = vec![(target, 0u32)];
     while let Some((t, depth)) = stack.pop() {
-        let rel = (t & 0x7fff_ffff) as usize;
-        let at = base.checked_add(rel)?;
+        let rel = t & 0x7fff_ffff;
         if t & 0x8000_0000 == 0 {
-            if !tree.data.contains(&at) {
-                tree.data.push(at);
+            match map(rel, 16) {
+                Some(at) if !tree.data.contains(&at) => tree.data.push(at),
+                Some(_) => {}
+                None => tree.complete = false,
             }
             continue;
         }
-        if depth >= levels || rel + 16 > size || !seen.insert(at) {
+        if depth >= levels || rel as usize + 16 > size {
+            tree.complete = false;
             continue;
         }
-        tree.dirs.push(at);
+        let Some(at) = map(rel, 16) else {
+            tree.complete = false;
+            continue;
+        };
+        if !seen.insert(at) {
+            continue;
+        }
         let count = le.u16(data, at + 12).ok()? as usize + le.u16(data, at + 14).ok()? as usize;
         walked += count;
         if walked > MAX_ENTRIES {
             return None;
         }
+        // The entries follow the table's header, where the file must back them too.
+        if map(rel, 16 + count as u32 * 8) != Some(at) {
+            tree.complete = false;
+            continue;
+        }
+        tree.dirs.push(at);
         for e in 0..count {
             stack.push((le.u32(data, at + 16 + e * 8 + 4).ok()?, depth + 1));
         }
@@ -143,7 +181,12 @@ mod tests {
         let data_entry = (16 + (N + 1) * 8) as u32;
         let at = 16 + N * 8;
         d[at + 4..at + 8].copy_from_slice(&data_entry.to_le_bytes());
-        let found = walk(&d, 0, d.len(), 0x8000_0000, 4).unwrap().data;
-        assert_eq!(found, vec![data_entry as usize]);
+        let map = |rel: u32, len: u32| {
+            let rel = rel as usize;
+            (rel + len as usize <= d.len()).then_some(rel)
+        };
+        let tree = walk(&d, d.len(), 0x8000_0000, 4, map).unwrap();
+        assert_eq!(tree.data, vec![data_entry as usize]);
+        assert!(tree.complete);
     }
 }
