@@ -1,6 +1,7 @@
 //! The files to strip: those named on the command line, and those found in named directories.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -86,7 +87,7 @@ fn walk(dir: &Path, root: usize, files: &mut Files) {
     };
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
-        let path = entry.path();
+        let path = child(dir, &entry.file_name());
         // `file_type` does not follow symbolic links.
         match entry.file_type() {
             Ok(t) if t.is_symlink() => files.out.push(Input::Skipped {
@@ -105,6 +106,19 @@ fn walk(dir: &Path, root: usize, files: &mut Files) {
             }),
         }
     }
+}
+
+/// `dir` joined with `name`, as the report shows it. On Windows the separator is `/` when `dir`
+/// uses only `/`, so that `out/bin` lists `out/bin/app.exe`, not `out/bin\app.exe`.
+fn child(dir: &Path, name: &OsStr) -> PathBuf {
+    #[cfg(windows)]
+    if let (Some(d), Some(n)) = (dir.to_str(), name.to_str()) {
+        if d.contains('/') && !d.contains('\\') {
+            let sep = if d.ends_with('/') { "" } else { "/" };
+            return PathBuf::from(format!("{d}{sep}{n}"));
+        }
+    }
+    dir.join(name)
 }
 
 /// Reads the file at `path`. With `skip`, a file that is surely not ELF, PE or Mach-O, judged

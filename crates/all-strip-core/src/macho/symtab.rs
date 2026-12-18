@@ -12,6 +12,7 @@ use crate::ctx::Ctx;
 use crate::error::Result;
 use crate::pass::PassId;
 use crate::patcher::Patcher;
+use crate::report::count;
 
 const N_STAB: u8 = 0xe0;
 const N_TYPE: u8 = 0x0e;
@@ -301,17 +302,26 @@ pub(super) fn run(
 
     ctx.change(
         PassId::MachoStabs,
-        format!("removed {n_stabs} STAB entries (debug map)"),
+        format!(
+            "removed {} (debug map)",
+            count(n_stabs, "STAB entry", "STAB entries")
+        ),
         n_stabs * esz,
     );
     ctx.change(
         PassId::MachoLocalSymbols,
-        format!("removed {n_locals} local symbols"),
+        format!(
+            "removed {}",
+            count(n_locals, "local symbol", "local symbols")
+        ),
         n_locals * esz,
     );
     ctx.change(
         PassId::MachoExportedSymbols,
-        format!("removed {n_exports} exported symbols"),
+        format!(
+            "removed {}",
+            count(n_exports, "exported symbol", "exported symbols")
+        ),
         n_exports * esz,
     );
     Ok(kept_exports)

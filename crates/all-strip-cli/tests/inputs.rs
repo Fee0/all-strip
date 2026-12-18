@@ -84,6 +84,25 @@ fn directory_strips_every_binary_below_it() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// A directory given with `/` lists its files with `/`, on Windows too.
+#[test]
+fn found_paths_keep_the_directory_separator() {
+    let d = tree("sep");
+    let arg = s(&d).replace('\\', "/");
+    let doc = json(&all_strip(&["-n", "--report", "json", &arg]));
+    let files: Vec<&str> = doc["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["file"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        files,
+        [format!("{arg}/bin/hello"), format!("{arg}/lib/exc.exe")]
+    );
+    let _ = fs::remove_dir_all(&d);
+}
+
 #[test]
 fn named_unsupported_file_fails_unless_skipped() {
     let d = tree("named");

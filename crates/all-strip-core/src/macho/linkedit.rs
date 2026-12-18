@@ -12,6 +12,7 @@ use crate::ctx::Ctx;
 use crate::error::Result;
 use crate::pass::PassId;
 use crate::patcher::Patcher;
+use crate::report::count;
 
 /// `macho.function-starts` and `macho.data-in-code`: the data is zeroed, the command dropped.
 pub(super) fn drop_tables(m: &mut MachO, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
@@ -81,8 +82,8 @@ pub(super) fn trim_exports(
     ctx.change(
         PassId::MachoExportedSymbols,
         format!(
-            "removed {} names from the export trie",
-            entries.len() - kept.len()
+            "removed {} from the export trie",
+            count(entries.len() - kept.len(), "name", "names")
         ),
         n,
     );

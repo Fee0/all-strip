@@ -8,6 +8,7 @@ use crate::ctx::Ctx;
 use crate::error::{Error, Result};
 use crate::pass::{DylibPathsMode, MachoRpathMode, PassId};
 use crate::patcher::Patcher;
+use crate::report::count;
 use crate::scrub::in_home_dir;
 
 /// `macho.tool-versions`, `macho.source-version`, `macho.dylib-timestamps`,
@@ -26,7 +27,7 @@ pub(super) fn edit(m: &mut MachO, ctx: &mut Ctx) {
         }
         ctx.change(
             PassId::MachoToolVersions,
-            format!("removed {ntools} tool versions"),
+            format!("removed {}", count(ntools, "tool version", "tool versions")),
             8 * ntools,
         );
     }

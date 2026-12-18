@@ -12,6 +12,7 @@ use crate::ctx::Ctx;
 use crate::error::Result;
 use crate::pass::{PassId, ScrubPathsMode};
 use crate::patcher::Patcher;
+use crate::report::count;
 use crate::toolchain::Toolchain;
 
 /// `ranges` come from the parsed models, which keep them inside the file. `idents` are the
@@ -65,7 +66,10 @@ fn compiler_ident(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Re
     if !ctx.on(PassId::ScrubCompilerIdent) {
         ctx.kept(
             PassId::ScrubCompilerIdent,
-            format!("{} GCC version strings in read-only data", hits.len()),
+            format!(
+                "{} in read-only data",
+                count(hits.len(), "GCC version string", "GCC version strings")
+            ),
             None,
         );
         return Ok(());
@@ -76,7 +80,14 @@ fn compiler_ident(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Re
     }
     ctx.change(
         PassId::ScrubCompilerIdent,
-        format!("zeroed {} compiler version strings", hits.len()),
+        format!(
+            "zeroed {}",
+            count(
+                hits.len(),
+                "compiler version string",
+                "compiler version strings"
+            )
+        ),
         n,
     );
     Ok(())
@@ -173,7 +184,10 @@ fn rustc_commit(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Resu
     }
     ctx.change(
         PassId::ScrubRustcCommit,
-        format!("replaced {} rustc commit hashes", hits.len()),
+        format!(
+            "replaced {}",
+            count(hits.len(), "rustc commit hash", "rustc commit hashes")
+        ),
         n,
     );
     Ok(())
@@ -567,10 +581,13 @@ fn paths(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> 
         let dirs = dirs.len();
         let mut what = Vec::new();
         if homes > 0 {
-            what.push(format!("{homes} home-directory paths in read-only data (panic locations, __FILE__, Go file names)"));
+            what.push(format!(
+                "{} in read-only data (panic locations, __FILE__, Go file names)",
+                count(homes, "home-directory path", "home-directory paths")
+            ));
         }
         if dirs > 0 {
-            what.push(format!("{dirs} Rust source paths with the directories they were built in (home directory, Cargo registry and git checkouts, OUT_DIR, rustup)"));
+            what.push(format!("{} with a build directory in front (home directory, Cargo registry and git checkouts, OUT_DIR, rustup)", count(dirs, "Rust source path", "Rust source paths")));
         }
         if !what.is_empty() {
             ctx.kept(
@@ -581,7 +598,7 @@ fn paths(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> 
         }
         return Ok(());
     }
-    let (mut n, mut count) = (0, 0);
+    let (mut n, mut n_prefixes) = (0, 0);
     // Explicit replacements first: they are usually longer and more specific.
     let cfg = ctx.cfg;
     for sp in cfg.scrub_paths() {
@@ -603,7 +620,7 @@ fn paths(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> 
             }
             matched += hits.len();
         }
-        count += matched;
+        n_prefixes += matched;
         ctx.scrub_matched(&sp.from, matched);
     }
     let mut dirs = 0;
@@ -620,15 +637,15 @@ fn paths(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> 
             let skip = if h.drive { 2 } else { 0 };
             let fill = widen(&vec![h.sep; h.units - skip], h.w);
             n += p.overwrite(h.start + skip * h.w, &fill)?;
-            count += 1;
+            n_prefixes += 1;
         }
     }
-    let what = match (count, dirs) {
-        (c, 0) => format!("scrubbed {c} path prefixes"),
-        (0, d) => format!("scrubbed the build directories of {d} Rust source paths"),
-        (c, d) => {
-            format!("scrubbed {c} path prefixes and the build directories of {d} Rust source paths")
-        }
+    let prefixes = count(n_prefixes, "path prefix", "path prefixes");
+    let sources = count(dirs, "Rust source path", "Rust source paths");
+    let what = match (n_prefixes, dirs) {
+        (_, 0) => format!("scrubbed {prefixes}"),
+        (0, _) => format!("scrubbed the build directories of {sources}"),
+        _ => format!("scrubbed {prefixes} and the build directories of {sources}"),
     };
     ctx.change(PassId::ScrubPaths, what, n);
     Ok(())

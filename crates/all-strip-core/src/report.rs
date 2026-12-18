@@ -118,3 +118,9 @@ impl Report {
         self.changes.iter().map(|c| c.bytes).sum()
     }
 }
+
+/// `n` and the noun that goes with it: `one` for 1, else `many` ("1 path prefix",
+/// "2 path prefixes").
+pub(crate) fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}

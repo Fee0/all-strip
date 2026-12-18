@@ -116,8 +116,10 @@ pub fn print_text(path: &Path, r: &Report, dry_run: bool) {
     let verb = if dry_run { "would " } else { "" };
     for c in &r.changes {
         println!(
-            "  {verb}strip  {:<24} {} ({} bytes)",
-            c.pass, c.what, c.bytes
+            "  {verb}strip  {:<24} {} ({})",
+            c.pass,
+            c.what,
+            bytes(c.bytes)
         );
     }
     for s in &r.skipped {
@@ -136,10 +138,15 @@ pub fn print_text(path: &Path, r: &Report, dry_run: bool) {
         println!("  nothing to strip with the selected passes");
     } else {
         println!(
-            "  size {} -> {} bytes ({} bytes removed or overwritten)",
+            "  size {} -> {} bytes ({} removed or overwritten)",
             r.input_size,
             r.output_size,
-            r.bytes_changed()
+            bytes(r.bytes_changed())
         );
     }
+}
+
+/// "1 byte", "2 bytes".
+fn bytes(n: usize) -> String {
+    format!("{n} {}", if n == 1 { "byte" } else { "bytes" })
 }
