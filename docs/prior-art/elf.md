@@ -85,7 +85,7 @@ Sources read before implementing (December 2026):
 - **Mode `remove`:** drops the entries.
 - **RPATH next to RUNPATH:** glibc and musl ignore `DT_RPATH` when `DT_RUNPATH` is present. Such an RPATH goes whole in either mode, so removing the RUNPATH cannot bring it into force.
 - **Improvement: the old path does not survive.** The bytes of the old string are zeroed when no other dynamic entry, symbol or version record references them.
-- **`elf.dynstr-slack`** applies the same reference analysis to the whole `.dynstr`. It covers every string-valued dynamic tag, symbol names, and verneed/verdef names. It declines when `.dynamic` contains any tag it does not know, because an unknown tag might reference a string.
+- **`elf.dynstr-slack`** applies the same reference analysis to the whole `.dynstr`. It covers every string-valued dynamic tag, symbol names, and verneed/verdef names. It declines when `.dynamic` contains any tag it does not know, because an unknown tag might reference a string. The processor tags it knows (elfutils `elf.h`, LLVM `DynamicTags.def`) are AArch64's (BTI and PAC PLT, variant PCS, MTE, PAuth RELR), PowerPC's, RISC-V's variant calling convention, and every MIPS tag but `DT_MIPS_IVERSION` and `DT_MIPS_PERF_SUFFIX` (string offsets) and `DT_MIPS_LIBLIST` (whose entries name strings). Checked on MIPS and RISC-V programs and libraries built by Debian's cross compilers: they run the same under qemu-user after `default` and `max`.
 
 ## Trailing data (`elf.trailing-data`)
 

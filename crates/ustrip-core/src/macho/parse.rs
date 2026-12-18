@@ -157,9 +157,10 @@ impl MachO {
         matches!(self.cputype, CPU_TYPE_ARM64 | CPU_TYPE_ARM64_32)
     }
 
-    /// The page size the kernel maps this architecture with.
+    /// The page size the kernel maps this architecture with (16 KiB on arm64 and watchOS's
+    /// arm64_32).
     pub fn page_size(&self) -> u64 {
-        if self.cputype == CPU_TYPE_ARM64 {
+        if matches!(self.cputype, CPU_TYPE_ARM64 | CPU_TYPE_ARM64_32) {
             0x4000
         } else {
             0x1000

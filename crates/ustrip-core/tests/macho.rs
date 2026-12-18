@@ -635,6 +635,73 @@ fn max_keeps_arm64_signatures_unless_forced() {
     object::read::macho::MachOFatFile32::parse(&*out).unwrap();
 }
 
+/// Checks an ad-hoc signature as the kernel does when it pages code in: every SHA-256 code
+/// slot of every CodeDirectory matches its page. `None` without a CodeDirectory.
+fn adhoc_valid(d: &[u8]) -> Option<bool> {
+    use sha2::{Digest, Sha256};
+    let be = |at: usize| u32::from_be_bytes(d[at..at + 4].try_into().unwrap());
+    let lc = cmd(d, LC_CODE_SIGNATURE)?;
+    let sig = u32le(d, lc + 8) as usize;
+    if be(sig) != 0xfade_0cc0 {
+        return None;
+    }
+    let mut found = false;
+    for i in 0..be(sig + 8) as usize {
+        let cd = sig + be(sig + 12 + 8 * i + 4) as usize;
+        if be(cd) != 0xfade_0c02 || d[cd + 37] != 2 {
+            continue;
+        }
+        found = true;
+        let (hashes, slots, limit) = (
+            be(cd + 16) as usize,
+            be(cd + 28) as usize,
+            be(cd + 32) as usize,
+        );
+        let (size, page) = (d[cd + 36] as usize, 1usize << d[cd + 39]);
+        for k in 0..slots {
+            let data = &d[k * page..((k + 1) * page).min(limit)];
+            let want = &d[cd + hashes + k * size..cd + hashes + (k + 1) * size];
+            if Sha256::digest(data).as_slice() != want {
+                return Some(false);
+            }
+        }
+    }
+    found.then_some(true)
+}
+
+/// The ad-hoc signature ustrip refreshes covers everything every pass changed, function starts
+/// and data in code included: checked page by page, on every signed fixture and slice.
+#[test]
+fn refreshed_adhoc_signatures_match_every_page() {
+    let mut checked = 0;
+    for f in [
+        "macho/hello-aarch64",
+        "macho/exc-aarch64",
+        "macho/gohello-arm64",
+        "macho/libfix-aarch64.dylib",
+    ] {
+        let input = fixture(f);
+        let Some(true) = adhoc_valid(&input) else {
+            continue;
+        };
+        // The check itself sees a changed byte.
+        let mut bad = input.clone();
+        bad[0x1000] ^= 1;
+        assert_eq!(adhoc_valid(&bad), Some(false), "{f}");
+        for p in [Preset::Minimal, Preset::Default, Preset::Max] {
+            let (out, report) = strip_with(&input, &preset(p));
+            assert_eq!(
+                adhoc_valid(&out),
+                Some(true),
+                "{f} {p:?}: {:?}",
+                report.changes
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked >= 6, "only {checked} signed cases");
+}
+
 /// What `codesign` does to an unsigned binary: an LC_CODE_SIGNATURE taken from the header
 /// padding, a signature appended at a 16-byte boundary, and __LINKEDIT grown to cover it.
 fn codesign(d: &[u8]) -> Option<Vec<u8>> {

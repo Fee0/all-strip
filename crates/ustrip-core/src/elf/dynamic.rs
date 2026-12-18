@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use super::parse::{EM_AARCH64, EM_MIPS, EM_PPC, EM_PPC64, Elf, PT_DYNAMIC, SHT_DYNSYM};
+use super::parse::{EM_AARCH64, EM_MIPS, EM_PPC, EM_PPC64, EM_RISCV, Elf, PT_DYNAMIC, SHT_DYNSYM};
 use crate::bytes::cstr;
 use crate::ctx::Ctx;
 use crate::env::Env;
@@ -67,12 +67,33 @@ fn known_os_tag(env: Env, tag: u64) -> bool {
     }
 }
 
-/// Processor-specific tags known not to reference `.dynstr`, per machine.
+/// Processor-specific tags known not to reference `.dynstr`, per machine (elfutils
+/// `libelf/elf.h`, LLVM `BinaryFormat/DynamicTags.def`).
 fn known_processor_tag(machine: u16, tag: u64) -> bool {
     match machine {
-        EM_AARCH64 => matches!(tag, 0x7000_0001 | 0x7000_0003 | 0x7000_0005),
+        // BTI_PLT, PAC_PLT, VARIANT_PCS, MEMTAG_MODE, _HEAP, _STACK, _GLOBALS, _GLOBALSSZ,
+        // AUTH_RELR, AUTH_RELRSZ, AUTH_RELRENT.
+        EM_AARCH64 => matches!(
+            tag,
+            0x7000_0001
+                | 0x7000_0003
+                | 0x7000_0005
+                | 0x7000_0009
+                | 0x7000_000b..=0x7000_000d
+                | 0x7000_000f
+                | 0x7000_0011..=0x7000_0013
+        ),
         EM_PPC64 => matches!(tag, 0x7000_0000..=0x7000_0003),
         EM_PPC => matches!(tag, 0x7000_0000 | 0x7000_0001),
+        // VARIANT_CC.
+        EM_RISCV => tag == 0x7000_0001,
+        // Addresses, counts and flags. Not IVERSION (0x70000004) and PERF_SUFFIX
+        // (0x7000002e), which are string offsets, nor LIBLIST (0x70000009, count 0x70000010),
+        // whose entries name strings.
+        EM_MIPS => {
+            matches!(tag, 0x7000_0001..=0x7000_0036)
+                && !matches!(tag, 0x7000_0004 | 0x7000_0009 | 0x7000_0010 | 0x7000_002e)
+        }
         _ => false,
     }
 }

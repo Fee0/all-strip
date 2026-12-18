@@ -43,6 +43,7 @@ pub const EM_MIPS: u16 = 8;
 pub const EM_PPC: u16 = 20;
 pub const EM_PPC64: u16 = 21;
 pub const EM_AARCH64: u16 = 183;
+pub const EM_RISCV: u16 = 243;
 
 const F: &str = "ELF";
 
