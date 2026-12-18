@@ -10,7 +10,7 @@ use crate::hash;
 use crate::pass::{BuildIdMode, PassId};
 use crate::patcher::Patcher;
 
-const NT_GNU_ABI_TAG: u32 = 1;
+pub(super) const NT_GNU_ABI_TAG: u32 = 1;
 const NT_GNU_BUILD_ID: u32 = 3;
 const NT_GNU_PROPERTY_TYPE_0: u32 = 5;
 const NT_FDO_PACKAGING_METADATA: u32 = 0xcafe_1a7e;
@@ -59,29 +59,29 @@ fn parse_notes(p: &Patcher, range: Range<usize>, align: u64) -> Vec<Note> {
     out
 }
 
-/// All notes the loader maps: PT_NOTE segments plus allocated SHT_NOTE sections.
+/// All notes the loader maps: PT_NOTE segments plus allocated SHT_NOTE sections. `elf` is
+/// parsed from bytes of `p`'s length, so every region lies inside `p`.
 pub fn loaded_notes(elf: &Elf, p: &Patcher) -> Vec<Note> {
     // 8-byte aligned note segments and sections hold 8-byte aligned descriptors (GNU property
     // notes); everything else uses 4-byte alignment.
     let mut regions: Vec<(Range<usize>, u64)> = Vec::new();
     // A note region the file does not hold completely is left alone.
-    for ph in elf.phdrs.iter().filter(|ph| ph.p_type == PT_NOTE) {
-        if ph.data.len() as u64 == ph.filesz {
-            regions.push((ph.data.clone(), note_align(elf, p, ph.at)));
-        }
+    for ph in elf
+        .phdrs
+        .iter()
+        .filter(|ph| ph.p_type == PT_NOTE && ph.complete())
+    {
+        regions.push((ph.data.clone(), if ph.align == 8 { 8 } else { 4 }));
     }
     for sh in elf
         .shdrs
         .iter()
-        .filter(|s| s.sh_type == SHT_NOTE && s.alloc() && s.data.len() as u64 == s.size)
+        .filter(|s| s.sh_type == SHT_NOTE && s.alloc() && s.complete())
     {
         regions.push((sh.data.clone(), if sh.addralign == 8 { 8 } else { 4 }));
     }
     let mut notes: Vec<Note> = Vec::new();
     for (r, align) in regions {
-        if r.end > p.len() {
-            continue;
-        }
         for n in parse_notes(p, r, align) {
             if !notes.iter().any(|m| m.at == n.at) {
                 notes.push(n);
@@ -89,15 +89,6 @@ pub fn loaded_notes(elf: &Elf, p: &Patcher) -> Vec<Note> {
         }
     }
     notes
-}
-
-/// The alignment of a PT_NOTE segment, read from its program header at `ph_at`.
-fn note_align(elf: &Elf, p: &Patcher, ph_at: usize) -> u64 {
-    let align_at = ph_at + if elf.wide { 48 } else { 28 };
-    match p.word(align_at, elf.wide) {
-        Ok(8) => 8,
-        _ => 4,
-    }
 }
 
 /// Runs the in-place note passes. Returns the build-id descriptor ranges when their replacement

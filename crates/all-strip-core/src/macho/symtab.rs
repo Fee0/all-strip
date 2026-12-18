@@ -100,29 +100,23 @@ pub(super) fn run(
     }
     let esz = if m.wide { 16 } else { 12 };
     let e = p.endian();
-    let syms = p.get(symoff, nsyms * esz)?.to_vec();
-    let strtab = p.get(stroff, strsize)?.to_vec();
-    let strx = |i: usize| e.u32(&syms, i * esz).unwrap_or(0) as usize;
+    // Borrowed: every read is done before the first write below.
+    let syms = p.get(symoff, nsyms * esz)?;
+    let strtab = p.get(stroff, strsize)?;
+    let strx = |i: usize| e.u32(syms, i * esz).unwrap_or(0) as usize;
     let ntype = |i: usize| syms[i * esz + 4];
-    let ndesc = |i: usize| e.u16(&syms, i * esz + 6).unwrap_or(0);
+    let ndesc = |i: usize| e.u16(syms, i * esz + 6).unwrap_or(0);
     let string = |off: usize| -> &[u8] {
         if off == 0 {
             b""
         } else {
-            cstr(&strtab, off, strtab.len()).unwrap_or(b"")
+            cstr(strtab, off, strtab.len()).unwrap_or(b"")
         }
     };
     let name = |i: usize| string(strx(i));
     // An N_INDR symbol's value is the string offset of the symbol it stands for.
     let indr = |i: usize| ntype(i) & N_STAB == 0 && ntype(i) & N_TYPE == N_INDR;
-    let value = |i: usize| -> usize {
-        let at = i * esz + 8;
-        if m.wide {
-            e.u64(&syms, at).unwrap_or(0) as usize
-        } else {
-            e.u32(&syms, at).unwrap_or(0) as usize
-        }
-    };
+    let value = |i: usize| e.word(syms, i * esz + 8, m.wide).unwrap_or(0) as usize;
     // The end of the last string a symbol names. Anything after it is not a name: PyInstaller
     // stores its archive there (it extends the string table over it so that codesign accepts
     // the file), and it stays byte for byte.

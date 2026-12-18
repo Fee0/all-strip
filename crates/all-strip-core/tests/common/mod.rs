@@ -214,6 +214,13 @@ pub fn set_subsystem(d: &[u8], subsystem: u16) -> Vec<u8> {
 
 /// Every fixture file, then the derived inputs, in the order golden.txt lists them.
 pub fn inputs() -> Vec<(String, Vec<u8>)> {
+    let mut out = fixture_files();
+    out.extend(derived());
+    out
+}
+
+/// Every fixture file as (`<format>/<name>`, bytes), by format and then by name.
+pub fn fixture_files() -> Vec<(String, Vec<u8>)> {
     let root = fixtures_dir();
     let mut out = Vec::new();
     for dir in ["elf", "macho", "pe"] {
@@ -228,7 +235,6 @@ pub fn inputs() -> Vec<(String, Vec<u8>)> {
             out.push((name, std::fs::read(&f).unwrap()));
         }
     }
-    out.extend(derived());
     out
 }
 

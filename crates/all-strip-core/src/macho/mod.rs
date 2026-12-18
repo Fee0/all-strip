@@ -108,12 +108,10 @@ impl Container for Image {
 
     /// Sections marked as holding instructions.
     fn code_ranges(&self, _p: &Patcher) -> Vec<Range<usize>> {
-        const S_ATTR_PURE_INSTRUCTIONS: u32 = 0x8000_0000;
-        const S_ATTR_SOME_INSTRUCTIONS: u32 = 0x0000_0400;
         self.segs
             .iter()
             .flat_map(|s| s.sections.iter())
-            .filter(|s| s.flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS) != 0)
+            .filter(|s| s.has_instructions())
             .map(|s| s.data.clone())
             .collect()
     }
@@ -142,8 +140,7 @@ impl Container for Image {
         let sig_range = m.find(LC_CODE_SIGNATURE).map(|i| m.linkedit_data(i));
         uuid::replace_with_hash(m, p, ctx, sig_range.clone())?;
         if let (Some(s), Some(_)) = (&self.signature, &sig_range) {
-            let changed = ctx.changed();
-            sig::after_edits(p, ctx, s, changed, self.env, m.needs_signature());
+            sig::after_edits(p, ctx, s, self.env, m.needs_signature());
         }
         Ok(())
     }

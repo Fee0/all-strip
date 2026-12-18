@@ -297,6 +297,13 @@ impl MachO {
         out
     }
 
+    /// The __LINKEDIT segment, as the commands describe it now.
+    pub fn linkedit(&self) -> Option<Segment> {
+        self.segments()
+            .into_iter()
+            .find(|s| s.name == b"__LINKEDIT")
+    }
+
     /// Offsets (within the segment command) of `filesize` and `vmsize`.
     pub fn seg_size_fields(&self) -> (usize, usize) {
         let w = self.w();
@@ -388,10 +395,11 @@ impl MachO {
         )
     }
 
-    /// The string a load command refers to through an `lc_str` offset at `off`.
-    pub fn lc_str(&self, i: usize, off: usize) -> Vec<u8> {
+    /// The string a load command refers to through the `lc_str` offset at 8 (the path or name
+    /// of a dylib or rpath command).
+    pub fn lc_str(&self, i: usize) -> Vec<u8> {
         let d = &self.cmds[i].data;
-        let start = self.get32(i, off) as usize;
+        let start = self.get32(i, 8) as usize;
         d.get(start..).map(name16).unwrap_or_default()
     }
 

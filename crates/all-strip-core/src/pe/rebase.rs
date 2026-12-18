@@ -72,9 +72,9 @@ pub(super) fn image_base(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> 
     };
     let delta = new.wrapping_sub(old);
     let mut n = 0;
-    for (off, kind) in targets {
-        p.data_in_code(off..off + if kind == REL_DIR64 { 8 } else { 4 });
-        if kind == REL_DIR64 {
+    for (off, width) in targets {
+        p.data_in_code(off..off + width);
+        if width == 8 {
             let v = p.word(off, true)?;
             n += p.overwrite(off, &v.wrapping_add(delta).to_le_bytes())?;
         } else {
@@ -91,17 +91,16 @@ pub(super) fn image_base(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> 
     Ok(())
 }
 
-/// File offsets and kinds of every base relocation target, or None if any entry is of a kind
-/// other than HIGHLOW/DIR64 or points outside the file data.
-fn reloc_targets(pe: &Pe, p: &Patcher) -> Option<Vec<(usize, u16)>> {
-    let (_, rva, size) = pe.dir(p.bytes(), DIR_BASERELOC)?;
-    let base = pe.rva_to_off(rva, size)?;
+/// File offsets and widths (4 for HIGHLOW, 8 for DIR64) of every base relocation target, or None
+/// if any entry is of another kind or points outside the file data.
+fn reloc_targets(pe: &Pe, p: &Patcher) -> Option<Vec<(usize, usize)>> {
+    let table = pe.dir_data(p.bytes(), DIR_BASERELOC)?;
     let mut out = Vec::new();
-    let mut at = base;
-    while at + 8 <= base + size as usize {
+    let mut at = table.start;
+    while at + 8 <= table.end {
         let page = p.u32(at).ok()?;
         let len = p.u32(at + 4).ok()? as usize;
-        if len < 8 || at + len > base + size as usize {
+        if len < 8 || at + len > table.end {
             return None;
         }
         for e in (at + 8..at + len).step_by(2) {
@@ -113,16 +112,47 @@ fn reloc_targets(pe: &Pe, p: &Patcher) -> Option<Vec<(usize, u16)>> {
                 REL_DIR64 if pe.plus => 8,
                 _ => return None,
             };
-            out.push((pe.rva_to_off(page.checked_add(rel)?, width)?, kind));
+            out.push((
+                pe.rva_to_off(page.checked_add(rel)?, width)?,
+                width as usize,
+            ));
         }
         at += len;
     }
     (!out.is_empty()).then_some(out)
 }
 
+/// Whether the file names the Cygwin or MSYS runtime DLL anywhere, in any case.
 fn imports_posix_runtime(data: &[u8]) -> bool {
-    [&b"cygwin1.dll"[..], b"msys-2.0.dll"].iter().any(|name| {
-        data.windows(name.len())
-            .any(|w| w.eq_ignore_ascii_case(name))
+    [&b"cygwin1.dll"[..], b"msys-2.0.dll"]
+        .iter()
+        .any(|name| contains_ignore_ascii_case(data, name))
+}
+
+/// Whether `needle` (not empty) occurs in `hay`, ignoring ASCII case. Compares only where the
+/// first byte matches, found with memchr.
+fn contains_ignore_ascii_case(hay: &[u8], needle: &[u8]) -> bool {
+    let first = needle[0];
+    memchr::memchr2_iter(first.to_ascii_lowercase(), first.to_ascii_uppercase(), hay).any(|i| {
+        hay.get(i..i + needle.len())
+            .is_some_and(|w| w.eq_ignore_ascii_case(needle))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::imports_posix_runtime;
+
+    #[test]
+    fn posix_runtime_is_found_in_any_case() {
+        assert!(imports_posix_runtime(b"\0KERNEL32.dll\0cygwin1.dll\0"));
+        assert!(imports_posix_runtime(b"xxCYGWIN1.DLL"));
+        assert!(imports_posix_runtime(b"Msys-2.0.Dll"));
+        assert!(imports_posix_runtime(b"ccmmmsys-2.0.dllx"));
+        assert!(!imports_posix_runtime(b"cygwin1.dl"));
+        assert!(!imports_posix_runtime(b"msys-2.0.dl"));
+        assert!(!imports_posix_runtime(b"cygwin2.dll msys-2.1.dll"));
+        assert!(!imports_posix_runtime(b"c"));
+        assert!(!imports_posix_runtime(b""));
+    }
 }

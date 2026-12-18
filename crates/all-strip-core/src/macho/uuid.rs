@@ -63,11 +63,7 @@ fn uuid_digest(m: &MachO, data: &[u8], sig: Option<Range<usize>>) -> [u8; 32] {
     if norm.len() >= 24 {
         norm[16..24].fill(0); // ncmds, sizeofcmds
     }
-    let linkedit = m
-        .segments()
-        .into_iter()
-        .find(|s| s.name == b"__LINKEDIT")
-        .map(|s| s.cmd);
+    let linkedit = m.linkedit().map(|s| s.cmd);
     let (fs, vs) = m.seg_size_fields();
     for (i, c) in m.cmds.iter().enumerate() {
         if c.cmd == LC_CODE_SIGNATURE {

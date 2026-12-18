@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The repository root.
@@ -12,6 +13,19 @@ pub fn repo_dir() -> PathBuf {
 /// `tests/fixtures`, holding the manifest and the built fixtures in `bin`.
 pub fn fixtures_dir() -> PathBuf {
     repo_dir().join("tests/fixtures")
+}
+
+/// Runs `astrip` with `args`.
+pub fn all_strip(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_astrip"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+/// `p` as a command-line argument.
+pub fn s(p: &Path) -> &str {
+    p.to_str().unwrap()
 }
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);

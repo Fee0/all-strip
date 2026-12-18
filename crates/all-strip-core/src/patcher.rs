@@ -70,15 +70,24 @@ impl Patcher {
     /// The first byte of machine code that an in-place edit changed, if any. Independent of the
     /// recorded edits: a pass that writes where it should not is caught here.
     pub fn code_edit(&self) -> Option<usize> {
-        let mut data = self.data_in_code.clone();
-        data.sort_by_key(|r| r.start);
+        // The declared data as sorted, disjoint ranges (a relocation table may list a place
+        // twice), so that the range holding a byte is found by binary search.
+        let mut data: Vec<Range<usize>> = Vec::with_capacity(self.data_in_code.len());
+        let mut sorted = self.data_in_code.clone();
+        sorted.sort_by_key(|r| r.start);
+        for r in sorted.into_iter().filter(|r| r.start < r.end) {
+            match data.last_mut() {
+                Some(last) if r.start <= last.end => last.end = last.end.max(r.end),
+                _ => data.push(r),
+            }
+        }
         for c in &self.code {
             for r in &self.allowed {
                 let (mut at, end) = (r.start.max(c.start), r.end.min(c.end));
                 while at < end {
-                    match data.iter().find(|d| d.start <= at && at < d.end) {
-                        Some(d) => at = d.end,
-                        None => return Some(at),
+                    match data.get(data.partition_point(|d| d.end <= at)) {
+                        Some(d) if d.start <= at => at = d.end,
+                        _ => return Some(at),
                     }
                 }
             }
@@ -107,6 +116,11 @@ impl Patcher {
 
     /// Overwrites bytes in place. Returns whether anything actually changed.
     pub fn write(&mut self, off: usize, bytes: &[u8]) -> Result<bool> {
+        Ok(self.overwrite(off, bytes)? > 0)
+    }
+
+    /// Overwrites bytes in place. Returns how many bytes differ from before.
+    pub fn overwrite(&mut self, off: usize, bytes: &[u8]) -> Result<usize> {
         let total = self.data.len();
         let end = off
             .checked_add(bytes.len())
@@ -115,24 +129,10 @@ impl Patcher {
             .data
             .get_mut(off..end)
             .ok_or_else(|| oob(off, bytes.len(), total))?;
-        if dst == bytes {
-            return Ok(false);
-        }
-        dst.copy_from_slice(bytes);
-        self.allow(off..end);
-        Ok(true)
-    }
-
-    /// Overwrites bytes in place. Returns how many bytes differ from before.
-    pub fn overwrite(&mut self, off: usize, bytes: &[u8]) -> Result<usize> {
-        let changed = self
-            .get(off, bytes.len())?
-            .iter()
-            .zip(bytes)
-            .filter(|(a, b)| a != b)
-            .count();
+        let changed = dst.iter().zip(bytes).filter(|(a, b)| a != b).count();
         if changed > 0 {
-            self.write(off, bytes)?;
+            dst.copy_from_slice(bytes);
+            self.allow(off..end);
         }
         Ok(changed)
     }
@@ -231,5 +231,35 @@ mod tests {
         assert_eq!(p.code_edit(), None);
         p.zero(6..10).unwrap();
         assert_eq!(p.code_edit(), Some(8));
+    }
+
+    #[test]
+    fn declared_data_may_be_unsorted_overlapping_and_repeated() {
+        let mut p = Patcher::new(vec![1; 64], Endian::Little);
+        p.protect_code(vec![0..64]);
+        for r in [
+            30..34,
+            10..14,
+            12..16,
+            10..14,
+            16..20,
+            20..20,
+            40..48,
+            42..44,
+        ] {
+            p.data_in_code(r);
+        }
+        p.zero(10..20).unwrap();
+        p.zero(30..34).unwrap();
+        p.zero(40..48).unwrap();
+        assert_eq!(p.code_edit(), None);
+        p.zero(18..22).unwrap();
+        assert_eq!(p.code_edit(), Some(20));
+        let mut p = Patcher::new(vec![1; 64], Endian::Little);
+        p.protect_code(vec![0..64]);
+        p.data_in_code(40..48);
+        p.data_in_code(42..44);
+        p.zero(41..49).unwrap();
+        assert_eq!(p.code_edit(), Some(48));
     }
 }

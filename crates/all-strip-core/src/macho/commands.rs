@@ -61,7 +61,7 @@ pub(super) fn edit(m: &mut MachO, ctx: &mut Ctx) {
         let mut i = 0;
         while i < m.cmds.len() {
             if m.cmds[i].cmd == LC_RPATH {
-                let path = m.lc_str(i, 8);
+                let path = m.lc_str(i);
                 // OS directories name no build and resolve `@rpath/` loads such as
                 // `@rpath/libswiftCore.dylib` (from /usr/lib/swift): they stay.
                 let system = SYSTEM_PREFIXES
@@ -99,7 +99,7 @@ fn install_name(m: &mut MachO, ctx: &mut Ctx) {
         if m.cmds[i].cmd != LC_ID_DYLIB {
             continue;
         }
-        let old = m.lc_str(i, 8);
+        let old = m.lc_str(i);
         if !old.starts_with(b"/") || SYSTEM_PREFIXES.iter().any(|p| old.starts_with(p)) {
             continue;
         }
@@ -125,15 +125,14 @@ fn dylib_paths(m: &mut MachO, ctx: &mut Ctx) {
         if !is_load(&m.cmds[i]) {
             continue;
         }
-        let old = m.lc_str(i, 8);
+        let old = m.lc_str(i);
         if !in_home_dir(&old) {
             continue;
         }
         // Two dependencies with the same file name from different directories would both
         // become the same load.
         let new = [prefix, relative_name(&old)].concat();
-        let clash =
-            (0..m.cmds.len()).any(|j| j != i && is_load(&m.cmds[j]) && m.lc_str(j, 8) == new);
+        let clash = (0..m.cmds.len()).any(|j| j != i && is_load(&m.cmds[j]) && m.lc_str(j) == new);
         if unresolvable && ctx.on(pass) {
             let why = format!(
                 "dependency {}: the executable has no LC_RPATH to resolve {}",

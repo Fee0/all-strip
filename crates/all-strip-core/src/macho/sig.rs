@@ -190,8 +190,7 @@ pub(super) fn remove(
             truncate_at = Some(o);
             // From the commands as they are now: earlier passes may have removed some, so an
             // index parsed from the input could name another command.
-            let linkedit = m.segments().into_iter().find(|s| s.name == b"__LINKEDIT");
-            if let Some(le) = linkedit {
+            if let Some(le) = m.linkedit() {
                 let Some(filesize) = (o as u64).checked_sub(le.fileoff) else {
                     return Err(malformed("Mach-O", "code signature lies before __LINKEDIT"));
                 };
@@ -211,13 +210,12 @@ pub(super) fn remove(
     Ok(truncate_at)
 }
 
-/// For a signature still in the output: refreshes an ad-hoc one when anything `changed`, or
-/// warns that it is stale, and reports the signing identifier as residue.
+/// For a signature still in the output: refreshes an ad-hoc one when any pass changed the image,
+/// or warns that it is stale, and reports the signing identifier as residue.
 pub(super) fn after_edits(
     p: &mut Patcher,
     ctx: &mut Ctx,
     s: &Signature,
-    changed: bool,
     env: Env,
     needs_signature: bool,
 ) {
@@ -230,7 +228,7 @@ pub(super) fn after_edits(
         ),
         None => "re-sign with `codesign -s - -f`".to_string(),
     };
-    if changed {
+    if ctx.changed() {
         if s.adhoc && ctx.on(PassId::MachoAdhocSignature) {
             match rehash(p, s) {
                 Ok(n) => ctx.change(

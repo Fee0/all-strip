@@ -100,10 +100,7 @@ fn dos_stub(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx, rich: Option<Range<usize>>)
         return Ok(());
     }
     let stub = &p.bytes()[0x40..0x80];
-    if !STUB_TEXTS
-        .iter()
-        .any(|t| stub.windows(t.len()).any(|w| w == *t))
-    {
+    if !STUB_TEXTS.iter().any(|t| crate::bytes::contains(stub, t)) {
         skip(
             ctx,
             "the bytes after the DOS header are no linker's stub; something may read them (Wine's builtin marker)".into(),

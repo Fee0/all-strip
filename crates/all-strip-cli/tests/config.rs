@@ -3,22 +3,10 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Output};
 
 mod common;
 
-use common::{fixtures_dir, scratch};
-
-fn all_strip(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_astrip"))
-        .args(args)
-        .output()
-        .unwrap()
-}
-
-fn s(p: &Path) -> &str {
-    p.to_str().unwrap()
-}
+use common::{all_strip, fixtures_dir, s, scratch};
 
 /// Strips the ELF fixture to a new file with `args` and returns the output.
 fn strip(dir: &Path, name: &str, args: &[&str]) -> Vec<u8> {

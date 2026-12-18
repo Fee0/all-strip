@@ -179,6 +179,11 @@ impl Cli {
         self.ops.len() + self.mode.len() + self.only.len() + usize::from(self.preset.is_some())
     }
 
+    /// Whether the text report goes to stdout: `--report text` without `--quiet`.
+    pub fn text_output(&self) -> bool {
+        self.report == ReportFormat::Text && !self.quiet
+    }
+
     /// Whether `--only` or `--preset` replaces a config file's pass selection.
     fn replaces_selection(&self) -> bool {
         !self.only.is_empty() || self.preset.is_some()

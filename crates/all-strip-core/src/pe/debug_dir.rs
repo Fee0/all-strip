@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use super::parse::{DEBUG_ENTRY_SIZE, DIR_DEBUG, Pe};
+use super::parse::{DEBUG_ENTRY_SIZE, DIR_DEBUG, Pe, entries};
 use crate::bytes::span;
 use crate::ctx::Ctx;
 use crate::error::Result;
@@ -25,12 +25,12 @@ pub(super) fn debug_directory(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result
         );
         return Ok(());
     };
-    let count = size as usize / DEBUG_ENTRY_SIZE;
+    let entries = entries(off..off + size as usize, DEBUG_ENTRY_SIZE);
+    let count = entries.len();
     // Kept entries with their payloads; removed ones with the pass that removes them.
     let mut kept: Vec<(Vec<u8>, Range<usize>)> = Vec::new();
     let mut removed: Vec<(PassId, u32, Range<usize>)> = Vec::new();
-    for i in 0..count {
-        let at = off + i * DEBUG_ENTRY_SIZE;
+    for at in entries {
         let entry = p.get(at, DEBUG_ENTRY_SIZE)?.to_vec();
         let ty = p.u32(at + 12)?;
         let (len, addr, ptr) = (p.u32(at + 16)?, p.u32(at + 20)?, p.u32(at + 24)?);

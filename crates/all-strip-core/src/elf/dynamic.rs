@@ -2,7 +2,9 @@
 
 use std::ops::Range;
 
-use super::parse::{EM_AARCH64, EM_MIPS, EM_PPC, EM_PPC64, EM_RISCV, Elf, PT_DYNAMIC, SHT_DYNSYM};
+use super::parse::{
+    DT_SONAME, EM_AARCH64, EM_MIPS, EM_PPC, EM_PPC64, EM_RISCV, Elf, PT_DYNAMIC, SHT_DYNSYM,
+};
 use crate::bytes::cstr;
 use crate::ctx::Ctx;
 use crate::env::Env;
@@ -16,7 +18,6 @@ const DT_HASH: u64 = 4;
 const DT_STRTAB: u64 = 5;
 const DT_SYMTAB: u64 = 6;
 const DT_STRSZ: u64 = 10;
-const DT_SONAME: u64 = 14;
 const DT_RPATH: u64 = 15;
 const DT_RUNPATH: u64 = 29;
 const DT_GNU_HASH: u64 = 0x6fff_fef5;
@@ -146,8 +147,14 @@ fn read_dynamic(elf: &Elf, p: &Patcher) -> Result<Option<Dynamic>> {
         }
         entries.push((tag, p.word(at + entsize / 2, elf.wide)?));
     }
-    let get = |t: u64| entries.iter().find(|e| e.0 == t).map(|e| e.1);
-    let (Some(strtab_va), Some(strsz)) = (get(DT_STRTAB), get(DT_STRSZ)) else {
+    let mut dynm = Dynamic {
+        start,
+        entsize,
+        entries,
+        capacity,
+        strtab: 0..0,
+    };
+    let (Some(strtab_va), Some(strsz)) = (dynm.get(DT_STRTAB), dynm.get(DT_STRSZ)) else {
         return Ok(None);
     };
     let Some(off) = file_offset(elf, p, strtab_va) else {
@@ -160,13 +167,8 @@ fn read_dynamic(elf: &Elf, p: &Patcher) -> Result<Option<Dynamic>> {
     else {
         return Ok(None);
     };
-    Ok(Some(Dynamic {
-        start,
-        entsize,
-        entries,
-        capacity,
-        strtab: off..end,
-    }))
+    dynm.strtab = off..end;
+    Ok(Some(dynm))
 }
 
 /// The file offset of address `va`, if it lies within the file: offsets near 2^64 would make
@@ -187,7 +189,7 @@ impl Dynamic {
 /// available estimate: the section header, DT_HASH, DT_GNU_HASH (ambiguous when no symbol is
 /// hashed), and the gap between `.dynsym` and the next dynamic table in memory.
 fn dynsym_count(elf: &Elf, p: &Patcher, dynm: &Dynamic) -> Option<usize> {
-    let ent = if elf.wide { 24 } else { 16 };
+    let ent = elf.sym_entsize();
     let from_shdr = elf
         .shdrs
         .iter()
@@ -281,7 +283,7 @@ fn string_refs(
     if let Some(symtab) = dynm.get(DT_SYMTAB) {
         let off = file_offset(elf, p, symtab)?;
         let n = dynsym_count(elf, p, dynm)?;
-        let ent = if elf.wide { 24 } else { 16 };
+        let ent = elf.sym_entsize();
         // An overcount may read bytes that are not symbols; that only keeps more bytes.
         for i in 0..n {
             match p.u32(off + i * ent) {
@@ -290,48 +292,80 @@ fn string_refs(
             }
         }
     }
-    if let (Some(va), Some(num)) = (dynm.get(DT_VERNEED), dynm.get(DT_VERNEEDNUM)) {
-        let mut at = file_offset(elf, p, va)?;
-        for _ in 0..num {
-            let cnt = p.u16(at + 2).ok()?;
-            refs.push(u64::from(p.u32(at + 4).ok()?));
-            let mut aux = at + p.u32(at + 8).ok()? as usize;
-            for _ in 0..cnt {
-                refs.push(u64::from(p.u32(aux + 8).ok()?));
-                let next = p.u32(aux + 12).ok()? as usize;
-                if next == 0 {
-                    break;
-                }
-                aux += next;
-            }
-            let next = p.u32(at + 12).ok()? as usize;
-            if next == 0 {
-                break;
-            }
-            at += next;
-        }
-    }
-    if let (Some(va), Some(num)) = (dynm.get(DT_VERDEF), dynm.get(DT_VERDEFNUM)) {
-        let mut at = file_offset(elf, p, va)?;
-        for _ in 0..num {
-            let cnt = p.u16(at + 6).ok()?;
-            let mut aux = at + p.u32(at + 12).ok()? as usize;
-            for _ in 0..cnt {
-                refs.push(u64::from(p.u32(aux).ok()?));
-                let next = p.u32(aux + 4).ok()? as usize;
-                if next == 0 {
-                    break;
-                }
-                aux += next;
-            }
-            let next = p.u32(at + 16).ok()? as usize;
-            if next == 0 {
-                break;
-            }
-            at += next;
+    for (tag, num_tag, chain) in [
+        (DT_VERNEED, DT_VERNEEDNUM, &VERNEED),
+        (DT_VERDEF, DT_VERDEFNUM, &VERDEF),
+    ] {
+        if let (Some(va), Some(num)) = (dynm.get(tag), dynm.get(num_tag)) {
+            chain.refs(p, file_offset(elf, p, va)?, num, &mut refs)?;
         }
     }
     Some(refs)
+}
+
+/// Where the records of a symbol version chain (`.gnu.version_r` or `.gnu.version_d`) keep the
+/// fields the walk reads, as offsets into an entry and into an aux record.
+struct VersionChain {
+    /// The entry's number of aux records (u16).
+    cnt: usize,
+    /// The entry's own name, if it has one (VERNEED's file name).
+    name: Option<usize>,
+    /// The first aux record, relative to the entry.
+    aux: usize,
+    /// The next entry, relative to this one (0 ends the chain).
+    next: usize,
+    /// The aux record's name.
+    aux_name: usize,
+    /// The next aux record, relative to this one (0 ends the list).
+    aux_next: usize,
+}
+
+/// `Elf*_Verneed` and `Elf*_Vernaux`.
+const VERNEED: VersionChain = VersionChain {
+    cnt: 2,
+    name: Some(4),
+    aux: 8,
+    next: 12,
+    aux_name: 8,
+    aux_next: 12,
+};
+
+/// `Elf*_Verdef` and `Elf*_Verdaux`.
+const VERDEF: VersionChain = VersionChain {
+    cnt: 6,
+    name: None,
+    aux: 12,
+    next: 16,
+    aux_name: 0,
+    aux_next: 4,
+};
+
+impl VersionChain {
+    /// Adds to `refs` the `.dynstr` offsets named by the `num` entries from file offset `at`.
+    /// `None` when a record cannot be read.
+    fn refs(&self, p: &Patcher, mut at: usize, num: u64, refs: &mut Vec<u64>) -> Option<()> {
+        for _ in 0..num {
+            let cnt = p.u16(at + self.cnt).ok()?;
+            if let Some(name) = self.name {
+                refs.push(u64::from(p.u32(at + name).ok()?));
+            }
+            let mut aux = at + p.u32(at + self.aux).ok()? as usize;
+            for _ in 0..cnt {
+                refs.push(u64::from(p.u32(aux + self.aux_name).ok()?));
+                let next = p.u32(aux + self.aux_next).ok()? as usize;
+                if next == 0 {
+                    break;
+                }
+                aux += next;
+            }
+            let next = p.u32(at + self.next).ok()? as usize;
+            if next == 0 {
+                break;
+            }
+            at += next;
+        }
+        Some(())
+    }
 }
 
 /// Marks the bytes of `.dynstr` covered by the referenced strings (each up to its NUL).
@@ -415,156 +449,171 @@ pub fn run(elf: &Elf, env: Env, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
     let Some(dynm) = read_dynamic(elf, p)? else {
         return Ok(());
     };
-    let strtab = dynm.strtab.clone();
-
     if rpath_on {
-        let remove_all = ctx.mode::<ElfRpathMode>() == ElfRpathMode::Remove;
-        let mut drop = Vec::new();
-        let mut cleared: Vec<Range<usize>> = Vec::new();
-        let mut done: Vec<u64> = Vec::new();
-        // Strings referenced by everything except the search paths. GNU ld merges string
-        // tails, so another name can live inside a search path string.
-        let path_entries: Vec<usize> = (0..dynm.entries.len())
-            .filter(|&i| matches!(dynm.entries[i].0, DT_RPATH | DT_RUNPATH))
-            .collect();
-        let other_refs = string_refs(elf, env, p, &dynm, &path_entries);
-        // glibc and musl ignore DT_RPATH when DT_RUNPATH is present. Such an RPATH goes whole:
-        // were the RUNPATH removed, it would come into force.
-        let has_runpath = path_entries
-            .iter()
-            .any(|&i| dynm.entries[i].0 == DT_RUNPATH);
-        for &i in &path_entries {
-            let (tag, val) = dynm.entries[i];
-            let Some(start) = usize::try_from(val)
-                .ok()
-                .and_then(|v| strtab.start.checked_add(v))
-            else {
-                continue;
-            };
-            let Some(s) = crate::bytes::cstr(p.bytes(), start, strtab.end).map(<[u8]>::to_vec)
-            else {
-                continue;
-            };
-            let label = if tag == DT_RPATH { "RPATH" } else { "RUNPATH" };
-            // An empty component (`a::b`, a leading or trailing colon) is the current directory
-            // to glibc, which ignores an empty string. Relative, it stays.
-            let components: Vec<&[u8]> = if s.is_empty() {
-                Vec::new()
-            } else {
-                s.split(|&b| b == b':').collect()
-            };
-            let dead = tag == DT_RPATH && has_runpath;
-            let kept: Vec<&[u8]> = if remove_all || dead {
-                Vec::new()
-            } else {
-                components
-                    .iter()
-                    .copied()
-                    .filter(|c| !is_absolute(c))
-                    .collect()
-            };
-            if kept.len() == components.len() && !s.is_empty() {
-                continue;
-            }
-            if kept.is_empty() {
-                drop.push(i);
-                cleared.push(val as usize..val as usize + s.len());
-                let why = if dead {
-                    " (the loader ignores it next to RUNPATH)"
-                } else {
-                    ""
-                };
-                ctx.change(
-                    PassId::ElfRpath,
-                    format!("{label} `{}` removed{why}", String::from_utf8_lossy(&s)),
-                    s.len().max(1),
-                );
-            } else if !done.contains(&val) {
-                // Shorter string written in place, the rest of the old one zeroed: only if no
-                // other string starts inside it.
-                let inside = |r: u64| r >= val && r < val + s.len() as u64;
-                let shared = match &other_refs {
-                    Some(refs) => refs.iter().any(|&r| inside(r)),
-                    None => true,
-                } || path_entries.iter().any(|&j| {
-                    let v = dynm.entries[j].1;
-                    let dead_j = dynm.entries[j].0 == DT_RPATH && has_runpath;
-                    j != i && v != val && inside(v) && !dead_j
-                });
-                if shared {
-                    ctx.skip(
-                        PassId::ElfRpath,
-                        format!(
-                            "{label} `{}` kept: other dynamic strings share its bytes, or their use is unknown",
-                            String::from_utf8_lossy(&s)
-                        ),
-                    );
-                    done.push(val);
-                    continue;
-                }
-                let mut new = kept.join(&b":"[..]);
-                if new.is_empty() {
-                    // Only an empty component stays: an empty string would not name the
-                    // current directory. The old string held an absolute component and a colon.
-                    new = b":".to_vec();
-                }
-                let n = p.overwrite(start, &new)?;
-                let tail = start + new.len()..start + s.len();
-                let z = p.zero(tail)?;
-                ctx.change(
-                    PassId::ElfRpath,
-                    format!(
-                        "{label} `{}` -> `{}`",
-                        String::from_utf8_lossy(&s),
-                        String::from_utf8_lossy(&new)
-                    ),
-                    n + z,
-                );
-                done.push(val);
-            }
+        rpath(elf, env, p, ctx, &dynm)?;
+    }
+    if slack_on {
+        slack(elf, env, p, ctx, &dynm.strtab)?;
+    }
+    Ok(())
+}
+
+/// `elf.rpath`: removes the absolute components of RPATH and RUNPATH (in `remove` mode, the
+/// whole entries).
+fn rpath(elf: &Elf, env: Env, p: &mut Patcher, ctx: &mut Ctx, dynm: &Dynamic) -> Result<()> {
+    let strtab = &dynm.strtab;
+    let remove_all = ctx.mode::<ElfRpathMode>() == ElfRpathMode::Remove;
+    let mut drop = Vec::new();
+    let mut cleared: Vec<Range<usize>> = Vec::new();
+    let mut done: Vec<u64> = Vec::new();
+    // Strings referenced by everything except the search paths. GNU ld merges string
+    // tails, so another name can live inside a search path string.
+    let path_entries: Vec<usize> = (0..dynm.entries.len())
+        .filter(|&i| matches!(dynm.entries[i].0, DT_RPATH | DT_RUNPATH))
+        .collect();
+    let other_refs = string_refs(elf, env, p, dynm, &path_entries);
+    // glibc and musl ignore DT_RPATH when DT_RUNPATH is present. Such an RPATH goes whole:
+    // were the RUNPATH removed, it would come into force.
+    let has_runpath = path_entries
+        .iter()
+        .any(|&i| dynm.entries[i].0 == DT_RUNPATH);
+    for &i in &path_entries {
+        let (tag, val) = dynm.entries[i];
+        let Some(start) = usize::try_from(val)
+            .ok()
+            .and_then(|v| strtab.start.checked_add(v))
+        else {
+            continue;
+        };
+        let Some(s) = cstr(p.bytes(), start, strtab.end).map(<[u8]>::to_vec) else {
+            continue;
+        };
+        let label = if tag == DT_RPATH { "RPATH" } else { "RUNPATH" };
+        // An empty component (`a::b`, a leading or trailing colon) is the current directory
+        // to glibc, which ignores an empty string. Relative, it stays.
+        let components: Vec<&[u8]> = if s.is_empty() {
+            Vec::new()
+        } else {
+            s.split(|&b| b == b':').collect()
+        };
+        let dead = tag == DT_RPATH && has_runpath;
+        let kept: Vec<&[u8]> = if remove_all || dead {
+            Vec::new()
+        } else {
+            components
+                .iter()
+                .copied()
+                .filter(|c| !is_absolute(c))
+                .collect()
+        };
+        if kept.len() == components.len() && !s.is_empty() {
+            continue;
         }
-        if !drop.is_empty() {
-            let n = rewrite_entries(elf, p, &dynm, &drop)?;
+        if kept.is_empty() {
+            drop.push(i);
+            cleared.push(val as usize..val as usize + s.len());
+            let why = if dead {
+                " (the loader ignores it next to RUNPATH)"
+            } else {
+                ""
+            };
             ctx.change(
                 PassId::ElfRpath,
-                "dynamic entries compacted",
-                n.min(dynm.entsize * drop.len()),
+                format!("{label} `{}` removed{why}", String::from_utf8_lossy(&s)),
+                s.len().max(1),
             );
-            match string_refs(elf, env, p, &dynm, &drop) {
-                Some(refs) => {
-                    let used = used_bytes(p, &strtab, &refs);
-                    for r in cleared {
-                        let n = zero_unused(p, &strtab, &used, r.start..r.end + 1)?;
-                        ctx.change(PassId::ElfRpath, "old path string zeroed in .dynstr", n);
-                    }
-                }
-                None => ctx.skip(
-                    PassId::ElfRpath,
-                    "old RPATH string left in .dynstr: the dynamic section has tags whose string use is unknown",
+            continue;
+        }
+        if done.contains(&val) {
+            continue;
+        }
+        done.push(val);
+        // Shorter string written in place, the rest of the old one zeroed: only if no other
+        // string starts inside it.
+        let inside = |r: u64| r >= val && r < val + s.len() as u64;
+        let shared = match &other_refs {
+            Some(refs) => refs.iter().any(|&r| inside(r)),
+            None => true,
+        } || path_entries.iter().any(|&j| {
+            let v = dynm.entries[j].1;
+            let dead_j = dynm.entries[j].0 == DT_RPATH && has_runpath;
+            j != i && v != val && inside(v) && !dead_j
+        });
+        if shared {
+            ctx.skip(
+                PassId::ElfRpath,
+                format!(
+                    "{label} `{}` kept: other dynamic strings share its bytes, or their use is unknown",
+                    String::from_utf8_lossy(&s)
                 ),
-            }
+            );
+            continue;
         }
-    }
-
-    if slack_on {
-        let Some(dynm) = read_dynamic(elf, p)? else {
-            return Ok(());
-        };
-        match string_refs(elf, env, p, &dynm, &[]) {
-            Some(refs) => {
-                let used = used_bytes(p, &strtab, &refs);
-                let n = zero_unused(p, &strtab, &used, 0..strtab.len())?;
-                ctx.change(
-                    PassId::ElfDynstrSlack,
-                    "unreferenced .dynstr bytes zeroed",
-                    n,
-                );
-            }
-            None => ctx.skip(
-                PassId::ElfDynstrSlack,
-                "the dynamic section has tags whose string use is unknown; .dynstr left as is",
+        let mut new = kept.join(&b":"[..]);
+        if new.is_empty() {
+            // Only an empty component stays: an empty string would not name the current
+            // directory. The old string held an absolute component and a colon.
+            new = b":".to_vec();
+        }
+        let n = p.overwrite(start, &new)?;
+        let tail = start + new.len()..start + s.len();
+        let z = p.zero(tail)?;
+        ctx.change(
+            PassId::ElfRpath,
+            format!(
+                "{label} `{}` -> `{}`",
+                String::from_utf8_lossy(&s),
+                String::from_utf8_lossy(&new)
             ),
+            n + z,
+        );
+    }
+    if drop.is_empty() {
+        return Ok(());
+    }
+    let n = rewrite_entries(elf, p, dynm, &drop)?;
+    ctx.change(
+        PassId::ElfRpath,
+        "dynamic entries compacted",
+        n.min(dynm.entsize * drop.len()),
+    );
+    // `drop` indexes the entries as they were read.
+    match string_refs(elf, env, p, dynm, &drop) {
+        Some(refs) => {
+            let used = used_bytes(p, strtab, &refs);
+            for r in cleared {
+                let n = zero_unused(p, strtab, &used, r.start..r.end + 1)?;
+                ctx.change(PassId::ElfRpath, "old path string zeroed in .dynstr", n);
+            }
         }
+        None => ctx.skip(
+            PassId::ElfRpath,
+            "old RPATH string left in .dynstr: the dynamic section has tags whose string use is unknown",
+        ),
+    }
+    Ok(())
+}
+
+/// `elf.dynstr-slack`: zeroes the bytes of `strtab` that nothing references, as the dynamic
+/// section reads after `elf.rpath`.
+fn slack(elf: &Elf, env: Env, p: &mut Patcher, ctx: &mut Ctx, strtab: &Range<usize>) -> Result<()> {
+    let Some(dynm) = read_dynamic(elf, p)? else {
+        return Ok(());
+    };
+    match string_refs(elf, env, p, &dynm, &[]) {
+        Some(refs) => {
+            let used = used_bytes(p, strtab, &refs);
+            let n = zero_unused(p, strtab, &used, 0..strtab.len())?;
+            ctx.change(
+                PassId::ElfDynstrSlack,
+                "unreferenced .dynstr bytes zeroed",
+                n,
+            );
+        }
+        None => ctx.skip(
+            PassId::ElfDynstrSlack,
+            "the dynamic section has tags whose string use is unknown; .dynstr left as is",
+        ),
     }
     Ok(())
 }

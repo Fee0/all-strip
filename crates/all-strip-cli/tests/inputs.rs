@@ -2,23 +2,11 @@
 //! shell completions and man page.
 
 use std::fs;
-use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 mod common;
 
-use common::{fixtures_dir, scratch};
-
-fn all_strip(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_astrip"))
-        .args(args)
-        .output()
-        .unwrap()
-}
-
-fn s(p: &Path) -> &str {
-    p.to_str().unwrap()
-}
+use common::{all_strip, fixtures_dir, s, scratch};
 
 fn elf() -> Vec<u8> {
     fs::read(fixtures_dir().join("bin/elf/hello")).unwrap()

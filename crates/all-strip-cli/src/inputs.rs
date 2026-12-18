@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 /// One thing to process, in command-line order.
@@ -107,21 +107,25 @@ fn walk(dir: &Path, root: usize, files: &mut Files) {
     }
 }
 
-/// Why a file is surely not ELF, PE or Mach-O, judged from its first bytes, so that a directory
-/// of large data files is not read in full. `None` where the whole file must be read to tell;
-/// read errors are left for that read to report.
-pub fn not_binary(path: &Path) -> Option<String> {
-    let mut head = [0u8; 8];
-    let mut f = fs::File::open(path).ok()?;
-    let mut n = 0;
-    while n < head.len() {
-        match f.read(&mut head[n..]) {
-            Ok(0) => break,
-            Ok(k) => n += k,
-            Err(_) => return None,
+/// Reads the file at `path`. With `skip`, a file that is surely not ELF, PE or Mach-O, judged
+/// from its first bytes, is passed over with the reason, so that a directory of large data
+/// files is not read in full.
+pub fn read(path: &Path, skip: bool) -> io::Result<Result<Vec<u8>, String>> {
+    let mut f = fs::File::open(path)?;
+    let mut data = Vec::new();
+    // A read error here is left for the full read to report.
+    if skip && (&mut f).take(8).read_to_end(&mut data).is_ok() {
+        if let Some(reason) = not_binary(&data) {
+            return Ok(Err(reason));
         }
     }
-    let head = &head[..n];
+    f.read_to_end(&mut data)?;
+    Ok(Ok(data))
+}
+
+/// Why a file that starts with `head` is surely not ELF, PE or Mach-O. `None` where the whole
+/// file must be read to tell.
+fn not_binary(head: &[u8]) -> Option<String> {
     // The PE signature can be anywhere after the DOS header, so every MZ file is read.
     if head.starts_with(b"MZ") {
         return None;

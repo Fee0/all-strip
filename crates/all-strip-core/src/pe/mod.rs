@@ -211,20 +211,17 @@ impl Container for Image {
                 s.chars & SCN_CNT_INITIALIZED_DATA != 0
                     && s.chars & (SCN_MEM_WRITE | SCN_MEM_EXECUTE | SCN_MEM_DISCARDABLE) == 0
             })
-            .map(|s| {
-                let size = s.raw_size.min(s.vsize.max(1));
-                span(s.raw_ptr.into(), size.into(), p.len())
-            })
+            .map(|s| span(s.raw_ptr.into(), s.data_size().into(), p.len()))
             .collect()
     }
 
     /// MinGW's linker puts GCC's idents at the end of `.rdata`.
-    fn ident_ranges(&self, p: &Patcher) -> Vec<Range<usize>> {
+    fn ident_ranges(&self, _p: &Patcher) -> Vec<Range<usize>> {
         self.pe
             .sections
             .iter()
             .filter(|s| s.name == b".rdata" && s.chars & SCN_CNT_INITIALIZED_DATA != 0)
-            .map(|s| span(s.raw_ptr.into(), s.raw_size.into(), p.len()))
+            .map(|s| s.raw.clone())
             .collect()
     }
 
@@ -233,12 +230,12 @@ impl Container for Image {
     fn code_ranges(&self, p: &Patcher) -> Vec<Range<usize>> {
         let (pe, d) = (&self.pe, p.bytes());
         let at = |rva: u32, len: u32| pe.rva_to_off(rva, len).map(|o| o..o + len as usize);
-        let mut data: Vec<Range<usize>> = (0..pe.ndirs)
-            .filter(|&i| i != parse::DIR_SECURITY)
-            .filter_map(|i| pe.dir(d, i))
-            .filter_map(|(_, rva, size)| at(rva, size))
+        let mut data: Vec<Range<usize>> = pe
+            .rva_dirs(d)
+            .filter_map(|(rva, size)| at(rva, size))
             .collect();
-        if let Some(table) = pe.dir(d, parse::DIR_DEBUG).and_then(|(_, r, s)| at(r, s)) {
+        if let Some(table) = pe.dir_data(d, parse::DIR_DEBUG) {
+            // Every entry the table starts, a trailing partial one too.
             for e in table.step_by(parse::DEBUG_ENTRY_SIZE) {
                 let le = |o| Endian::Little.u32(d, e + o).unwrap_or(0);
                 data.extend(at(le(20), le(16)).filter(|_| le(20) != 0));
@@ -250,7 +247,7 @@ impl Container for Image {
             .sections
             .iter()
             .filter(|s| s.chars & SCN_MEM_EXECUTE != 0)
-            .map(|s| s.mapped(s.raw_size.min(s.vsize.max(1)), d.len()))
+            .map(|s| s.mapped(s.data_size(), d.len()))
             .collect();
         crate::bytes::subtract(&code, &data)
     }
@@ -284,13 +281,7 @@ impl Container for Image {
                 .sections
                 .iter()
                 .find(|s| s.name == name && s.raw_size != 0)
-                .map(|s| {
-                    span(
-                        s.raw_ptr.into(),
-                        s.raw_size.min(s.vsize.max(1)).into(),
-                        p.len(),
-                    )
-                })
+                .map(|s| span(s.raw_ptr.into(), s.data_size().into(), p.len()))
         };
         RustSections {
             metadata: section(b".rustc").map(|r| (PassId::PeRustMetadata, r)),
@@ -310,22 +301,17 @@ impl Container for Image {
         timestamps::coff_timestamp(pe, p, ctx)?;
         // Only when something changed (an unchanged file is returned as it was), and a zero
         // checksum only when the pass is forced.
-        let forced = ctx.forced(PassId::PeChecksum);
-        if ctx.on(PassId::PeChecksum)
-            && (self.original_checksum != 0 || forced)
-            && (ctx.changed() || forced)
-        {
+        let (on, forced) = (ctx.on(PassId::PeChecksum), ctx.forced(PassId::PeChecksum));
+        // With the pass off, an edit leaves a checksum the linker wrote stale.
+        let stale = !on && self.original_checksum != 0 && ctx.changed();
+        if on && (self.original_checksum != 0 || forced) && (ctx.changed() || forced) {
             let sum = checksum(p.bytes(), pe.checksum_at());
             let n = p.overwrite(pe.checksum_at(), &sum.to_le_bytes())?;
             ctx.change(PassId::PeChecksum, "checksum recomputed", n);
         }
-        // With the pass off, the checksum an edit left stale shows the file was edited. (A
-        // checksum that was stale before is not the pass's to fix unless it is forced.)
-        if !ctx.on(PassId::PeChecksum)
-            && self.original_checksum != 0
-            && ctx.changed()
-            && checksum(p.bytes(), pe.checksum_at()) != self.original_checksum
-        {
+        // The stale checksum shows the file was edited. (A checksum that was stale before is
+        // not the pass's to fix unless it is forced.)
+        if stale && checksum(p.bytes(), pe.checksum_at()) != self.original_checksum {
             ctx.kept(
                 PassId::PeChecksum,
                 "a stale optional-header checksum (shows the file was edited after linking)",
@@ -333,11 +319,7 @@ impl Container for Image {
             );
         }
         // The PE format spec: the checksum of every driver is checked at load time.
-        if self.env == Env::WindowsNative
-            && !ctx.on(PassId::PeChecksum)
-            && self.original_checksum != 0
-            && ctx.changed()
-        {
+        if stale && self.env == Env::WindowsNative {
             ctx.warn("the checksum is now wrong, and Windows checks it when it loads a driver (enable pe.checksum)");
         }
         if self.strong_name && ctx.changed() {

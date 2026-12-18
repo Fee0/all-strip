@@ -14,7 +14,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 mod common;
 
 use all_strip_core::{Config, Preset};
-use common::fixtures_dir;
+use common::fixture_files;
 use sha2::{Digest, Sha256};
 
 /// A header field: its offset and width in bytes.
@@ -234,24 +234,6 @@ fn outcome(input: &[u8], cfg: &Config) -> String {
     }
 }
 
-fn fixtures() -> Vec<(String, Vec<u8>)> {
-    let root = fixtures_dir();
-    let mut out = Vec::new();
-    for dir in ["elf", "macho", "pe"] {
-        let mut files: Vec<_> = std::fs::read_dir(root.join(dir))
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .filter(|p| p.is_file())
-            .collect();
-        files.sort();
-        for f in files {
-            let name = format!("{dir}/{}", f.file_name().unwrap().to_string_lossy());
-            out.push((name, std::fs::read(&f).unwrap()));
-        }
-    }
-    out
-}
-
 #[test]
 fn malformed_offsets_and_sizes_never_panic() {
     std::panic::set_hook(Box::new(|info| {
@@ -265,7 +247,7 @@ fn malformed_offsets_and_sizes_never_panic() {
         ("default", Config::preset(Preset::Default)),
         ("max", Config::preset(Preset::Max)),
     ];
-    let fixtures = fixtures();
+    let fixtures = fixture_files();
     let text: String = std::thread::scope(|s| {
         let handles: Vec<_> = fixtures
             .iter()

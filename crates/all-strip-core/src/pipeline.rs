@@ -14,6 +14,7 @@ use std::ops::Range;
 
 use crate::bytes::Endian;
 use crate::ctx::Ctx;
+use crate::env::Env;
 use crate::error::Result;
 use crate::go::GoPlaces;
 use crate::patcher::Patcher;
@@ -49,9 +50,7 @@ pub(crate) trait Container: Sized {
 
     /// The machine code, which no pass may change (data that lies in it and that a pass edits
     /// on purpose is declared with [`Patcher::data_in_code`]).
-    fn code_ranges(&self, _p: &Patcher) -> Vec<Range<usize>> {
-        Vec::new()
-    }
+    fn code_ranges(&self, p: &Patcher) -> Vec<Range<usize>>;
 
     /// Where the Go toolchain keeps this binary's own build ID and build info.
     fn go_places(&self, p: &Patcher) -> GoPlaces;
@@ -72,6 +71,13 @@ pub(crate) trait Container: Sized {
     /// Metadata that always remains, with the reason (string literals and code are
     /// added for every format).
     fn residue(&self, ctx: &mut Ctx);
+
+    /// The checks of the loader for `env` that an edit can make a file fail, on a changed
+    /// output that passed validation. An error refuses the output; a message is a warning
+    /// (for a check the input failed already).
+    fn check_output(_env: Option<Env>, _input: &[u8], _output: &[u8]) -> Result<Option<String>> {
+        Ok(None)
+    }
 }
 
 /// The result of stripping one input.
@@ -86,11 +92,20 @@ pub(crate) struct Stripped {
 /// A whole input file of one format.
 pub(crate) trait Input {
     fn strip(data: Vec<u8>, ctx: &mut Ctx) -> Result<Stripped>;
+
+    /// See [`Container::check_output`].
+    fn check_output(_env: Option<Env>, _input: &[u8], _output: &[u8]) -> Result<Option<String>> {
+        Ok(None)
+    }
 }
 
 impl<C: Container> Input for C {
     fn strip(data: Vec<u8>, ctx: &mut Ctx) -> Result<Stripped> {
         run::<C>(data, ctx)
+    }
+
+    fn check_output(env: Option<Env>, input: &[u8], output: &[u8]) -> Result<Option<String>> {
+        <C as Container>::check_output(env, input, output)
     }
 }
 

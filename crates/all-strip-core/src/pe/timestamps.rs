@@ -1,10 +1,12 @@
 //! Build times: the COFF header stamp and the stamps inside data directories.
 
+use std::ops::Range;
+
 use super::parse::{
     DEBUG_ENTRY_SIZE, DIR_DEBUG, DIR_DELAY_IMPORT, DIR_EXPORT, DIR_LOAD_CONFIG, DIR_RESOURCE, Pe,
-    coff_hdr,
+    coff_hdr, entries,
 };
-use super::resources::walk;
+use super::resources::{by_address, walk};
 use crate::ctx::Ctx;
 use crate::error::Result;
 use crate::hash;
@@ -61,23 +63,21 @@ pub(super) fn dir_timestamps(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<
         return Ok(());
     }
     let mut n = 0;
-    let mut zero_stamp = |p: &mut Patcher, dir: usize, at_off: u32| -> Result<()> {
-        if let Some((_, rva, size)) = pe.dir(p.bytes(), dir) {
-            if size >= at_off + 4 {
-                if let Some(off) = pe.rva_to_off(rva, at_off + 4) {
-                    n += p.zero(off + at_off as usize..off + at_off as usize + 4)?;
-                }
-            }
+    for dir in [DIR_EXPORT, DIR_LOAD_CONFIG] {
+        if let Some(r) = stamp_field(pe, p.bytes(), dir) {
+            n += p.zero(r)?;
         }
-        Ok(())
-    };
-    zero_stamp(p, DIR_EXPORT, 4)?;
-    zero_stamp(p, DIR_LOAD_CONFIG, 4)?;
+    }
     // Every resource directory table, at every level.
     if let Some((_, rva, size)) = pe.dir(p.bytes(), DIR_RESOURCE) {
         // Each table by address: the directory need not be contiguous in the file.
-        let map = |rel: u32, len: u32| pe.rva_to_off(rva.checked_add(rel)?, len);
-        match walk(p.bytes(), size as usize, 0x8000_0000, 5, map) {
+        match walk(
+            p.bytes(),
+            size as usize,
+            0x8000_0000,
+            5,
+            by_address(pe, rva),
+        ) {
             Some(tree) => {
                 for at in tree.dirs {
                     n += p.zero(at + 4..at + 8)?;
@@ -90,26 +90,28 @@ pub(super) fn dir_timestamps(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<
         }
     }
     // Kept debug entries.
-    if let Some((_, rva, size)) = pe.dir(p.bytes(), DIR_DEBUG) {
-        if let Some(off) = pe.rva_to_off(rva, size) {
-            for i in 0..size as usize / DEBUG_ENTRY_SIZE {
-                let at = off + i * DEBUG_ENTRY_SIZE;
-                n += p.zero(at + 4..at + 8)?;
-            }
+    if let Some(table) = pe.dir_data(p.bytes(), DIR_DEBUG) {
+        for at in entries(table, DEBUG_ENTRY_SIZE) {
+            n += p.zero(at + 4..at + 8)?;
         }
     }
     // Delay-import descriptors (0 = not bound; the helper resolves by name).
-    if let Some((_, rva, size)) = pe.dir(p.bytes(), DIR_DELAY_IMPORT) {
-        if let Some(off) = pe.rva_to_off(rva, size) {
-            for i in 0..size as usize / 32 {
-                let at = off + i * 32;
-                if p.get(at, 32)?.iter().all(|&b| b == 0) {
-                    break;
-                }
-                n += p.zero(at + 28..at + 32)?;
+    if let Some(table) = pe.dir_data(p.bytes(), DIR_DELAY_IMPORT) {
+        for at in entries(table, 32) {
+            if p.get(at, 32)?.iter().all(|&b| b == 0) {
+                break;
             }
+            n += p.zero(at + 28..at + 32)?;
         }
     }
     ctx.change(PassId::PeDirTimestamps, "directory timestamps zeroed", n);
     Ok(())
+}
+
+/// The timestamp at offset 4 of a directory (export, load config) that holds it, when the file
+/// backs it.
+fn stamp_field(pe: &Pe, d: &[u8], dir: usize) -> Option<Range<usize>> {
+    let (_, rva, _) = pe.dir(d, dir).filter(|&(_, _, size)| size >= 8)?;
+    let off = pe.rva_to_off(rva, 8)?;
+    Some(off + 4..off + 8)
 }

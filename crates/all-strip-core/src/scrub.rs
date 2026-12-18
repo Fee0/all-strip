@@ -341,12 +341,24 @@ fn cargo_anchors(d: &[u8], r: &Range<usize>) -> Vec<usize> {
         let end = at + 1 + c.len();
         (!c.is_empty() && end < r.end && is_sep(d[end])).then_some((end, c))
     };
+    /// What must follow each directory name.
+    #[derive(Clone, Copy)]
+    enum Dir {
+        /// `registry/src/<index>-<hash>/`.
+        Registry,
+        /// `git/checkouts/<repo>-<hash>/`.
+        Checkouts,
+        /// `rustlib/src/rust/`.
+        Rustlib,
+        /// `build/<package>-<hash>/out/`.
+        Build,
+    }
     let mut out = Vec::new();
-    for (name, check) in [
-        (&b"registry"[..], 0),
-        (b"checkouts", 1),
-        (b"rustlib", 2),
-        (b"build", 3),
+    for (name, dir) in [
+        (&b"registry"[..], Dir::Registry),
+        (b"checkouts", Dir::Checkouts),
+        (b"rustlib", Dir::Rustlib),
+        (b"build", Dir::Build),
     ] {
         for at in find_all(&d[r.clone()], name)
             .into_iter()
@@ -356,18 +368,18 @@ fn cargo_anchors(d: &[u8], r: &Range<usize>) -> Vec<usize> {
             if at == r.start || !is_sep(d[at - 1]) || end >= r.end || !is_sep(d[end]) {
                 continue;
             }
-            let ok = match check {
-                0 => next(end).is_some_and(|(e, c)| {
+            let ok = match dir {
+                Dir::Registry => next(end).is_some_and(|(e, c)| {
                     c == b"src" && next(e).is_some_and(|(_, c)| hashed_dir(c))
                 }),
-                1 => {
+                Dir::Checkouts => {
                     next(end).is_some_and(|(_, c)| hashed_dir(c))
                         && d[r.start..at - 1].ends_with(b"git")
                 }
-                2 => next(end).is_some_and(|(e, c)| {
+                Dir::Rustlib => next(end).is_some_and(|(e, c)| {
                     c == b"src" && next(e).is_some_and(|(_, c)| c == b"rust")
                 }),
-                _ => next(end).is_some_and(|(e, c)| {
+                Dir::Build => next(end).is_some_and(|(e, c)| {
                     hashed_dir(c) && next(e).is_some_and(|(_, c)| c == b"out")
                 }),
             };
@@ -382,8 +394,8 @@ fn cargo_anchors(d: &[u8], r: &Range<usize>) -> Vec<usize> {
 /// Where to start on the path through the Cargo anchor at `sep`, and whether that is a drive
 /// letter. Strings are packed without terminators, so the text in front may belong to another
 /// string: only a start that can be told is taken. A drive letter (not a URL's `scheme://`)
-/// is one, and so is a home prefix (`homes`), from which the path is found instead (None).
-/// Otherwise only Cargo's directories go, from the anchor on.
+/// is one, and so is a home prefix (`homes`, sorted), from which the path is found instead
+/// (None). Otherwise only Cargo's directories go, from the anchor on.
 fn anchor_start(d: &[u8], r: &Range<usize>, sep: usize, homes: &[usize]) -> Option<(usize, bool)> {
     let mut k = sep;
     while k > r.start && path_char(d[k - 1]) {
@@ -400,7 +412,10 @@ fn anchor_start(d: &[u8], r: &Range<usize>, sep: usize, homes: &[usize]) -> Opti
         .rposition(|w| w[..3] == *b".rs" && is_sep(w[3]))
         .map(|i| k + i + 3);
     let from = behind.unwrap_or(if drive { k - 2 } else { k });
-    if homes.iter().any(|&h| (from..sep).contains(&h)) {
+    if homes
+        .get(homes.partition_point(|&h| h < from))
+        .is_some_and(|&h| h < sep)
+    {
         return None;
     }
     Some(match (drive, behind) {
@@ -461,14 +476,20 @@ fn crate_floor(c: &[&[u8]], home: bool) -> (usize, bool) {
 /// revision in front of `src` goes too, and a drive letter stays.
 /// Paths start at a home-directory prefix or a drive letter, or hold one of Cargo's
 /// directories ([`cargo_anchors`]), from which they are scrubbed when their start cannot be
-/// told; `/rustc/<hash>/` paths are `scrub.rustc-commit`'s.
-fn rust_build_dirs(p: &Patcher, ranges: &[Range<usize>]) -> Vec<(Range<usize>, u8)> {
+/// told; `/rustc/<hash>/` paths are `scrub.rustc-commit`'s. `homes` is what [`home_prefixes`]
+/// finds in the same bytes. The ranges returned are sorted and disjoint.
+fn rust_build_dirs(
+    p: &Patcher,
+    ranges: &[Range<usize>],
+    homes: &[Home],
+) -> Vec<(Range<usize>, u8)> {
     let d = p.bytes();
-    let mut starts: Vec<(usize, bool)> = home_prefixes(p, ranges)
-        .into_iter()
+    let mut starts: Vec<(usize, bool)> = homes
+        .iter()
         .filter(|h| h.w == 1)
         .map(|h| (h.start, h.drive))
         .collect();
+    // Sorted, as `home_prefixes` returns them.
     let homes: Vec<usize> = starts.iter().map(|s| s.0).collect();
     for r in ranges {
         starts.extend(
@@ -498,7 +519,7 @@ fn rust_build_dirs(p: &Patcher, ranges: &[Range<usize>]) -> Vec<(Range<usize>, u
         }
         let last = comps.len() - 1;
         let names: Vec<&[u8]> = comps.iter().map(|&(_, c)| c).collect();
-        let (floor, exact) = crate_floor(&names, homes.contains(&start));
+        let (floor, exact) = crate_floor(&names, homes.binary_search(&start).is_ok());
         let floor = floor.min(last);
         // The crate directory holds `src`; only a `src` after the floor is a crate's.
         let keep = match names[floor..last].iter().rposition(|c| *c == b"src") {
@@ -527,18 +548,20 @@ fn rust_build_dirs(p: &Patcher, ranges: &[Range<usize>]) -> Vec<(Range<usize>, u
 fn paths(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> {
     let rust = ctx.has_toolchain(Toolchain::Rust);
     if !ctx.on(PassId::ScrubPaths) {
+        let homes = home_prefixes(p, ranges);
         let dirs = if rust {
-            rust_build_dirs(p, ranges)
+            rust_build_dirs(p, ranges, &homes)
         } else {
             Vec::new()
         };
         // Counted once: as a Rust source path when one starts with it (after a drive letter).
-        let homes = home_prefixes(p, ranges)
-            .into_iter()
+        // Of the sorted, disjoint `dirs`, only the first that ends after `h.start` can hold it.
+        let homes = homes
+            .iter()
             .filter(|h| {
                 !dirs
-                    .iter()
-                    .any(|(r, _)| r.start <= h.start + 2 && h.start < r.end)
+                    .get(dirs.partition_point(|(r, _)| r.end <= h.start))
+                    .is_some_and(|(r, _)| r.start <= h.start + 2)
             })
             .count();
         let dirs = dirs.len();
@@ -587,7 +610,7 @@ fn paths(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> 
     if ctx.mode::<ScrubPathsMode>() == ScrubPathsMode::Auto {
         // Recomputed after each step: explicit replacements may have covered some.
         if rust {
-            for (r, sep) in rust_build_dirs(p, ranges) {
+            for (r, sep) in rust_build_dirs(p, ranges, &home_prefixes(p, ranges)) {
                 n += p.fill(r, sep)?;
                 dirs += 1;
             }
@@ -671,7 +694,8 @@ mod tests {
     fn rust_scrub(s: &str) -> String {
         let p = Patcher::new(s.as_bytes().to_vec(), Endian::Little);
         let mut out = s.as_bytes().to_vec();
-        for (r, sep) in rust_build_dirs(&p, &[0..s.len()]) {
+        let ranges = [0..s.len()];
+        for (r, sep) in rust_build_dirs(&p, &ranges, &home_prefixes(&p, &ranges)) {
             out[r].fill(sep);
         }
         String::from_utf8(out).unwrap()

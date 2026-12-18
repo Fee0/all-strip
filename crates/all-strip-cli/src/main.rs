@@ -75,9 +75,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     let file = cli.config.as_ref().map(|p| p.display().to_string());
-    if let (Some(name), Some(sum), ReportFormat::Text, false) =
-        (&file, &sha256, cli.report, cli.quiet)
-    {
+    if let (Some(name), Some(sum), true) = (&file, &sha256, cli.text_output()) {
         let flags = match cli.selection_flags() {
             0 => String::new(),
             1 => ", plus 1 flag".to_string(),
@@ -121,7 +119,7 @@ fn main() -> ExitCode {
             }
         }
     }
-    if cli.report == ReportFormat::Text && !cli.quiet {
+    if cli.text_output() {
         // The JSON report lists each skipped file with its reason; the text report counts them.
         let other = skipped.len() - unsupported;
         match unsupported {
@@ -216,11 +214,6 @@ fn process(cli: &Cli, cfg: &Config, path: &Path, skip: bool) -> Result<FileEntry
         file: path.display().to_string(),
         reason,
     };
-    if skip {
-        if let Some(reason) = inputs::not_binary(path) {
-            return Err(skipped(reason));
-        }
-    }
     let fail = |stderr: String, error: String| {
         eprintln!("astrip: {stderr}");
         Ok(FileEntry::Failed {
@@ -228,8 +221,9 @@ fn process(cli: &Cli, cfg: &Config, path: &Path, skip: bool) -> Result<FileEntry
             error,
         })
     };
-    let input = match fs::read(path) {
-        Ok(d) => d,
+    let input = match inputs::read(path, skip) {
+        Ok(Ok(d)) => d,
+        Ok(Err(reason)) => return Err(skipped(reason)),
         Err(e) => return fail(format!("{}: {e}", path.display()), e.to_string()),
     };
     let (out, mut report) = match all_strip_core::strip(&input, cfg) {
@@ -249,7 +243,7 @@ fn process(cli: &Cli, cfg: &Config, path: &Path, skip: bool) -> Result<FileEntry
         Err(e) => return fail(format!("{}: {e}", path.display()), e.to_string()),
     };
     if cli.deny_warnings && !report.warnings.is_empty() {
-        if cli.report == ReportFormat::Text && !cli.quiet {
+        if cli.text_output() {
             print_text(path, &report, true);
         }
         let warnings = report.warnings.join("; ");
@@ -285,7 +279,7 @@ fn process(cli: &Cli, cfg: &Config, path: &Path, skip: bool) -> Result<FileEntry
         }
         written = Some(dest.display().to_string());
     }
-    if cli.report == ReportFormat::Text && !cli.quiet {
+    if cli.text_output() {
         print_text(path, &report, cli.dry_run);
     }
     Ok(FileEntry::Done {

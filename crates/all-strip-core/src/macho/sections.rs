@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use super::parse::Segment;
+use super::parse::{Section, Segment};
 use crate::ctx::Ctx;
 use crate::error::Result;
 use crate::go::GoPlaces;
@@ -57,12 +57,7 @@ fn zero_segment(
 /// The build ID string at the start of `__text` and the `__go_buildinfo` section, where cmd/go
 /// and debug/buildinfo look for them.
 pub(super) fn go_places(segs: &[Segment]) -> GoPlaces {
-    let section = |name: &[u8]| {
-        segs.iter()
-            .flat_map(|s| s.sections.iter())
-            .find(|s| s.sectname == name)
-            .map(|s| s.data.clone())
-    };
+    let section = |name| named(segs, name).next().map(|s| s.data.clone());
     GoPlaces {
         notes: Vec::new(),
         text: section(b"__text").map(|r| r.start..r.end.min(r.start + crate::go::BUILDID_TEXT)),
@@ -72,16 +67,22 @@ pub(super) fn go_places(segs: &[Segment]) -> GoPlaces {
 
 /// `__DATA,.rustc` and `__DATA,.dep-v0` (found by section name in any segment).
 pub(super) fn rust_sections(segs: &[Segment]) -> RustSections {
-    let section = |name: &[u8]| {
-        segs.iter()
-            .flat_map(|s| s.sections.iter())
-            .find(|s| s.sectname == name && !s.is_zerofill() && !s.data.is_empty())
+    let section = |name| {
+        named(segs, name)
+            .find(|s| !s.is_zerofill() && !s.data.is_empty())
             .map(|s| s.data.clone())
     };
     RustSections {
         metadata: section(b".rustc").map(|r| (PassId::MachoRustMetadata, r)),
         audit: section(b".dep-v0"),
     }
+}
+
+/// The sections called `name`, in any segment, in file order.
+fn named<'a>(segs: &'a [Segment], name: &'a [u8]) -> impl Iterator<Item = &'a Section> {
+    segs.iter()
+        .flat_map(|s| s.sections.iter())
+        .filter(move |s| s.sectname == name)
 }
 
 /// Read-only data: the non-code sections of __TEXT and the sections of __DATA_CONST (Go keeps

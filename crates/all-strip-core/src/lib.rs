@@ -74,18 +74,22 @@ use pipeline::{Input, Stripped};
 /// not pass validation.
 pub fn strip(input: &[u8], config: &Config) -> Result<(Vec<u8>, Report)> {
     let format = detect(input)?;
+    match format {
+        Format::Elf => strip_as::<elf::Image>(input, format, config),
+        Format::Pe => strip_as::<pe::Image>(input, format, config),
+        Format::MachO => strip_as::<macho::Image>(input, format, config),
+        Format::MachOFat => strip_as::<macho::Fat>(input, format, config),
+    }
+}
+
+/// [`strip`] for an input of `format`, read as an `I`.
+fn strip_as<I: Input>(input: &[u8], format: Format, config: &Config) -> Result<(Vec<u8>, Report)> {
     let mut ctx = Ctx::new(config, Report::new(format, input.len()));
-    let strip_as = match format {
-        Format::Elf => <elf::Image as Input>::strip,
-        Format::Pe => <pe::Image as Input>::strip,
-        Format::MachO => <macho::Image as Input>::strip,
-        Format::MachOFat => <macho::Fat as Input>::strip,
-    };
     let Stripped {
         patcher: p,
         preserved,
         kind,
-    } = strip_as(input.to_vec(), &mut ctx)?;
+    } = I::strip(input.to_vec(), &mut ctx)?;
 
     let mut report = ctx.report;
     report.kind = kind;
@@ -97,19 +101,8 @@ pub fn strip(input: &[u8], config: &Config) -> Result<(Vec<u8>, Report)> {
             )));
         }
         validate::check_parses(p.bytes(), format)?;
-        // Android's linker refuses files that fail its checks. Judge all-strip's edit, not the
-        // input: an input that already fails gets a warning, not a refusal.
-        if report.env.is_some_and(Env::is_android) {
-            if let Some(why) = elf::bionic_problem(p.bytes()) {
-                if elf::bionic_problem(input).is_none() {
-                    return Err(Error::Validation(format!(
-                        "Android's linker would refuse the output: {why}"
-                    )));
-                }
-                report.warnings.push(format!(
-                    "Android's linker refuses this file (it did before stripping): {why}"
-                ));
-            }
+        if let Some(warning) = I::check_output(report.env, input, p.bytes())? {
+            report.warnings.push(warning);
         }
     }
     let out = if report.changed() {

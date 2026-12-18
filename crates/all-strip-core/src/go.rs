@@ -61,27 +61,22 @@ fn is_buildid_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"-_/=+".contains(&b)
 }
 
-/// (offset, length) of the descriptor of every ELF Go build ID note (name `Go`, type 4), in
-/// either byte order. Used only to recognise Go binaries.
-fn note_ids(data: &[u8]) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    for at in find_iter(data, b"Go\0\0").filter(|&at| at >= 12) {
-        for e in [Endian::Little, Endian::Big] {
+/// Whether the data holds an ELF Go build ID note (name `Go`, type 4), in either byte order.
+/// Used only to recognise Go binaries.
+fn has_note_id(data: &[u8]) -> bool {
+    find_iter(data, b"Go\0\0").filter(|&at| at >= 12).any(|at| {
+        [Endian::Little, Endian::Big].into_iter().any(|e| {
             // In bounds: the three words lie in the 12 bytes before `at`.
             let u = |o: usize| e.u32(data, o).unwrap_or(0);
             let (namesz, descsz, ty) = (u(at - 12), u(at - 8) as usize, u(at - 4));
             let desc = at + 4;
-            if namesz == 4
+            namesz == 4
                 && ty == 4
                 && (8..=256).contains(&descsz)
                 && desc + descsz <= data.len()
                 && is_buildid(&data[desc..desc + descsz])
-            {
-                out.push((desc, descsz));
-            }
-        }
-    }
-    out
+        })
+    })
 }
 
 /// A build ID as the go command writes it: hashes joined by `/`.
@@ -97,7 +92,7 @@ fn is_modinfo(body: &[u8]) -> bool {
 /// Whether the data holds a Go build-info header, build ID string or build ID note (toolchain
 /// detection only).
 pub(crate) fn present(data: &[u8]) -> bool {
-    buildinfo_header(data).is_some() || buildid_span(data).is_some() || !note_ids(data).is_empty()
+    buildinfo_header(data).is_some() || buildid_span(data).is_some() || has_note_id(data)
 }
 
 /// Runs the `go.*` passes on this binary's own build ID and on the module information that

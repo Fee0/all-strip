@@ -1,5 +1,7 @@
 //! The resource directory: the version resource and the tree walk shared by the passes.
 
+use std::collections::{BTreeSet, HashSet};
+
 use super::parse::{DIR_RESOURCE, Pe};
 use crate::ctx::Ctx;
 use crate::error::Result;
@@ -16,7 +18,7 @@ pub(super) fn version_info(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()
         return Ok(());
     };
     // Every part of the tree is found by address, as the loader finds it.
-    let map = |rel: u32, len: u32| pe.rva_to_off(rva.checked_add(rel)?, len);
+    let map = by_address(pe, rva);
     let Some(base) = map(0, 16) else {
         return Ok(());
     };
@@ -91,6 +93,12 @@ pub(super) fn version_info(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()
     Ok(())
 }
 
+/// A `map` for [`walk`]: the file offset of `len` bytes at an offset relative to the resource
+/// directory at `rva`, found by address.
+pub(super) fn by_address(pe: &Pe, rva: u32) -> impl Fn(u32, u32) -> Option<usize> + Copy {
+    move |rel, len| pe.rva_to_off(rva.checked_add(rel)?, len)
+}
+
 /// The directory tables and data entries of a resource tree, as file offsets.
 #[derive(Debug)]
 pub(super) struct Tree {
@@ -116,7 +124,9 @@ pub(super) fn walk(
 ) -> Option<Tree> {
     const MAX_ENTRIES: usize = 1 << 16;
     let le = crate::bytes::Endian::Little;
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    // The data entries already in `tree.data`.
+    let mut seen_data = HashSet::new();
     let mut tree = Tree {
         dirs: Vec::new(),
         data: Vec::new(),
@@ -128,8 +138,11 @@ pub(super) fn walk(
         let rel = t & 0x7fff_ffff;
         if t & 0x8000_0000 == 0 {
             match map(rel, 16) {
-                Some(at) if !tree.data.contains(&at) => tree.data.push(at),
-                Some(_) => {}
+                Some(at) => {
+                    if seen_data.insert(at) {
+                        tree.data.push(at);
+                    }
+                }
                 None => tree.complete = false,
             }
             continue;

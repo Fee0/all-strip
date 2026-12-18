@@ -10,10 +10,10 @@ use std::ops::Range;
 
 use super::Reader;
 use super::parse::{
-    Elf, SHF_INFO_LINK, SHN_LORESERVE, SHT_DYNSYM, SHT_GROUP, SHT_NOBITS, SHT_NULL, SHT_REL,
-    SHT_RELA, SHT_SYMTAB, SHT_SYMTAB_SHNDX, Shdr,
+    Elf, SHF_INFO_LINK, SHN_LORESERVE, SHT_DYNSYM, SHT_GROUP, SHT_NOBITS, SHT_NOTE, SHT_NULL,
+    SHT_REL, SHT_RELA, SHT_SYMTAB, SHT_SYMTAB_SHNDX, Shdr,
 };
-use crate::bytes::align_up;
+use crate::bytes::{align_up, subtract};
 use crate::config::Config;
 use crate::ctx::Ctx;
 use crate::env::Env;
@@ -66,7 +66,6 @@ fn classify(name: &[u8], sh_type: u32) -> PassId {
 /// headers: PyInstaller's `pydata` (added with `objcopy --add-section`), staticx's
 /// `.staticx.archive`. GNU strip keeps sections it does not know for the same reason.
 fn is_toolchain_metadata(name: &[u8], sh_type: u32) -> bool {
-    const SHT_NOTE: u32 = 7;
     const SHT_GNU_ATTRIBUTES: u32 = 0x6fff_fff5;
     /// SHT_ARM_ATTRIBUTES, SHT_RISCV_ATTRIBUTES, SHT_MSP430_ATTRIBUTES.
     const SHT_PROC_ATTRIBUTES: u32 = 0x7000_0003;
@@ -107,6 +106,36 @@ fn in_fixed(s: &Shdr, fixed_end: usize) -> bool {
     s.data.start < fixed_end && !s.data.is_empty()
 }
 
+/// Whether no kept section changes its index.
+fn keeps_indices(map: &[Option<u32>]) -> bool {
+    map.iter()
+        .enumerate()
+        .all(|(i, &m)| m.is_none() || m == Some(i as u32))
+}
+
+/// Offsets of the `st_shndx` fields of `count` symbols from `start`.
+fn shndx_fields(elf: &Elf, start: usize, count: usize) -> impl Iterator<Item = usize> {
+    let ent = elf.sym_entsize();
+    let shndx_at = if elf.wide { 6 } else { 14 };
+    (0..count).map(move |k| start.saturating_add(k * ent + shndx_at))
+}
+
+/// Rewrites the section indices at `fields` through `new`.
+fn renumber(
+    p: &mut Patcher,
+    fields: impl Iterator<Item = usize>,
+    new: impl Fn(u32) -> u32,
+) -> Result<()> {
+    for at in fields {
+        let old = u32::from(p.u16(at)?);
+        let new = new(old);
+        if new != old {
+            p.set_u16(at, new as u16)?;
+        }
+    }
+    Ok(())
+}
+
 /// What the section passes will do, decided from the headers and the configuration before any
 /// byte changes.
 #[derive(Debug)]
@@ -138,12 +167,8 @@ enum Action {
 
 #[derive(Debug)]
 struct Rebuild {
-    /// Per section: removed.
-    remove: Vec<bool>,
-    /// Old section index to new.
+    /// Old section index to new; `None` for a removed section.
     map: Vec<Option<u32>>,
-    /// No kept section changes its index.
-    identity: bool,
     /// The section header table and .shstrtab go.
     drop_headers: bool,
     /// The section header table lies inside the loaded image and is rewritten there.
@@ -218,7 +243,7 @@ impl SectionPlan {
             // Without its section headers rustc cannot read it anyway.
             if pass == PassId::ElfRustMetadata
                 && reader == Some(Reader::ProcMacro)
-                && !(cfg.on(PassId::ElfSectionHeaders) && cfg.forced(PassId::ElfSectionHeaders))
+                && !cfg.forced(PassId::ElfSectionHeaders)
             {
                 skips.push((pass, format!("{} reads it", Reader::ProcMacro)));
                 continue;
@@ -313,19 +338,11 @@ impl SectionPlan {
             let at = (elf.shoff as usize).min(len);
             spans.push(at..(at + table_len).min(len));
         }
-        spans.sort_by_key(|r| r.start);
-        let mut gaps = 0;
-        let mut at = fixed_end;
-        for r in spans
+        let gaps: usize = subtract(std::slice::from_ref(&(fixed_end..covered_end)), &spans)
             .into_iter()
-            .chain(std::iter::once(covered_end..covered_end))
-        {
-            let end = r.start.min(covered_end);
-            if end > at && data[at..end].iter().any(|&b| b != 0) {
-                gaps += end - at;
-            }
-            at = at.max(r.end);
-        }
+            .filter(|r| data[r.clone()].iter().any(|&b| b != 0))
+            .map(|r| r.len())
+            .sum();
         let drop_trailing = (!trailing.is_empty() || gaps > 0) && cfg.on(PassId::ElfTrailingData);
         // Appended data that stays must keep its offset: self-extracting programs and AppImages
         // find it from the end of the section header table or by absolute offsets.
@@ -351,55 +368,39 @@ impl SectionPlan {
         let mut drop_headers = false;
         if cfg.on(PassId::ElfSectionHeaders) {
             let pass = PassId::ElfSectionHeaders;
-            const FORCE: &str = " (force the pass to remove them)";
-            let decline: Option<(String, &str)> = if env.is_android() {
-                Some((
-                    "Android: bionic's linker refuses libraries without section headers, and reads them when it starts a program itself".into(),
-                    FORCE,
-                ))
+            let mut hint = " (force the pass to remove them)";
+            let decline: Option<String> = if env.is_android() {
+                Some("Android: bionic's linker refuses libraries without section headers, and reads them when it starts a program itself".into())
             } else if let Some(reader) = reader {
-                Some((format!("{reader} reads the sections through them"), FORCE))
+                Some(format!("{reader} reads the sections through them"))
             } else if !cfg.on(PassId::ElfRustMetadata)
                 && elf.shdrs.iter().any(|s| s.name == b".rustc")
             {
-                Some((
+                Some(
                     ".rustc stays (elf.rust-metadata is off), and rustc finds it through them"
                         .into(),
-                    FORCE,
-                ))
+                )
             } else if !cfg.on(PassId::RustAuditData)
                 && elf.shdrs.iter().any(|s| s.name == b".dep-v0" && !s.alloc())
             {
-                Some((
-                    ".dep-v0 stays (rust.audit-data is off), and the tools that read it find it through them"
-                        .into(),
-                    FORCE,
-                ))
+                Some(".dep-v0 stays (rust.audit-data is off), and the tools that read it find it through them".into())
             } else if let Some(name) = payloads.first() {
-                Some((
-                    format!("{name} stays, and the program would find it through them"),
-                    FORCE,
+                Some(format!(
+                    "{name} stays, and the program would find it through them"
                 ))
             } else if elf.is_library() && !matches!(env, Env::Glibc | Env::Musl) {
-                Some((
-                    format!(
-                        "shared library for {env}: whether its loader needs the section headers is not known"
-                    ),
-                    FORCE,
+                Some(format!(
+                    "shared library for {env}: whether its loader needs the section headers is not known"
                 ))
             } else if keep_layout {
-                Some((
-                    "data no section covers (appended or between sections) would move".into(),
-                    " (enable elf.trailing-data to remove it, or force this pass)",
-                ))
+                hint = " (enable elf.trailing-data to remove it, or force this pass)";
+                Some("data no section covers (appended or between sections) would move".into())
             } else {
                 None
             };
             match decline {
-                Some((why, hint)) if !cfg.forced(pass) => {
-                    skips.push((pass, format!("{why}{hint}")))
-                }
-                Some((why, _)) => {
+                Some(why) if !cfg.forced(pass) => skips.push((pass, format!("{why}{hint}"))),
+                Some(why) => {
                     forced.push((pass, why));
                     drop_headers = true;
                 }
@@ -445,8 +446,7 @@ impl SectionPlan {
                 next += 1;
             }
         }
-        let identity = (0..n).all(|i| remove[i] || map[i] == Some(i as u32));
-        if !drop_headers && !identity {
+        if !drop_headers && !keeps_indices(&map) {
             if let Some(s) = elf
                 .shdrs
                 .iter()
@@ -483,9 +483,7 @@ impl SectionPlan {
             skips,
             forced,
             Action::Rebuild(Rebuild {
-                remove,
                 map,
-                identity,
                 drop_headers,
                 table_in_image,
                 removals,
@@ -553,9 +551,7 @@ impl SectionPlan {
 impl Rebuild {
     fn apply(self, elf: &Elf, p: &mut Patcher, ctx: &mut Ctx, fixed_end: usize) -> Result<()> {
         let Rebuild {
-            remove,
             map,
-            identity,
             drop_headers,
             table_in_image,
             removals,
@@ -565,6 +561,8 @@ impl Rebuild {
         } = self;
         let n = elf.shdrs.len();
         let table_len = (elf.shentsize * n as u64) as usize;
+        let identity = keeps_indices(&map);
+        let kept = |i: usize| map[i].is_some();
         const SHN_ABS: u32 = 0xfff1;
         let remap = |idx: u32| -> u32 {
             if idx == 0 || idx >= SHN_LORESERVE || idx as usize >= n {
@@ -593,44 +591,35 @@ impl Rebuild {
         // unloaded section: the loader still sees it defined and not absolute (glibc adds the
         // load address to every defined symbol but an SHN_ABS one, and skips a symbol with
         // value 0 unless it is absolute).
-        let ent = if elf.wide { 24 } else { 16 };
-        let shndx_at = if elf.wide { 6 } else { 14 };
+        let ent = elf.sym_entsize();
         let str_idx = map.get(elf.shstrndx).copied().flatten().unwrap_or(0);
         if !drop_headers && !identity {
-            for s in elf.shdrs.iter().filter(|s| s.sh_type == SHT_DYNSYM) {
-                for k in 0..(s.size as usize / ent) {
-                    let at = (s.offset as usize).saturating_add(k * ent + shndx_at);
-                    let old = u32::from(p.u16(at)?);
-                    let gone = old != 0
-                        && (old as usize) < n
-                        && old < SHN_LORESERVE
-                        && remove[old as usize];
-                    let new = if gone && str_idx != 0 && str_idx < SHN_LORESERVE {
-                        str_idx
-                    } else if gone {
-                        SHN_ABS
-                    } else {
-                        remap(old)
-                    };
-                    if new != old {
-                        p.set_u16(at, new as u16)?;
-                    }
+            let dynsym_index = |old: u32| {
+                let gone =
+                    old != 0 && (old as usize) < n && old < SHN_LORESERVE && !kept(old as usize);
+                if gone && str_idx != 0 && str_idx < SHN_LORESERVE {
+                    str_idx
+                } else if gone {
+                    SHN_ABS
+                } else {
+                    remap(old)
                 }
+            };
+            for s in elf.shdrs.iter().filter(|s| s.sh_type == SHT_DYNSYM) {
+                let fields = shndx_fields(elf, s.offset as usize, s.size as usize / ent);
+                renumber(p, fields, dynsym_index)?;
             }
             // A kept .symtab in the preserved prefix stays where it is; the tail loop below
             // renumbers only the ones it moves.
             for (i, s) in elf.shdrs.iter().enumerate() {
-                if remove[i] || s.sh_type != SHT_SYMTAB || !in_fixed(s, fixed_end) {
+                if !kept(i) || s.sh_type != SHT_SYMTAB || !in_fixed(s, fixed_end) {
                     continue;
                 }
-                for k in 0..s.data.len() / ent {
-                    let at = s.data.start + k * ent + shndx_at;
-                    let old = u32::from(p.u16(at)?);
-                    let new = remap(old);
-                    if new != old {
-                        p.set_u16(at, new as u16)?;
-                    }
-                }
+                renumber(
+                    p,
+                    shndx_fields(elf, s.data.start, s.data.len() / ent),
+                    remap,
+                )?;
             }
         }
 
@@ -644,9 +633,7 @@ impl Rebuild {
         let headers = if drop_headers {
             None
         } else {
-            let mut order: Vec<usize> = (1..n)
-                .filter(|&i| !remove[i] && i != elf.shstrndx)
-                .collect();
+            let mut order: Vec<usize> = (1..n).filter(|&i| kept(i) && i != elf.shstrndx).collect();
             order.sort_by_key(|&i| elf.shdrs[i].offset);
             let mut placed: Vec<Option<u64>> = vec![None; n];
             for i in order {
@@ -664,7 +651,7 @@ impl Rebuild {
                 tail.resize((at - fixed_end as u64) as usize, 0);
                 placed[i] = Some(at);
                 // A moved section keeps its size field, so all of its data must be there.
-                if s.data.len() as u64 != s.size {
+                if !s.complete() {
                     return Err(malformed(
                         "ELF",
                         format!(
@@ -676,8 +663,7 @@ impl Rebuild {
                 let start = tail.len();
                 tail.extend_from_slice(&src[s.data.clone()]);
                 if s.sh_type == SHT_SYMTAB && !identity {
-                    for k in 0..((tail.len() - start) / ent) {
-                        let at = start + k * ent + shndx_at;
+                    for at in shndx_fields(elf, start, (tail.len() - start) / ent) {
                         let new = remap(u32::from(endian.u16(&tail, at)?));
                         tail[at..at + 2].copy_from_slice(&endian.bytes_u16(new as u16));
                     }
@@ -686,10 +672,7 @@ impl Rebuild {
             // .shstrtab with only the kept names.
             let mut strtab = vec![0u8];
             let mut name_offs = vec![0u32; n];
-            for i in 0..n {
-                if remove[i] {
-                    continue;
-                }
+            for i in (0..n).filter(|&i| kept(i)) {
                 let name = &elf.shdrs[i].name;
                 if name.is_empty() {
                     continue;
@@ -717,7 +700,7 @@ impl Rebuild {
                 at
             };
             let mut table = Vec::with_capacity(table_len);
-            for i in (0..n).filter(|&i| !remove[i]) {
+            for i in (0..n).filter(|&i| kept(i)) {
                 let mut s = elf.shdrs[i].clone();
                 s.name_off = name_offs[i];
                 if i == 0 {

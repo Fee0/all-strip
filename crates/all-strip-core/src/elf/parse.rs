@@ -14,7 +14,7 @@ pub const PT_DYNAMIC: u32 = 2;
 pub const PT_INTERP: u32 = 3;
 pub const PT_NOTE: u32 = 4;
 pub const PT_GNU_PROPERTY: u32 = 0x6474_e553;
-const DT_SONAME: u64 = 14;
+pub const DT_SONAME: u64 = 14;
 const DT_FLAGS_1: u64 = 0x6fff_fffb;
 const DF_1_PIE: u64 = 0x0800_0000;
 
@@ -56,8 +56,16 @@ pub struct Phdr {
     pub offset: u64,
     pub vaddr: u64,
     pub filesz: u64,
+    pub align: u64,
     /// The part of the segment's file data that the file holds.
     pub data: Range<usize>,
+}
+
+impl Phdr {
+    /// Whether the file holds all of the segment's file data.
+    pub fn complete(&self) -> bool {
+        self.data.len() as u64 == self.filesz
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -80,6 +88,11 @@ pub struct Shdr {
 impl Shdr {
     pub fn alloc(&self) -> bool {
         self.flags & SHF_ALLOC != 0
+    }
+    /// Whether the file holds `size` bytes of contents (never for a NOBITS section of non-zero
+    /// size).
+    pub fn complete(&self) -> bool {
+        self.data.len() as u64 == self.size
     }
     pub fn to_bytes(&self, e: Endian, wide: bool) -> Vec<u8> {
         let mut v = Vec::with_capacity(64);
@@ -167,6 +180,7 @@ impl Elf {
                         offset: e.u64(d, at + 8)?,
                         vaddr: e.u64(d, at + 16)?,
                         filesz: e.u64(d, at + 32)?,
+                        align: e.u64(d, at + 48)?,
                         data: 0..0,
                     }
                 } else {
@@ -177,6 +191,7 @@ impl Elf {
                         vaddr: e.u32(d, at + 8)?.into(),
                         filesz: e.u32(d, at + 16)?.into(),
                         flags: e.u32(d, at + 24)?,
+                        align: e.u32(d, at + 28)?.into(),
                         data: 0..0,
                     }
                 };
@@ -193,11 +208,7 @@ impl Elf {
             let Range { start, end } = dynamic.data;
             let mut at = start;
             while at + ent <= end {
-                let (tag, val) = if wide {
-                    (e.u64(d, at)?, e.u64(d, at + 8)?)
-                } else {
-                    (u64::from(e.u32(d, at)?), u64::from(e.u32(d, at + 4)?))
-                };
+                let (tag, val) = (e.word(d, at, wide)?, e.word(d, at + ent / 2, wide)?);
                 match tag {
                     0 => break,
                     DT_SONAME => has_soname = true,
@@ -309,6 +320,11 @@ impl Elf {
                 shstrndx: 50,
             }
         }
+    }
+
+    /// Size of a symbol table entry (`.dynsym`, `.symtab`).
+    pub fn sym_entsize(&self) -> usize {
+        if self.wide { 24 } else { 16 }
     }
 
     /// End of the part of the file the loader uses: the headers and every segment.

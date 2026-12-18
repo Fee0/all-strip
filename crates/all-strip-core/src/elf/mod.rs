@@ -6,10 +6,9 @@ mod notes;
 pub(crate) mod parse;
 mod sections;
 
-pub(crate) use env::bionic_problem;
-
 use std::ops::Range;
 
+use env::bionic_problem;
 use parse::{
     ET_DYN, ET_EXEC, Elf, PT_DYNAMIC, PT_INTERP, PT_LOAD, PT_NOTE, SHF_EXECINSTR, SHF_WRITE,
     SHT_PROGBITS,
@@ -101,8 +100,7 @@ impl Container for Image {
         ctx.set_env(self.env);
         self.reader = run_time_reader(&self.elf, p);
         // Forced section headers take every unloaded section with them.
-        let headers_forced =
-            ctx.on(PassId::ElfSectionHeaders) && ctx.forced(PassId::ElfSectionHeaders);
+        let headers_forced = ctx.forced(PassId::ElfSectionHeaders);
         if self.elf.shdrs.iter().any(|s| s.name == b".rustc") {
             ctx.toolchain(Toolchain::Rust);
             const WHAT: &str = crate::rust::METADATA;
@@ -204,8 +202,29 @@ impl Container for Image {
             "required for unwinding and exceptions",
         );
     }
+
+    /// Android's linker refuses files that fail its checks. Judge all-strip's edit, not the
+    /// input: an input that already fails gets a warning, not a refusal.
+    fn check_output(env: Option<Env>, input: &[u8], output: &[u8]) -> Result<Option<String>> {
+        if !env.is_some_and(Env::is_android) {
+            return Ok(None);
+        }
+        let Some(why) = bionic_problem(output) else {
+            return Ok(None);
+        };
+        if bionic_problem(input).is_none() {
+            return Err(Error::Validation(format!(
+                "Android's linker would refuse the output: {why}"
+            )));
+        }
+        Ok(Some(format!(
+            "Android's linker refuses this file (it did before stripping): {why}"
+        )))
+    }
 }
 
+/// Executable segment (`p_flags`).
+const PF_X: u32 = 1;
 /// Writable segment (`p_flags`).
 const PF_W: u32 = 2;
 
@@ -241,30 +260,13 @@ fn readonly_ranges(elf: &Elf, p: &Patcher) -> Vec<Range<usize>> {
         .map(|ph| ph.data.clone())
         .collect();
     holes.extend(dynamic::dynstr_range(elf, p));
-    let loads = elf
+    let loads: Vec<Range<usize>> = elf
         .phdrs
         .iter()
-        .filter(|ph| ph.p_type == PT_LOAD && ph.flags & 0x3 == 0)
+        .filter(|ph| ph.p_type == PT_LOAD && ph.flags & (PF_X | PF_W) == 0)
         .map(|ph| ph.data.start.max(headers_end)..ph.data.end)
         // A segment that ends inside the headers has no data after them.
-        .filter(|r| r.start < r.end);
-    subtract(loads.collect(), &holes)
-}
-
-/// `ranges` minus every range in `holes`.
-fn subtract(mut ranges: Vec<Range<usize>>, holes: &[Range<usize>]) -> Vec<Range<usize>> {
-    for h in holes {
-        ranges = ranges
-            .into_iter()
-            .flat_map(|r| {
-                if h.end <= r.start || h.start >= r.end {
-                    vec![r]
-                } else {
-                    vec![r.start..h.start.max(r.start), h.end.min(r.end)..r.end]
-                }
-            })
-            .filter(|r| r.start < r.end)
-            .collect();
-    }
-    ranges
+        .filter(|r| r.start < r.end)
+        .collect();
+    crate::bytes::subtract(&loads, &holes)
 }

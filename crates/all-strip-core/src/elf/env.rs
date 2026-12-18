@@ -1,14 +1,14 @@
 //! Which loader runs an ELF file, and the checks Android's linker makes on what it loads.
 
+use super::dynamic;
+use super::notes::{self, NT_GNU_ABI_TAG};
 use super::parse::{Elf, PT_DYNAMIC, PT_INTERP, SHT_DYNAMIC, SHT_STRTAB};
-use super::{dynamic, notes};
 use crate::bytes::cstr;
 use crate::env::Env;
 use crate::patcher::Patcher;
 
 /// `.note.android.ident`: name "Android", type 1, descriptor starting with the API level.
 const NT_ANDROID_IDENT: u32 = 1;
-const NT_GNU_ABI_TAG: u32 = 1;
 const ELFOSABI_FREEBSD: u8 = 9;
 
 /// Detects the environment from, in order: the NDK's Android note, the program interpreter,
@@ -92,7 +92,7 @@ pub(crate) fn bionic_problem(d: &[u8]) -> Option<String> {
         return Some(".dynamic section header does not match PT_DYNAMIC".into());
     }
     match elf.shdrs.get(sh.link as usize) {
-        Some(l) if sh.link != 0 && l.sh_type == SHT_STRTAB => (l.data.len() as u64 != l.size)
+        Some(l) if sh.link != 0 && l.sh_type == SHT_STRTAB => (!l.complete())
             .then(|| "the string table of .dynamic extends past the end of the file".into()),
         _ => Some(".dynamic section does not link to a string table".into()),
     }

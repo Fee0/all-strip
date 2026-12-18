@@ -7,7 +7,7 @@
 
 use std::ops::Range;
 
-use super::parse::{DIR_SECURITY, Pe, SCN_MEM_DISCARDABLE, Section, coff_hdr, opt_hdr};
+use super::parse::{Pe, SCN_MEM_DISCARDABLE, Section, coff_hdr, opt_hdr};
 
 const FILE_LINE_NUMS_STRIPPED: u16 = 0x0004;
 const FILE_LOCAL_SYMS_STRIPPED: u16 = 0x0008;
@@ -59,6 +59,20 @@ enum Op {
         len: usize,
         fill: bool,
     },
+}
+
+impl Op {
+    /// The bytes this step writes to the new tail.
+    fn out_len(&self) -> usize {
+        match self {
+            Op::Copy(r) => r.len(),
+            Op::Pad(n) => *n,
+            Op::Drop {
+                len, fill: true, ..
+            } => *len,
+            Op::Drop { fill: false, .. } => 0,
+        }
+    }
 }
 
 /// The new layout after the kept sections.
@@ -135,13 +149,7 @@ impl TailPlan {
         } else {
             (pe.sections.len(), Vec::new())
         };
-        let kept_end = pe.sections[..keep_count]
-            .iter()
-            .map(|s| s.raw_end())
-            .max()
-            .unwrap_or(0)
-            .max(pe.size_of_headers as usize)
-            .min(len);
+        let kept_end = pe.raw_end_of(keep_count).min(len);
 
         let symtab_in_image = symtab.as_ref().is_some_and(|s| s.start < image_end);
         // Cut together with a removed trailing section.
@@ -297,7 +305,7 @@ impl TailPlan {
         if self.keep_count < pe.sections.len() {
             remove_sections(pe, p, ctx, self.keep_count, kept_end)?;
         }
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(layout.ops.iter().map(Op::out_len).sum());
         for op in &layout.ops {
             match op {
                 Op::Copy(r) => out.extend_from_slice(&p.bytes()[r.clone()]),
@@ -365,12 +373,7 @@ fn debug_sections(pe: &Pe, data: &[u8], keep_layout: bool) -> (usize, Vec<usize>
     let mut keep_count = pe.sections.len();
     let mut by_va: Vec<usize> = (0..pe.sections.len()).collect();
     by_va.sort_by_key(|&i| pe.sections[i].va);
-    // The certificate table's entry is a file offset, not an address.
-    let dirs: Vec<(u32, u32)> = (0..pe.ndirs)
-        .filter(|&i| i != DIR_SECURITY)
-        .filter_map(|i| pe.dir(data, i))
-        .map(|(_, r, s)| (r, s))
-        .collect();
+    let dirs: Vec<(u32, u32)> = pe.rva_dirs(data).collect();
     // Must be the last sections both in the table and by address, and hold no directory.
     while !keep_layout && keep_count > 0 {
         let s = &pe.sections[keep_count - 1];

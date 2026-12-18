@@ -1,5 +1,6 @@
 //! Minimal PE/COFF model with exact byte offsets.
 
+use std::iter::StepBy;
 use std::ops::Range;
 
 use crate::bytes::{Endian, slice, span};
@@ -105,6 +106,10 @@ impl Section {
         }
         let lead = u64::from(self.raw_ptr - self.load_ptr);
         span(self.load_ptr.into(), lead + u64::from(size), file_len)
+    }
+    /// The declared raw size, capped at the virtual size (taken as at least 1).
+    pub fn data_size(&self) -> u32 {
+        self.raw_size.min(self.vsize.max(1))
     }
     pub fn mem_end(&self) -> u32 {
         self.va.saturating_add(self.vsize.max(self.raw_size))
@@ -262,6 +267,23 @@ impl Pe {
         }
     }
 
+    /// The file range of a data directory that holds an address (any but the certificate
+    /// table), when the file backs all of it (see [`Pe::rva_to_off`]).
+    pub fn dir_data(&self, d: &[u8], i: usize) -> Option<Range<usize>> {
+        let (_, rva, size) = self.dir(d, i)?;
+        let off = self.rva_to_off(rva, size)?;
+        Some(off..off + size as usize)
+    }
+
+    /// (rva, size) of every present data directory but the certificate table, whose entry
+    /// holds a file offset, not an address.
+    pub fn rva_dirs(&self, d: &[u8]) -> impl Iterator<Item = (u32, u32)> {
+        (0..self.ndirs)
+            .filter(|&i| i != DIR_SECURITY)
+            .filter_map(move |i| self.dir(d, i))
+            .map(|(_, rva, size)| (rva, size))
+    }
+
     /// The certificate table: (offset of the directory entry, the part of the table the file
     /// holds). Its directory entry holds a file offset, not an RVA.
     pub fn cert(&self, d: &[u8]) -> Option<(usize, Range<usize>)> {
@@ -304,7 +326,12 @@ impl Pe {
 
     /// End of the raw data of all sections (and the headers).
     pub fn image_end(&self) -> usize {
-        self.sections
+        self.raw_end_of(self.sections.len())
+    }
+
+    /// End of the raw data of the first `count` sections (and the headers).
+    pub fn raw_end_of(&self, count: usize) -> usize {
+        self.sections[..count]
             .iter()
             .map(Section::raw_end)
             .max()
@@ -332,27 +359,84 @@ impl Pe {
     }
 }
 
+/// Offsets of the whole `entry_size`-byte entries of a table (a trailing partial entry is not
+/// one).
+pub fn entries(table: Range<usize>, entry_size: usize) -> StepBy<Range<usize>> {
+    let count = table.len() / entry_size;
+    (table.start..table.start + count * entry_size).step_by(entry_size)
+}
+
 /// The PE checksum (RFC 1071 fold of 16-bit words plus the file length), computed with the
 /// checksum field treated as zero.
 pub fn checksum(d: &[u8], field_at: usize) -> u32 {
-    let field = field_at..field_at.saturating_add(4);
+    // The two words that start inside the field (at it, or after it when it is unaligned), as
+    // far as the file holds them.
+    let field = field_at.min(d.len()).next_multiple_of(2).min(d.len());
+    let after = field.saturating_add(4).min(d.len());
     // A u64 cannot overflow here; folding once at the end gives the same result as folding
     // after every word.
-    let mut sum: u64 = d
-        .chunks(2)
-        .enumerate()
-        .filter(|(k, _)| !field.contains(&(2 * k)))
-        .map(|(_, w)| u64::from(w[0]) | (u64::from(w.get(1).copied().unwrap_or(0)) << 8))
-        .sum();
+    let mut sum = word_sum(&d[..field]) + word_sum(&d[after..]);
     while sum > 0xffff {
         sum = (sum & 0xffff) + (sum >> 16);
     }
     (sum as u32).wrapping_add(d.len() as u32)
 }
 
+/// The sum of the little-endian 16-bit words of `d`, a last odd byte counting as a word.
+fn word_sum(d: &[u8]) -> u64 {
+    let words = d.chunks_exact(2);
+    let last = words.remainder().first().map_or(0, |&b| u64::from(b));
+    words
+        .map(|w| u64::from(u16::from_le_bytes([w[0], w[1]])))
+        .sum::<u64>()
+        + last
+}
+
 #[cfg(test)]
 mod tests {
-    use super::checksum;
+    use super::{checksum, entries};
+
+    /// The word-by-word definition `checksum` restructures.
+    fn checksum_by_words(d: &[u8], field_at: usize) -> u32 {
+        let field = field_at..field_at.saturating_add(4);
+        let mut sum: u64 = d
+            .chunks(2)
+            .enumerate()
+            .filter(|(k, _)| !field.contains(&(2 * k)))
+            .map(|(_, w)| u64::from(w[0]) | (u64::from(w.get(1).copied().unwrap_or(0)) << 8))
+            .sum();
+        while sum > 0xffff {
+            sum = (sum & 0xffff) + (sum >> 16);
+        }
+        (sum as u32).wrapping_add(d.len() as u32)
+    }
+
+    #[test]
+    fn checksum_matches_the_word_by_word_sum() {
+        for len in 0..24 {
+            let d: Vec<u8> = (0..len).map(|i| (i * 37 + 0xa5) as u8).collect();
+            for field_at in (0..len + 6).chain([usize::MAX - 3, usize::MAX]) {
+                assert_eq!(
+                    checksum(&d, field_at),
+                    checksum_by_words(&d, field_at),
+                    "len {len}, field at {field_at}"
+                );
+            }
+        }
+        let big: Vec<u8> = (0..70_001u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        for field_at in [0, 1, 216, 217, 69_998, 69_999, 70_000] {
+            assert_eq!(checksum(&big, field_at), checksum_by_words(&big, field_at));
+        }
+    }
+
+    #[test]
+    fn entries_are_whole() {
+        assert_eq!(entries(10..66, 28).collect::<Vec<_>>(), vec![10, 38]);
+        assert_eq!(entries(10..65, 28).collect::<Vec<_>>(), vec![10]);
+        assert_eq!(entries(10..37, 28).count(), 0);
+    }
 
     #[test]
     fn checksum_ignores_its_field() {
