@@ -22,7 +22,7 @@ serde = ["dep:serde"]
 
 [dev-dependencies]
 # The golden tests compare reports as JSON.
-all-strip-core = { path = ".", features = ["serde"] }
+all-strip-core.workspace = true
 serde_json.workspace = true
 
 [package.metadata.docs.rs]

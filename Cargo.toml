@@ -10,17 +10,23 @@ rust-version = "1.85"
 repository = "https://github.com/Fee0/all-strip"
 
 [workspace.dependencies]
-all-strip-core = { path = "crates/all-strip-core", version = "0.1.0" }
+# Every dependency of the workspace is declared here, with its default features off: the
+# features listed are the ones the code uses. Members only say `<name>.workspace = true`.
+# `serde` is for the members: the CLI prints reports as JSON, and core's tests compare them.
+all-strip-core = { path = "crates/all-strip-core", version = "0.1.0", default-features = false, features = ["serde"] }
 object = { version = "0.41", default-features = false, features = ["read", "std"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-sha2 = "0.11"
-sha1 = "0.11"
-getrandom = "0.4"
-thiserror = "2"
-memchr = "2"
-clap = { version = "4.6", features = ["derive"] }
-toml = "1"
+serde = { version = "1", default-features = false, features = ["std", "derive"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+sha2 = { version = "0.11", default-features = false }
+sha1 = { version = "0.11", default-features = false }
+getrandom = { version = "0.4", default-features = false }
+thiserror = { version = "2", default-features = false }
+# `std` turns on run-time CPU feature detection, without which x86-64 gets no AVX2 search.
+memchr = { version = "2", default-features = false, features = ["std"] }
+clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions", "color"] }
+toml = { version = "1", default-features = false, features = ["std", "serde", "parse", "display"] }
+# `unsupported` lets the CLI build on Unix systems the crate has no implementation for.
+xattr = { version = "1", default-features = false, features = ["unsupported"] }
 
 # Hashing dominates the test suite's run time in unoptimised builds.
 [profile.dev.package.sha2]

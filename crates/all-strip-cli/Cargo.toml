@@ -12,7 +12,7 @@ name = "astrip"
 path = "src/main.rs"
 
 [dependencies]
-all-strip-core = { workspace = true, features = ["serde"] }
+all-strip-core.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -20,11 +20,11 @@ toml.workspace = true
 sha2.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-xattr = "1"
+xattr.workspace = true
 
 [dev-dependencies]
 object.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
-xattr = "1"
+xattr.workspace = true
