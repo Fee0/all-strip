@@ -10,6 +10,7 @@ use std::fmt;
 use serde::{Serialize, Serializer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Env {
     /// GNU/Linux: glibc's dynamic loader.
     Glibc,
@@ -82,6 +83,7 @@ impl Env {
 
 /// Apple platforms by their `LC_BUILD_VERSION` id (LLVM `BinaryFormat/MachO.def`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ApplePlatform {
     MacOs,
     Ios,

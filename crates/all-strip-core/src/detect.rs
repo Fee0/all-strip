@@ -7,6 +7,7 @@ use crate::macho::parse::{FAT_MAGIC, FAT_MAGIC_64, MH_CIGAM, MH_CIGAM_64, MH_MAG
 
 /// The container format of an input file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Format {
     Elf,
     Pe,

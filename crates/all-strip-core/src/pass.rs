@@ -5,6 +5,7 @@ use serde::Serialize;
 /// How noticeable removing an item can be. Presets and defaults are derived from this.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum Risk {
     /// Nothing reads the data, at run time or in common tooling.
     Safe,
@@ -35,6 +36,7 @@ impl Risk {
 /// Which input format a pass applies to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum Target {
     Elf,
     Pe,
@@ -57,6 +59,7 @@ impl Target {
 
 /// Static description of one pass.
 #[derive(Debug, Serialize)]
+#[non_exhaustive]
 pub struct PassInfo {
     /// Stable id used on the command line, e.g. `elf.build-id`.
     pub id: &'static str,
@@ -145,6 +148,7 @@ macro_rules! passes {
     ($($var:ident: ($id:literal, $t:ident, $r:ident, $leaks:literal, $action:literal $(, $modes:ty)? $(,)?)),+ $(,)?) => {
         /// A registered pass. Its string form is the id used on the command line and in reports.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[non_exhaustive]
         pub enum PassId {
             $($var),+
         }

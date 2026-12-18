@@ -11,6 +11,28 @@
 //!   image changed outside a recorded edit, or if it no longer parses.
 //! - Passes decline when they judge themselves unsafe for the given binary (for example section
 //!   header removal on an Android library) unless the pass is forced ([`Config::force`]).
+//!
+//! # Example
+//!
+//! ```
+//! use all_strip_core::{Config, PassId, Preset};
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let mut config = Config::preset(Preset::Default);
+//! // Pass ids and globs as in `astrip --list-passes`, or from a `PassId`.
+//! config.disable("pe.*")?;
+//! config.set_mode(PassId::ElfBuildId.as_str(), "zero")?;
+//! config.add_scrub_path("/home/alice/project", "/src")?;
+//!
+//! let input = std::fs::read(std::env::current_exe()?)?;
+//! let (output, report) = all_strip_core::strip(&input, &config)?;
+//! for change in &report.changes {
+//!     println!("{}: {} ({} bytes)", change.pass, change.what, change.bytes);
+//! }
+//! assert_eq!(report.output_size, output.len());
+//! # Ok(())
+//! # }
+//! ```
 
 mod bytes;
 mod config;
@@ -38,6 +60,7 @@ pub use env::{ApplePlatform, Env};
 pub use error::{Error, Result};
 pub use pass::{PASSES, PassId, PassInfo, Risk, Target};
 pub use report::{Change, Report, Residue, ScrubMatch, Skip};
+pub use toolchain::Toolchain;
 
 use ctx::Ctx;
 use pipeline::{Input, Stripped};

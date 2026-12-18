@@ -7,6 +7,7 @@ use crate::pass::{Mode, PassId, Risk, glob_match};
 
 /// Named starting points for the set of enabled passes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Preset {
     /// Only passes whose data nothing reads (`safe`).
     Minimal,

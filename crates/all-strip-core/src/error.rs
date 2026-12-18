@@ -2,6 +2,7 @@ use thiserror::Error;
 
 /// Errors returned by all-strip-core.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum Error {
     /// The input is not an ELF, PE or Mach-O file, or uses a variant all-strip does not handle.
     #[error("unsupported input: {0}")]
@@ -17,7 +18,7 @@ pub enum Error {
         total: usize,
     },
     /// A pass id or pattern given in the configuration matched no pass.
-    #[error("unknown pass or pattern `{0}` (see --list-passes)")]
+    #[error("unknown pass or pattern `{0}`")]
     UnknownPass(String),
     /// A pass mode was given that the pass does not offer.
     #[error("invalid mode `{mode}` for pass `{pass}` (expected one of: {expected})")]

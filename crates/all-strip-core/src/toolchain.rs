@@ -8,6 +8,7 @@ use crate::ctx::Ctx;
 /// A toolchain or runtime recognised in the input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum Toolchain {
     Rust,
     Go,

@@ -225,10 +225,10 @@ pub fn build_config(cli: &Cli) -> Result<Built, String> {
 /// order.
 pub fn merge(cli: &Cli, file: Option<(&str, &ConfigFile)>) -> Result<Built, String> {
     let in_file = |e: all_strip_core::Error| match file {
-        Some((name, _)) => format!("{name}: {e}"),
-        None => e.to_string(),
+        Some((name, _)) => format!("{name}: {}", describe(&e)),
+        None => describe(&e),
     };
-    let flag = |e: all_strip_core::Error| e.to_string();
+    let flag = |e: all_strip_core::Error| describe(&e);
     let file_selects = file.is_some() && !cli.replaces_selection();
 
     let mut cfg = if !cli.only.is_empty() {
@@ -300,6 +300,14 @@ pub fn merge(cli: &Cli, file: Option<(&str, &ConfigFile)>) -> Result<Built, Stri
         warnings,
         sha256: None,
     })
+}
+
+/// An error from all-strip-core, with a pointer to `--list-passes` where a pass name is wrong.
+fn describe(e: &all_strip_core::Error) -> String {
+    match e {
+        all_strip_core::Error::UnknownPass(_) => format!("{e} (see --list-passes)"),
+        _ => e.to_string(),
+    }
 }
 
 /// A configuration with exactly the passes matching `patterns`.

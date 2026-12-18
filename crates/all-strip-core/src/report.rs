@@ -9,6 +9,7 @@ use crate::toolchain::Toolchain;
 
 /// One modification made by a pass.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Change {
     pub pass: PassId,
     pub what: String,
@@ -20,6 +21,7 @@ pub struct Change {
 /// A pass with a reason: in `skipped`, one that was enabled but did not run or ran only partly;
 /// in `forced`, one that ran past a check that would have made it decline.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Skip {
     pub pass: PassId,
     pub reason: String,
@@ -27,6 +29,7 @@ pub struct Skip {
 
 /// How often a configured scrub path was found and overwritten.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ScrubMatch {
     pub from: String,
     pub matches: usize,
@@ -34,6 +37,7 @@ pub struct ScrubMatch {
 
 /// Metadata that remains in the output, and why.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Residue {
     pub what: String,
     pub why: String,
@@ -41,6 +45,7 @@ pub struct Residue {
 
 /// The result of one strip run.
 #[derive(Clone, Debug, Serialize)]
+#[non_exhaustive]
 pub struct Report {
     /// Serialised as `elf`, `pe`, `macho` or `macho-fat`.
     pub format: Format,
