@@ -14,7 +14,7 @@ The first release.
 - Passes with stable ids for symbols, debug information, build IDs and UUIDs, timestamps, toolchain and linker versions, build paths, RPATHs, signatures and overlays, plus Rust, Go and cargo-auditable metadata. Each pass has a tier (safe, tooling, diagnostic, risky), and the `minimal`, `default` and `max` presets select passes by tier.
 - Detection of the target environment (glibc, musl, Android with its API level, FreeBSD, Apple platforms, Windows subsystems, UEFI), so a pass can decline where the binary needs its data, unless it is forced.
 - A report of what changed, what was skipped and why, and what metadata remains, as text or JSON.
-- `astrip`, the command-line tool: atomic in-place writes that keep the file's owner, mode and extended attributes, output to a new file, a dry run, a TOML configuration file and `--deny-warnings` for CI.
+- `astrip`, the command-line tool: atomic in-place writes that keep the file's owner, mode and extended attributes, output to a new file, a dry run, a TOML configuration file and `--deny-warnings` for CI. On Windows, the input's alternate data streams, such as the Mark of the Web, carry over to the stripped file, in place or not.
 - `all-strip-core`, the library: `strip` works on bytes and returns the output with a `Report`. The `serde` feature implements `Serialize` for the report and the pass registry.
 
 [Unreleased]: https://github.com/Fee0/all-strip/compare/v0.1.0...HEAD

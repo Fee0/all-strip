@@ -28,6 +28,9 @@ sha2.workspace = true
 [target.'cfg(unix)'.dependencies]
 xattr.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
 [dev-dependencies]
 object.workspace = true
 serde_json.workspace = true

@@ -27,6 +27,8 @@ clap = { version = "4.6", default-features = false, features = ["std", "derive",
 toml = { version = "1", default-features = false, features = ["std", "serde", "parse", "display"] }
 # `unsupported` lets the CLI build on Unix systems the crate has no implementation for.
 xattr = { version = "1", default-features = false, features = ["unsupported"] }
+# Lists a file's alternate data streams on Windows; clap already depends on this version there.
+windows-sys = { version = "0.101", default-features = false, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 # Hashing dominates the test suite's run time in unoptimised builds.
 [profile.dev.package.sha2]

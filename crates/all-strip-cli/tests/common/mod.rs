@@ -24,3 +24,14 @@ pub fn scratch(tag: &str) -> PathBuf {
     fs::create_dir_all(&d).unwrap();
     d
 }
+
+/// Says why the rest of a test cannot run on this machine. With `ALL_STRIP_REQUIRE_ALL` set (as
+/// in the Docker job, which runs as root), it fails instead, so that a test that never ran
+/// cannot pass unnoticed.
+pub fn skip(why: &str) {
+    assert!(
+        std::env::var_os("ALL_STRIP_REQUIRE_ALL").is_none(),
+        "{why}, and ALL_STRIP_REQUIRE_ALL is set"
+    );
+    eprintln!("{why}; skipping");
+}
