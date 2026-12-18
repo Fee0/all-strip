@@ -17,7 +17,7 @@ Sources read before implementing (December 2026):
 - The block is not referenced by anything, so zeroing is enough. The checksum must be updated when it is non-zero.
 - MSVC's undocumented `/emittoolversioninfo:no` avoids the header at build time.
 
-**What ustrip does**
+**What all-strip does**
 
 - **Adopted:** locate `Rich`, read the key, search backwards for `DanS ^ key`, and zero the block from `DanS` through the key.
 - **Improvement:** the checksum is fixed as part of the same run (`pe.checksum`).
@@ -26,7 +26,7 @@ Sources read before implementing (December 2026):
 
 **How others do it:** lld writes its own stub ending in `mode.$` (no CR CR LF) with mostly zero DOS header fields. MSVC writes `mode.\r\r\n$` with `e_maxalloc = 0xffff` and `e_sp = 0xb8`. The stub alone therefore tells linker families apart.
 
-**What ustrip does:** writes the canonical Microsoft header fields up to the reserved words (0x1c) and the 64-byte stub (the most common form in the wild), and keeps `e_lfanew`. It does so only where the bytes at 0x40 are a linker's stub (MSVC, lld and GNU ld; Borland and Watcom) and nothing but zeros and the Rich header follows them: a program may keep its own data there. Old Inno Setup keeps "Inno" and an offset at 0x30, in the reserved words, and Wine marks its builtin DLLs with text at 0x40. Anything else is left as it is and the pass is reported as skipped.
+**What all-strip does:** writes the canonical Microsoft header fields up to the reserved words (0x1c) and the 64-byte stub (the most common form in the wild), and keeps `e_lfanew`. It does so only where the bytes at 0x40 are a linker's stub (MSVC, lld and GNU ld; Borland and Watcom) and nothing but zeros and the Rich header follows them: a program may keep its own data there. Old Inno Setup keeps "Inno" and an offset at 0x30, in the reserved words, and Wine marks its builtin DLLs with text at 0x40. Anything else is left as it is and the pass is reported as skipped.
 
 ## Timestamps (`pe.timestamp`, `pe.dir-timestamps`)
 
@@ -36,10 +36,10 @@ Sources read before implementing (December 2026):
 - **lld `/Brepro`:** writes the low 32 bits of a content hash into all of them and adds a REPRO debug entry.
 - **msvcpp-normalize-pe:** writes the constant 1.
 
-**What ustrip does**
+**What all-strip does**
 
 - **Adopted from lld:** the hash. The COFF stamp becomes a hash of the stripped output, so different DLLs keep different stamps and bound-import identity checks stay meaningful. A `zero` mode is offered.
-- **Improvement: more directories.** ducible patches only the root resource directory; ustrip zeroes the timestamp of every resource directory table at every level, plus the load-config stamp and the delay-import `dwTimeStamp`. 0 means "not bound" for delay imports, so the delay-load helper resolves names normally.
+- **Improvement: more directories.** ducible patches only the root resource directory; all-strip zeroes the timestamp of every resource directory table at every level, plus the load-config stamp and the delay-import `dwTimeStamp`. 0 means "not bound" for delay imports, so the delay-load helper resolves names normally.
 - **Import descriptors are left alone:** their stamp selects old-style or new-style binding.
 
 ## Debug directory (`pe.debug-directory`, `pe.cet-debug-entry`)
@@ -50,17 +50,17 @@ Sources read before implementing (December 2026):
 - **llvm-objcopy (`COFFWriter::patchDebugDirectory`):** never removes entries. After relayout it only rewrites each entry's `PointerToRawData`; the CodeView payload, PDB path included, survives `--strip-all`.
 - **LIEF:** has a `remove_debug` builder option; whether it keeps the CET entry was not checked in its source (unverified).
 
-**What ustrip does (improvement)**
+**What all-strip does (improvement)**
 
 - Removes every entry (CodeView with the PDB path, POGO, VC_FEATURE, ILTCG, REPRO, embedded PDB, PDB checksum, FPO, MISC) and zeroes each payload, whether it sits inside a section or only in the file.
 - The `IMAGE_DEBUG_TYPE_EX_DLLCHARACTERISTICS` entry is kept, because Windows reads it for CET shadow-stack compatibility. Removing it is a separate, risky pass.
 - The array is compacted in place and the data directory size updated.
 
-**Payload pointers:** no loader reads an entry's `PointerToRawData`, and tools that lay a file out again leave it stale; llvm-objcopy and GNU ld recompute it from `AddressOfRawData`. ustrip zeroes a loaded payload only where the two agree, and one that is not loaded only where it lies outside every section. Otherwise the entry still goes, its payload stays and is reported. Before, a stale pointer into code made ustrip zero code.
+**Payload pointers:** no loader reads an entry's `PointerToRawData`, and tools that lay a file out again leave it stale; llvm-objcopy and GNU ld recompute it from `AddressOfRawData`. all-strip zeroes a loaded payload only where the two agree, and one that is not loaded only where it lies outside every section. Otherwise the entry still goes, its payload stays and is reported. Before, a stale pointer into code made all-strip zero code.
 
 ## Linker version (`pe.linker-version`)
 
-**What ustrip does:** adopts lld's reasoning and sets 14.0. A value of 0.0 makes Authenticode verification fail on Windows 7.
+**What all-strip does:** adopts lld's reasoning and sets 14.0. A value of 0.0 makes Authenticode verification fail on Windows 7.
 
 ## COFF symbols and MinGW debug sections (`pe.coff-symbols`)
 
@@ -69,13 +69,13 @@ Sources read before implementing (December 2026):
 - **GNU strip on PE:** removes the COFF symbol table.
 - **llvm-objcopy (`COFFObjcopy.cpp`):** `--strip-debug` and `--strip-all` remove sections that are both `isDebugSection` (`.debug*`) and `IMAGE_SCN_MEM_DISCARDABLE`. `COFFWriter` then lays out every section again, recomputes `SizeOfImage` from the last section, clears `PointerToSymbolTable` when nothing is left, and sets `CheckSum` to 0 instead of recomputing it.
 
-**What ustrip does**
+**What all-strip does**
 
 - Resolves long section names (`/4` refers to the COFF string table) before the table is dropped, and replaces each kept one by its first 8 bytes. Windows never reads section names, but a program reading its own file may: Go's `debug/pe` (`buildinfo.ReadFile(os.Executable())`) refuses a name it cannot resolve. llvm-objcopy writes a new string table holding only the section names instead.
 - `.gnu_debuglink` (the name and CRC of a separate debug file) goes with the debug sections.
 - Removes trailing discardable `.debug_*` sections: their headers are removed, `NumberOfSections` and `SizeOfImage` are reduced, and the raw data is cut.
 - Debug sections that are not trailing are zeroed in place, because removing them would move other sections. As for cutting, and as llvm-objcopy requires, only discardable ones that hold no data directory.
-- The symbol table is zeroed in place only where it lies in no section but a debug section. The loader never reads `PointerToSymbolTable`; one that leads into code (stale, or crafted) only loses the pointer. Before, ustrip zeroed the code it pointed at.
+- The symbol table is zeroed in place only where it lies in no section but a debug section. The loader never reads `PointerToSymbolTable`; one that leads into code (stale, or crafted) only loses the pointer. Before, all-strip zeroed the code it pointed at.
 - Sets `IMAGE_FILE_LINE_NUMS_STRIPPED`, `LOCAL_SYMS_STRIPPED` and `DEBUG_STRIPPED`, as GNU strip and ld do (`coffcode.h`), when the symbols or debug sections went: without them a stripped image still says it was built with symbols. No loader reads these bits.
 - Clears `PointerToSymbolTable` and `NumberOfSymbols`.
 
@@ -83,7 +83,7 @@ Sources read before implementing (December 2026):
 
 **How others do it:** lld and osslsigncode use the RFC 1071 fold: 16-bit little-endian words, folded, plus the file length, computed with the checksum field zeroed. llvm-objcopy does not recompute it: it writes 0. Kernel-mode drivers need a valid checksum to load.
 
-**What ustrip does**
+**What all-strip does**
 
 - **Adopted:** the same algorithm.
 - **Improvement:** the checksum is recomputed only when it was non-zero, so an unchecked image stays unchecked. Forcing the pass forces the computation.
@@ -92,7 +92,7 @@ Sources read before implementing (December 2026):
 
 **How osslsigncode does it:** assumes the certificate table is the last part of the file (true since MS12-024), truncates at its offset, clears data directory 4 and recomputes the checksum.
 
-**What ustrip does**
+**What all-strip does**
 
 - **Adopted:** the same steps.
 - **Improvement:** when another strip pass changes a signed file and this pass is off, the user is warned that the signature is now invalid.
@@ -106,7 +106,7 @@ Sources read before implementing (December 2026):
 **Version resource**
 
 - rcedit can only set version resources; no surveyed tool deletes them.
-- ustrip removes the `RT_VERSION` (16) entry from the root resource directory in place (later entries shift up, the count is decremented) and zeroes the orphaned data blobs.
+- all-strip removes the `RT_VERSION` (16) entry from the root resource directory in place (later entries shift up, the count is decremented) and zeroes the orphaned data blobs.
 - Real-binary runs showed that MUI-enabled images, most of System32, fail with `ERROR_RESOURCE_TYPE_NOT_FOUND` once the version resource is gone, unless their `.mui` file sits next to them. The pass therefore declines on images with an `MUI` resource unless it is forced.
 
 ## Image base (`pe.image-base`)
@@ -120,7 +120,7 @@ The way to change a base is the one Cygwin's `rebase`, `editbin /REBASE` and the
 
 The fixture test checks each relocation target against the delta, and run-equivalence loads the rebased `fix.dll` from `hello.exe`.
 
-ustrip moves every DLL off MSVC's default base to it, whatever chose the base: `0x180000000` for PE32+ DLLs based above 4 GB, `0x10000000` for the rest. Windows keeps an ASLR DLL on the side of 4 GB its preferred base is on, and a 64-bit DLL based below may hold 32-bit absolute pointers (HIGHLOW relocations), which a base above 4 GB would truncate. ReactOS's `LdrRelocateImageWithBias` (image.c) applies HIGHLOW and DIR64 as ustrip does. Unless the pass is forced, it declines when the base can matter:
+all-strip moves every DLL off MSVC's default base to it, whatever chose the base: `0x180000000` for PE32+ DLLs based above 4 GB, `0x10000000` for the rest. Windows keeps an ASLR DLL on the side of 4 GB its preferred base is on, and a 64-bit DLL based below may hold 32-bit absolute pointers (HIGHLOW relocations), which a base above 4 GB would truncate. ReactOS's `LdrRelocateImageWithBias` (image.c) applies HIGHLOW and DIR64 as all-strip does. Unless the pass is forced, it declines when the base can matter:
 
 - non-ASLR DLLs;
 - DLLs that import `cygwin1.dll` or `msys-2.0.dll`, because fork() relies on their distinct bases, which is why Cygwin ships `rebaseall`.
@@ -133,10 +133,10 @@ Images with stripped relocations or other relocation kinds are always left alone
 
 **What depends on it:** only signatures and the checksum. No pass declines.
 
-- **Drivers:** the specification says the checksum of all drivers is checked when they load. When `pe.checksum` is off and a changed driver had a non-zero checksum, ustrip warns. Windows 10 version 1607 and later loads only signed kernel-mode drivers (Microsoft's code signing policy; older versions require it on 64-bit only), so a stale or removed signature gets a warning that says so. The native subsystem also covers native programs such as smss.exe, so the warning says "if this is a kernel-mode driver".
+- **Drivers:** the specification says the checksum of all drivers is checked when they load. When `pe.checksum` is off and a changed driver had a non-zero checksum, all-strip warns. Windows 10 version 1607 and later loads only signed kernel-mode drivers (Microsoft's code signing policy; older versions require it on 64-bit only), so a stale or removed signature gets a warning that says so. The native subsystem also covers native programs such as smss.exe, so the warning says "if this is a kernel-mode driver".
 - **`FORCE_INTEGRITY`** (DllCharacteristics 0x80, "Code Integrity checks are enforced"): the same warning on any subsystem.
-- **UEFI:** EDK2's loader reads neither the checksum nor anything ustrip zeroes. It skips a debug directory whose RVA is 0 and reads only CodeView entries. With Secure Boot on, `DxeImageVerificationLib` refuses an image whose signature fails, so the warning names Secure Boot.
-- **Declining is no help:** a changed image's signature is invalid whether it is kept or removed, and unlike Mach-O's ad-hoc signatures there is nothing ustrip can refresh. So `pe.authenticode` warns rather than declines.
-- **.NET strong names:** the signature covers the headers and every section (with the checksum hashed as zero), so any edit invalidates it. .NET Framework refuses such an assembly where it verifies strong names (the GAC, partial trust); .NET Core does not check. ustrip warns when the CLR header names a strong-name signature.
-- **Bound imports:** directory 11 holds the build stamps of the DLLs the image was bound against, which identify the binding machine's Windows build. No tool clears them. The loader compares each with the stamp of the DLL it loads and uses the bound addresses only on a match, so a zeroed stamp could match a DLL whose own stamp is 0 (as `pe.timestamp` in zero mode writes) and stale addresses would be used. ustrip leaves them and lists them as residue.
+- **UEFI:** EDK2's loader reads neither the checksum nor anything all-strip zeroes. It skips a debug directory whose RVA is 0 and reads only CodeView entries. With Secure Boot on, `DxeImageVerificationLib` refuses an image whose signature fails, so the warning names Secure Boot.
+- **Declining is no help:** a changed image's signature is invalid whether it is kept or removed, and unlike Mach-O's ad-hoc signatures there is nothing all-strip can refresh. So `pe.authenticode` warns rather than declines.
+- **.NET strong names:** the signature covers the headers and every section (with the checksum hashed as zero), so any edit invalidates it. .NET Framework refuses such an assembly where it verifies strong names (the GAC, partial trust); .NET Core does not check. all-strip warns when the CLR header names a strong-name signature.
+- **Bound imports:** directory 11 holds the build stamps of the DLLs the image was bound against, which identify the binding machine's Windows build. No tool clears them. The loader compares each with the stamp of the DLL it loads and uses the bound addresses only on a match, so a zeroed stamp could match a DLL whose own stamp is 0 (as `pe.timestamp` in zero mode writes) and stale addresses would be used. all-strip leaves them and lists them as residue.
 - **Not checked:** whether native programs other than drivers (smss.exe) are verified the same way. None of this was run on Windows in kernel mode or under UEFI.

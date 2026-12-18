@@ -6,8 +6,8 @@
 set -eu
 exec docker run --rm \
     -v "$(pwd):/src:ro" \
-    -v ustrip-cargo-registry:/usr/local/cargo/registry \
-    -v ustrip-linux-target:/target \
+    -v all-strip-cargo-registry:/usr/local/cargo/registry \
+    -v all-strip-linux-target:/target \
     -e CARGO_TARGET_DIR=/target \
     -w /src \
     rust:1-bookworm \

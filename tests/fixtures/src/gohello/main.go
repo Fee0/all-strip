@@ -1,5 +1,5 @@
 // Fixture: Go program. The Go runtime reads pclntab (function names, file:line) for stack
-// traces, runtime.Caller and garbage collection; ustrip must leave it intact.
+// traces, runtime.Caller and garbage collection; all-strip must leave it intact.
 package main
 
 import (

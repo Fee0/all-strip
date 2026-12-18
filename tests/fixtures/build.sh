@@ -1,6 +1,7 @@
 #!/bin/sh
-# Builds the ustrip test fixtures. Runs inside the ustrip-fixtures image as user alice:
-#   docker run --rm -u alice -v "$PWD/tests/fixtures:/fixtures" ustrip-fixtures sh /fixtures/build.sh [section...]
+# Builds the all-strip test fixtures (the strings "ustrip fixture" and ustrip_interp are baked
+# into the checked-in binaries, from before the rename). Runs inside the all-strip-fixtures image as user alice:
+#   docker run --rm -u alice -v "$PWD/tests/fixtures:/fixtures" all-strip-fixtures sh /fixtures/build.sh [section...]
 # Sections: elf pe macho android musl (default: all). Outputs go to tests/fixtures/bin/{elf,pe,macho}.
 set -eu
 SECTIONS=${*:-elf pe macho android musl}

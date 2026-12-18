@@ -1,6 +1,6 @@
-# ustrip
+# all-strip
 
-`ustrip` removes identifying metadata from ELF, PE and Mach-O binaries without changing how they run.
+`all-strip` removes identifying metadata from ELF, PE and Mach-O binaries without changing how they run.
 
 Ordinary `strip` removes symbols and debug sections. A lot of identifying data survives it:
 
@@ -13,30 +13,30 @@ Ordinary `strip` removes symbols and debug sections. A lot of identifying data s
 - Go module and build information
 - MinGW's GCC ident strings
 
-`ustrip` removes or neutralises each of these as a separate *pass* that can be switched on or off. Afterwards it reports what changed and what identifying data is still in the file, and why.
+`all-strip` removes or neutralises each of these as a separate *pass* that can be switched on or off. Afterwards it reports what changed and what identifying data is still in the file, and why.
 
 It is written in Rust and does not call any other tool.
 
 ## Quick start
 
 ```sh
-cargo install --path crates/ustrip-cli
+cargo install --path crates/all-strip-cli
 
-ustrip -n app                  # dry run: what the default preset would remove
-ustrip app                     # strip in place with the default preset
-ustrip --preset max -o out app # everything that is safe for this binary, to a new file
-ustrip --list-passes           # all passes with tier, default and modes
+all-strip -n app                  # dry run: what the default preset would remove
+all-strip app                     # strip in place with the default preset
+all-strip --preset max -o out app # everything that is safe for this binary, to a new file
+all-strip --list-passes           # all passes with tier, default and modes
 ```
 
 More examples:
 
 ```sh
-ustrip -e scrub.paths app                    # also overwrite /home/<user>/... paths
-ustrip --scrub-path /home/alice/src=/src app # overwrite a specific prefix (same length)
-ustrip --only 'pe.*' -d pe.checksum app.exe  # only PE passes, except the checksum
-ustrip -m elf.build-id=zero app              # zero the build ID instead of hashing it
-ustrip --force elf.section-headers lib.so    # remove them where ustrip is unsure
-ustrip --report json -n app                  # machine-readable report (docs/report.md)
+all-strip -e scrub.paths app                    # also overwrite /home/<user>/... paths
+all-strip --scrub-path /home/alice/src=/src app # overwrite a specific prefix (same length)
+all-strip --only 'pe.*' -d pe.checksum app.exe  # only PE passes, except the checksum
+all-strip -m elf.build-id=zero app              # zero the build ID instead of hashing it
+all-strip --force elf.section-headers lib.so    # remove them where all-strip is unsure
+all-strip --report json -n app                  # machine-readable report (docs/report.md)
 ```
 
 Files are rewritten atomically. With `-o` the input is left untouched. Before a file is written, the output is checked:
@@ -47,7 +47,7 @@ Files are rewritten atomically. With `-o` the input is left untouched. Before a 
 A file that fails a check is not written. The exit code is 0 on success, 1 if any file failed and 2 for usage errors.
 
 `--deny-warnings` turns warnings into failures, for CI:
-- A warning about the configuration stops ustrip with exit code 2 before any file is read.
+- A warning about the configuration stops all-strip with exit code 2 before any file is read.
 - A file whose stripping gives a warning, such as a signature the edit invalidates, is not written and counts as failed.
 - A warning that comes only after writing makes the exit code 1, though the files are written. Examples are a scrub path that no file contained, and a warning from the write itself. Add `-n` to check without writing anything.
 
@@ -56,7 +56,7 @@ A file that fails a check is not written. The exit code is 0 on success, 1 if an
 The pass settings can also be kept in a TOML file and given with `--config`. Each key corresponds to a flag:
 
 ```toml
-# ustrip.toml
+# all-strip.toml
 version = 1                      # optional: the file format version
 preset  = "max"                  # --preset; or only = ["pe.*", "elf.symtab"] for --only
 disable = ["pe.checksum", "macho.code-signature"]   # --disable
@@ -72,17 +72,17 @@ to   = '/src'                    # optional
 ```
 
 ```sh
-ustrip --config ustrip.toml app
-ustrip --config ustrip.toml -e pe.authenticode app.exe   # flags apply on top of the file
-ustrip --preset max -d 'macho.*' --print-config > ustrip.toml
+all-strip --config all-strip.toml app
+all-strip --config all-strip.toml -e pe.authenticode app.exe   # flags apply on top of the file
+all-strip --preset max -d 'macho.*' --print-config > all-strip.toml
 ```
 
-- **Only a file named with `--config` is read.** ustrip does not look for one in the working directory or the environment.
+- **Only a file named with `--config` is read.** all-strip does not look for one in the working directory or the environment.
 - **Order.** Flags apply in the order given: `-d '*' -e elf.symtab` runs only `elf.symtab`. A file's lists are applied from the least to the most specific, so their order in the file does not matter: patterns (enabled, then disabled), then exact ids (enabled, then disabled), then forced passes. `disable = ["*"]` with `enable = ["elf.symtab"]` runs only `elf.symtab`, and `enable = ["pe.*"]` with `disable = ["pe.checksum"]` runs every PE pass but the checksum. Naming one id in two lists that contradict each other is an error.
 - **Flags apply on top of the file.** The file is applied first, then the flags, so a flag wins where the two disagree. `--preset` or `--only` replaces the file's whole pass selection: `preset`, `only`, `enable`, `disable`, `force`, and the enabling of `scrub.paths` by its scrub paths. The file's modes and scrub paths stay, for passes that the flags turn on.
-- **Mistakes are errors.** An unknown key, pass or mode, a contradiction, both `preset` and `only`, an empty `only`, or an unknown `version` stops ustrip with exit code 2 and the file's name. So does a configuration that enables no pass.
+- **Mistakes are errors.** An unknown key, pass or mode, a contradiction, both `preset` and `only`, an empty `only`, or an unknown `version` stops all-strip with exit code 2 and the file's name. So does a configuration that enables no pass.
 - **Settings that do nothing get a warning.** A mode for a pass that is off, scrub paths while `scrub.paths` is off, and a scrub path that none of the files contains. With `--deny-warnings` they fail the run.
-- **`--print-config`** writes the settings of the file and the flags together as a file and exits; it takes no input files. It is a snapshot: `only` lists every pass that runs and `force` the forced ones, so passes that a later ustrip adds to a preset do not run under it. A file written by hand with `preset` runs them.
+- **`--print-config`** writes the settings of the file and the flags together as a file and exits; it takes no input files. It is a snapshot: `only` lists every pass that runs and `force` the forced ones, so passes that a later all-strip adds to a preset do not run under it. A file written by hand with `preset` runs them.
 - **The report records the configuration.** The text report starts with the file and its SHA-256, and the number of flags added on top. The JSON report has the file, its hash, the flag count, the resulting settings and the warnings under `config` (see [docs/report.md](docs/report.md)).
 - **Output, report and dry-run options stay flags.** The file holds only which passes run and how.
 - **Text encoding.** Files are read as UTF-8, or as UTF-16 with a byte order mark, which is what `>` writes in Windows PowerShell 5.1.
@@ -102,7 +102,7 @@ Passes also decline on their own when they would break the binary at hand. For e
 
 ## Passes
 
-<!-- passes:start (generated by crates/ustrip-cli/tests/readme.rs) -->
+<!-- passes:start (generated by crates/all-strip-cli/tests/readme.rs) -->
 #### ELF
 
 | Pass | Tier | Default | What it removes | What the data reveals |
@@ -183,7 +183,7 @@ Passes also decline on their own when they would break the binary at hand. For e
 - Only the unloaded tail of a file is rebuilt: ELF non-allocated sections and section headers, PE COFF symbols, trailing debug sections, overlay and certificate, and a Mach-O signature at the end.
 - This avoids the bugs of full re-layout tools, and it keeps working on binaries those tools refuse, such as Go ELF files whose section headers lie inside a segment.
 
-**Every write is checked.** All in-place writes go through a recorder. Before anything is written to disk, ustrip runs two checks and rejects the output if either fails:
+**Every write is checked.** All in-place writes go through a recorder. Before anything is written to disk, all-strip runs two checks and rejects the output if either fails:
 
 - no byte of the preserved image may differ from the input outside a recorded edit;
 - the output must parse with the [`object`](https://crates.io/crates/object) crate.
@@ -193,12 +193,12 @@ Passes also decline on their own when they would break the binary at hand. For e
 - **PE:** the linker version becomes 14.0, and the COFF timestamp becomes a hash of the stripped content.
 - **ELF build IDs and Mach-O UUIDs** become content hashes.
 
-Hashes are computed with the field itself treated as zero, so running ustrip twice changes nothing the second time.
+Hashes are computed with the field itself treated as zero, so running all-strip twice changes nothing the second time.
 
-**Code signatures.** ustrip never signs anything.
+**Code signatures.** all-strip never signs anything.
 
-- **Ad-hoc signatures:** the linker signature that Apple silicon requires on every binary. After an edit, ustrip recomputes its page hashes in place, as llvm-objcopy does, so stripped arm64 binaries should keep launching. The recomputed hashes match the linkers' own byte for byte, but no stripped Mach-O has been run on a Mac yet.
-- **Real signatures (Authenticode, Apple Developer ID and distribution):** become invalid when the file changes, and ustrip says so. The warning says when the system will refuse the file, for example a Windows driver, a UEFI image under Secure Boot or an iOS app. Re-sign afterwards, or remove the signature with `pe.authenticode` or `macho.code-signature`.
+- **Ad-hoc signatures:** the linker signature that Apple silicon requires on every binary. After an edit, all-strip recomputes its page hashes in place, as llvm-objcopy does, so stripped arm64 binaries should keep launching. The recomputed hashes match the linkers' own byte for byte, but no stripped Mach-O has been run on a Mac yet.
+- **Real signatures (Authenticode, Apple Developer ID and distribution):** become invalid when the file changes, and all-strip says so. The warning says when the system will refuse the file, for example a Windows driver, a UEFI image under Secure Boot or an iOS app. Re-sign afterwards, or remove the signature with `pe.authenticode` or `macho.code-signature`.
 
 **What stays.** Every report has a `residue` list. It names the identifying data that remains and the reason:
 
@@ -221,7 +221,7 @@ Object files, core dumps and static archives are rejected.
 
 ## Target environments
 
-Most passes remove data no loader reads, which is safe on every system. The few that touch what a loader reads or checks depend on the system that runs the file. ustrip detects that system from the file itself and reports it as `env` (in the text report: `for android-24`).
+Most passes remove data no loader reads, which is safe on every system. The few that touch what a loader reads or checks depend on the system that runs the file. all-strip detects that system from the file itself and reports it as `env` (in the text report: `for android-24`).
 
 | Format | Detected from | Values |
 |---|---|---|
@@ -266,7 +266,7 @@ cargo test --workspace         # unit tests, fixture tests, run-equivalence for 
 sh tests/docker/test-linux.sh  # the same on Linux (prefix MSYS_NO_PATHCONV=1 in Git Bash)
 ```
 
-`test-linux.sh` installs musl's loader in the container so that the musl fixtures run; this needs network access. The CI workflow installs musl on Linux. A host that should run a fixture but lacks its loader fails the tests; `USTRIP_SKIP_HOSTS=linux-x86_64-musl` skips those fixtures on purpose.
+`test-linux.sh` installs musl's loader in the container so that the musl fixtures run; this needs network access. The CI workflow installs musl on Linux. A host that should run a fixture but lacks its loader fails the tests; `ALL_STRIP_SKIP_HOSTS=linux-x86_64-musl` skips those fixtures on purpose.
 
 **Fixtures.** The fixtures in `tests/fixtures/bin` are small programs: C, C++ with exceptions, Rust, Go, a shared library, static, cross-architecture, Android (NDK, API 21 to 35) and musl, signed, and with an overlay. They are built by a user named `alice`, so leftover build paths are easy to find.
 
@@ -276,13 +276,14 @@ sh tests/docker/test-linux.sh  # the same on Linux (prefix MSYS_NO_PATHCONV=1 in
 **What the tests check.**
 
 - **Fixed points and run-equivalence.** Every fixture is stripped with every preset and with every applicable pass alone, in each of its modes but `random`, and each result must be a fixed point: a second run changes nothing. Every stripped fixture the host can run is then run next to the original (except under the modes that remove or redirect load paths by design: `elf.rpath=remove`, `macho.rpath=remove` and `macho.dylib-paths=loader-path`), and their stdout and exit codes must match, plus stderr for the safe and tooling passes. Every fixture for the host must run at least once, and the manifest must list exactly the fixture files. Locally this has been checked on Linux (Docker) and Windows. The CI workflow also runs it on macOS, x86_64 and arm64, but it has not run yet, so Mach-O support is so far verified only structurally.
-- **What the loader reads** (`tests/loader`). Every input is stripped under every config of the golden matrix: the presets, all passes, and each pass alone in each mode, 3,162 combinations. The test then compares what a loader reads before and after: the mapped image byte by byte, by address, and the entry point, segment and section tables, dynamic entries and their strings, symbol versions, imports, data directories, load commands, dyld binding data and the external and indirect symbols. It parses these with its own small parsers, not ustrip's. A change counts only if a pass that reported a change made it, and `MAY_CHANGE` lists what each pass may touch. This covers the fixtures no host runs (Android, aarch64, ppc64be, i686), and the test also checks that the report says truthfully whether anything changed. A second test corrupts stripped outputs where the loader reads and requires the check to notice.
+- **What the loader reads** (`tests/loader`). Every input is stripped under every config of the golden matrix: the presets, all passes, and each pass alone in each mode, 3,162 combinations. The test then compares what a loader reads before and after: the mapped image byte by byte, by address, and the entry point, segment and section tables, dynamic entries and their strings, symbol versions, imports, data directories, load commands, dyld binding data and the external and indirect symbols. It parses these with its own small parsers, not all-strip's. A change counts only if a pass that reported a change made it, and `MAY_CHANGE` lists what each pass may touch. This covers the fixtures no host runs (Android, aarch64, ppc64be, i686), and the test also checks that the report says truthfully whether anything changed. A second test corrupts stripped outputs where the loader reads and requires the check to notice.
 - **Leftover build paths** (`tests/leaks.rs`). After `--preset max`, the build user's name may survive only where the test lists it, searched as UTF-8 and UTF-16.
 - **Golden hashes** (`tests/golden.rs`). These pin every output and report, so refactoring cannot change behaviour unnoticed.
 
-**Real binaries and privacy.** Three more scripts check ustrip outside the fixtures:
+**Real binaries and privacy.** Three more scripts check all-strip outside the fixtures:
 
 - **`tests/docker/real-binaries.sh` (Linux):** strips system tools (bash, coreutils, python3, perl, git, curl, openssl, gpg) with the default and max presets and compares their output with unstripped copies. It also strips the Rust toolchain, `rustc` plus the 160 MB `librustc_driver.so`, then compiles and runs a program with it. It also runs a program against a stripped Rust dylib, compiles a crate with a stripped proc-macro, and strips with the default preset the whole library closure of a Python and Qt program in place (129 files: `libc.so.6`, `ld-linux`, Python's extension modules and every Qt plugin), then runs the program again. 33 variants pass.
+- **`tests/macos/native.sh` (macOS, run by CI):** builds programs with the Mac's own toolchains (C with a dylib found through `@rpath` and one opened with `dlopen`, C++ with exceptions and RTTI, Objective-C, Swift, Rust and Go, plus a universal file), strips each with every preset, runs it next to the original and checks every refreshed ad-hoc signature with `codesign --verify --strict`. On Apple silicon the x86_64 builds run through Rosetta. It also strips Homebrew programs with ad-hoc signatures, and all-strip itself.
 - **`tests/windows/real-binaries.ps1` (Windows):** does the same with System32 tools, Git, cargo, and `rustc.exe` plus `rustc_driver.dll`. 14 variants pass. This found that removing the version resource breaks MUI-localised system tools when their `.mui` file is not next to them, so that pass now declines on them.
 - **`tests/docker/privacy-diff.sh`:** builds the same sources as two users (`alice` and `carol`) at different times, as ELF, PE and Mach-O from C, Rust and Go. After `--preset max`, 10 of 11 outputs are byte-identical. In the Go arm64 Mach-O, the differing bytes are confined to the load commands and the code signature. The script checks this: Go compresses DWARF, and the zeroed `__DWARF` sections keep their compressed sizes, which the report lists as residue. The diff also found that GNU ld derives a DLL's base from its output path; `pe.image-base` now rebases such DLLs.
 
@@ -297,6 +298,6 @@ sh tests/docker/test-linux.sh  # the same on Linux (prefix MSYS_NO_PATHCONV=1 in
 ## Library use
 
 ```rust
-let cfg = ustrip_core::Config::preset(ustrip_core::Preset::Default);
-let (stripped, report) = ustrip_core::strip(&std::fs::read("app")?, &cfg)?;
+let cfg = all_strip_core::Config::preset(all_strip_core::Preset::Default);
+let (stripped, report) = all_strip_core::strip(&std::fs::read("app")?, &cfg)?;
 ```

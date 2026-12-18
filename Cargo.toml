@@ -1,16 +1,16 @@
 [workspace]
 resolver = "3"
-members = ["crates/ustrip-core", "crates/ustrip-cli"]
+members = ["crates/all-strip-core", "crates/all-strip-cli"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.85"
-repository = "https://github.com/ultra-strip/ustrip"
+repository = "https://github.com/Fee0/all-strip"
 
 [workspace.dependencies]
-ustrip-core = { path = "crates/ustrip-core", version = "0.1.0" }
+all-strip-core = { path = "crates/all-strip-core", version = "0.1.0" }
 object = { version = "0.41", default-features = false, features = ["read", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

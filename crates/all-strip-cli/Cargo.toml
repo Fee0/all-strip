@@ -1,0 +1,30 @@
+[package]
+name = "all-strip-cli"
+description = "all-strip: strip identifying metadata from ELF, PE and Mach-O binaries"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "all-strip"
+path = "src/main.rs"
+
+[dependencies]
+all-strip-core.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+sha2.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+xattr = "1"
+
+[dev-dependencies]
+object.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+xattr = "1"

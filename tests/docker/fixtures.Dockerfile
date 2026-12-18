@@ -1,5 +1,5 @@
-# Toolchains for building the ustrip test fixtures (ELF, PE and Mach-O) on Linux.
-# Build:  docker build -t ustrip-fixtures -f tests/docker/fixtures.Dockerfile tests/docker
+# Toolchains for building the all-strip test fixtures (ELF, PE and Mach-O) on Linux.
+# Build:  docker build -t all-strip-fixtures -f tests/docker/fixtures.Dockerfile tests/docker
 FROM golang:1.23-bookworm
 
 RUN apt-get update && apt-get install -y --no-install-recommends \

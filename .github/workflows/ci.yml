@@ -30,3 +30,22 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y musl
         if: matrix.os == 'ubuntu-latest'
       - run: cargo test --workspace -- --nocapture
+
+  # Programs built on the Mac itself (Apple clang and ld, swiftc, rustc, go, Homebrew tools),
+  # stripped with each preset, run and checked with codesign; x86_64 also through Rosetta.
+  macos-native:
+    name: macOS native (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - run: cargo build --release --locked -p all-strip-cli
+      - run: bash tests/macos/native.sh target/release/all-strip

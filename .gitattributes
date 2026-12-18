@@ -3,4 +3,4 @@
 *.rs text eol=lf
 *.md text eol=lf
 tests/fixtures/bin/** binary
-crates/ustrip-core/tests/golden.txt text eol=lf
+crates/all-strip-core/tests/golden.txt text eol=lf

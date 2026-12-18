@@ -3,12 +3,12 @@
 # layouts match) a few seconds apart, strips both with --preset max and requires the outputs to
 # be byte-identical, i.e. nothing about the builder or the build time survives, apart from the
 # Mach-O load-command residue checked below.
-# Needs the Linux ustrip binary (run tests/docker/real-binaries.sh or a release build first):
-#   docker run --rm -v "$(pwd):/src:ro" -v ustrip-linux-target:/target ustrip-fixtures \
+# Needs the Linux all-strip binary (run tests/docker/real-binaries.sh or a release build first):
+#   docker run --rm -v "$(pwd):/src:ro" -v all-strip-linux-target:/target all-strip-fixtures \
 #     sh /src/tests/docker/privacy-diff.sh
 # (prefix MSYS_NO_PATHCONV=1 in Git Bash)
 set -eu
-U=/target/release/ustrip
+U=/target/release/all-strip
 OUT=/tmp/privacy
 id carol >/dev/null 2>&1 || { useradd -m carol && ln -s /home/carol /Users/carol; }
 
@@ -42,7 +42,7 @@ build alice
 sleep 2
 build carol
 
-# Mach-O differences ustrip reports as residue may only be in the load commands (Go compresses
+# Mach-O differences all-strip reports as residue may only be in the load commands (Go compresses
 # DWARF, and the zeroed __DWARF sections keep the compressed sizes) and in the code signature
 # (whose page hashes cover them). Prints "headers_end sig_start sig_end" for a Mach-O file.
 macho_regions() {

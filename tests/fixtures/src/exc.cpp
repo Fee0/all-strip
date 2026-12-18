@@ -1,5 +1,5 @@
 // Fixture: C++ exceptions across frames. Unwinding needs .eh_frame / .pdata / __unwind_info,
-// which ustrip must never touch.
+// which all-strip must never touch.
 #include <cstdio>
 #include <stdexcept>
 #include <string>

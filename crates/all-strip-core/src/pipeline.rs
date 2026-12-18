@@ -1,0 +1,111 @@
+//! The phases of a strip run, in their fixed order, for every container format.
+//!
+//! A whole input file is an [`Input`]. A thin binary format implements [`Container`] and is an
+//! input through [`run`], which drives the phases; a file that wraps several binaries (a fat
+//! Mach-O) implements [`Input`] itself and runs its members as containers. The order matters: in-place passes run
+//! while the original headers still describe the file, string scrubbing runs on read-only data
+//! and the language passes on the places their toolchain uses (never on the whole file, which
+//! may embed other binaries as data), the unloaded tail is rebuilt after that,
+//! and values derived from the output (hashes, checksums, signatures) are computed last, on the
+//! final bytes.
+
+use std::ops::Range;
+
+use crate::bytes::Endian;
+use crate::ctx::Ctx;
+use crate::error::Result;
+use crate::go::GoPlaces;
+use crate::patcher::Patcher;
+
+/// One thin binary of a given format, as a strip run sees it.
+pub(crate) trait Container: Sized {
+    /// Parses the input. Fails for malformed input and for kinds of file all-strip does not
+    /// handle (object files, core dumps).
+    fn parse(data: &[u8], ctx: &Ctx) -> Result<Self>;
+
+    /// The byte order of multi-byte fields.
+    fn endian(&self) -> Endian;
+
+    /// Short description for the report, such as `ELF64 LE x86_64 PIE executable`.
+    fn describe(&self) -> String;
+
+    /// Records toolchains, and residue known from the structure alone, before any edit.
+    fn inspect(&mut self, p: &Patcher, ctx: &mut Ctx);
+
+    /// Passes that overwrite data in place, before string scrubbing.
+    fn in_place(&mut self, p: &mut Patcher, ctx: &mut Ctx) -> Result<()>;
+
+    /// Loaded, read-only, non-code data: where string scrubbing looks, and where Go keeps
+    /// `runtime.modinfo`.
+    fn readonly_ranges(&self, p: &Patcher) -> Vec<Range<usize>>;
+
+    /// Sections where the linker collects compiler ident strings into loaded data (MinGW's
+    /// `.rdata`). Other formats keep idents in unloaded sections.
+    fn ident_ranges(&self, _p: &Patcher) -> Vec<Range<usize>> {
+        Vec::new()
+    }
+
+    /// The machine code, which no pass may change (data that lies in it and that a pass edits
+    /// on purpose is declared with [`Patcher::data_in_code`]).
+    fn code_ranges(&self, _p: &Patcher) -> Vec<Range<usize>> {
+        Vec::new()
+    }
+
+    /// Where the Go toolchain keeps this binary's own build ID and build info.
+    fn go_places(&self, p: &Patcher) -> GoPlaces;
+
+    /// Structural passes on what follows the loaded image. Returns the length of the prefix
+    /// that kept its position (the validator compares it with the input).
+    fn rebuild(&mut self, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize>;
+
+    /// Values derived from the final output: content hashes, checksums, signatures.
+    fn finalize(&mut self, p: &mut Patcher, ctx: &mut Ctx) -> Result<()>;
+
+    /// Identifying data that always remains, with the reason (string literals and code are
+    /// added for every format).
+    fn residue(&self, ctx: &mut Ctx);
+}
+
+/// The result of stripping one input.
+pub(crate) struct Stripped {
+    pub patcher: Patcher,
+    /// Length of the prefix that kept its position (the validator compares it with the input).
+    pub preserved: usize,
+    /// Short description of the input, for the report.
+    pub kind: String,
+}
+
+/// A whole input file of one format.
+pub(crate) trait Input {
+    fn strip(data: Vec<u8>, ctx: &mut Ctx) -> Result<Stripped>;
+}
+
+impl<C: Container> Input for C {
+    fn strip(data: Vec<u8>, ctx: &mut Ctx) -> Result<Stripped> {
+        run::<C>(data, ctx)
+    }
+}
+
+/// Runs every phase of `C` on `data`.
+fn run<C: Container>(data: Vec<u8>, ctx: &mut Ctx) -> Result<Stripped> {
+    let mut c = C::parse(&data, ctx)?;
+    let mut p = Patcher::new(data, c.endian());
+    c.inspect(&p, ctx);
+    crate::toolchain::detect(p.bytes(), ctx);
+    let code = c.code_ranges(&p);
+    p.protect_code(code);
+    c.in_place(&mut p, ctx)?;
+    let ranges = c.readonly_ranges(&p);
+    let (idents, go) = (c.ident_ranges(&p), c.go_places(&p));
+    crate::scrub::run(&mut p, ctx, &ranges, &idents)?;
+    crate::go::run(&mut p, ctx, &go, &ranges)?;
+    let preserved = c.rebuild(&mut p, ctx)?;
+    c.finalize(&mut p, ctx)?;
+    c.residue(ctx);
+    ctx.residue("string literals and code", "part of the program");
+    Ok(Stripped {
+        patcher: p,
+        preserved,
+        kind: c.describe(),
+    })
+}

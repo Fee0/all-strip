@@ -1,13 +1,13 @@
 # JSON report
 
-`ustrip --report json` prints one JSON document to stdout after all files are processed. Errors are still also written to stderr.
+`all-strip --report json` prints one JSON document to stdout after all files are processed. Errors are still also written to stderr.
 
 ```json
 {
   "schema": 1,
-  "ustrip": "0.1.0",
+  "all-strip": "0.1.0",
   "config": {
-    "file": "ustrip.toml",
+    "file": "all-strip.toml",
     "sha256": "5f1c…",
     "flags": 1,
     "effective": {
@@ -55,7 +55,7 @@
 | Field | Type | Meaning |
 |---|---|---|
 | `schema` | integer | Version of this layout. It grows on incompatible changes; new fields can appear without a bump. |
-| `ustrip` | string | ustrip version. |
+| `all-strip` | string | all-strip version. |
 | `config` | object | The configuration of the run; see below. |
 | `files` | array | One entry per input file, in command-line order. |
 
@@ -102,7 +102,7 @@ Each entry has either a `report` or an `error`.
 
 ## Pass list
 
-`ustrip --list-passes --report json` prints the pass registry as an array of:
+`all-strip --list-passes --report json` prints the pass registry as an array of:
 
 | Field | Type | Meaning |
 |---|---|---|

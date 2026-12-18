@@ -13,7 +13,7 @@ $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.
 if (-not $vs) { throw 'Visual Studio C++ tools not found' }
 $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
 
-$work = Join-Path ([IO.Path]::GetTempPath()) "ustrip-msvc-$PID"
+$work = Join-Path ([IO.Path]::GetTempPath()) "all-strip-msvc-$PID"
 New-Item -ItemType Directory -Force $work | Out-Null
 Copy-Item "$src\hello.c", "$src\lib.c", "$src\exc.cpp" $work
 New-Item -ItemType Directory -Force $out | Out-Null

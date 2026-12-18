@@ -4,9 +4,9 @@
 # Usage (from the repository root):  powershell -File tests\windows\real-binaries.ps1
 # Native tools write to stderr; Windows PowerShell would turn that into terminating errors.
 $ErrorActionPreference = 'Continue'
-cargo build -q --release -p ustrip-cli
-$U = (Resolve-Path 'target\release\ustrip.exe').Path
-$W = Join-Path $env:TEMP "ustrip-real-$PID"
+cargo build -q --release -p all-strip-cli
+$U = (Resolve-Path 'target\release\all-strip.exe').Path
+$W = Join-Path $env:TEMP "all-strip-real-$PID"
 New-Item -ItemType Directory -Force $W | Out-Null
 $sample = Join-Path $W 'sample.txt'
 Set-Content -Path $sample -Value "alpha`nroot beta`ngamma root"
@@ -46,7 +46,7 @@ foreach ($c in $cases) {
             $targets += Get-ChildItem (Join-Path $d '*.dll') | ForEach-Object FullName
         }
         & $U -q --preset $preset @targets
-        if ($LASTEXITCODE -ne 0) { $fail = 1; "$($c.Name) $preset`: ustrip failed"; continue }
+        if ($LASTEXITCODE -ne 0) { $fail = 1; "$($c.Name) $preset`: all-strip failed"; continue }
         $have = (Invoke-Case $exe $c.Args).Replace($d, 'X')
         if ($have -eq $want) {
             $checked++
@@ -67,7 +67,7 @@ foreach ($preset in 'orig', 'default', 'max') {
     if ($preset -ne 'orig') {
         $targets = @(Join-Path $t 'bin\rustc.exe') + @(Get-ChildItem (Join-Path $t 'bin') -Filter 'rustc_driver-*.dll' | ForEach-Object FullName)
         & $U -q --preset $preset @targets
-        if ($LASTEXITCODE -ne 0) { $fail = 1; "rustc $preset`: ustrip failed"; continue }
+        if ($LASTEXITCODE -ne 0) { $fail = 1; "rustc $preset`: all-strip failed"; continue }
     }
     $hello = Join-Path $W "hello-$preset.exe"
     & (Join-Path $t 'bin\rustc.exe') -O -o $hello (Join-Path $W 'hello.rs')

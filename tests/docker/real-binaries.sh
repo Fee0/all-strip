@@ -4,12 +4,12 @@
 # compile and run a program, a Rust dylib, and the whole library closure of a Python and Qt
 # program. The last step installs python3-pyqt5 and replaces system libraries in the container.
 # Usage (from the repository root; prefix MSYS_NO_PATHCONV=1 in Git Bash):
-#   docker run --rm -v "$(pwd):/src:ro" -v ustrip-cargo-registry:/usr/local/cargo/registry \
-#     -v ustrip-linux-target:/target -e CARGO_TARGET_DIR=/target -w /src rust:1-bookworm \
+#   docker run --rm -v "$(pwd):/src:ro" -v all-strip-cargo-registry:/usr/local/cargo/registry \
+#     -v all-strip-linux-target:/target -e CARGO_TARGET_DIR=/target -w /src rust:1-bookworm \
 #     sh tests/docker/real-binaries.sh
 set -eu
-cargo build -q --release -p ustrip-cli
-U=/target/release/ustrip
+cargo build -q --release -p all-strip-cli
+U=/target/release/all-strip
 W=$(mktemp -d)
 fail=0
 checked=0
