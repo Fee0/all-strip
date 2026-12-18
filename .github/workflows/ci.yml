@@ -14,11 +14,11 @@ jobs:
       fail-fast: false
       matrix:
         # Each runner executes the fixtures native to it (ELF on Linux, PE on Windows,
-        # Mach-O x86_64 on macos-15-intel and arm64 on macos-14) before and after stripping.
-        os: [ubuntu-latest, windows-latest, macos-15-intel, macos-14]
+        # Mach-O x86_64 on macos-15-intel and arm64 on macos-15) before and after stripping.
+        os: [ubuntu-latest, windows-latest, macos-15-intel, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -38,12 +38,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, macos-15-intel]
+        os: [macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version: stable
           cache: false

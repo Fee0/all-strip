@@ -14,7 +14,7 @@ jobs:
   create:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: gh release create "$GITHUB_REF_NAME" --draft --title "$GITHUB_REF_NAME" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
@@ -28,10 +28,10 @@ jobs:
           - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, exe: all-strip }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, exe: all-strip.exe }
           - { os: macos-15-intel, target: x86_64-apple-darwin, exe: all-strip }
-          - { os: macos-14, target: aarch64-apple-darwin, exe: all-strip }
+          - { os: macos-15, target: aarch64-apple-darwin, exe: all-strip }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
