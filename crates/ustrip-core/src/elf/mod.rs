@@ -19,6 +19,7 @@ use crate::bytes::Endian;
 use crate::ctx::Ctx;
 use crate::env::Env;
 use crate::error::{Error, Result};
+use crate::go::GoPlaces;
 use crate::pass::PassId;
 use crate::patcher::Patcher;
 use crate::pipeline::Container;
@@ -124,9 +125,33 @@ impl Container for Image {
         readonly_ranges(&self.elf, p)
     }
 
+    /// The `Go` build ID notes the loader maps, and `.go.buildinfo` (or, without section
+    /// headers, the first writable segment, where the linker puts it).
+    fn go_places(&self, p: &Patcher) -> GoPlaces {
+        let elf = &self.elf;
+        let data = match elf.shdrs.iter().find(|s| s.name == b".go.buildinfo") {
+            Some(s) => Some(s.data.clone()),
+            None if elf.shdrs.is_empty() => elf
+                .phdrs
+                .iter()
+                .find(|ph| ph.p_type == PT_LOAD && ph.flags & PF_W != 0)
+                .map(|ph| ph.data.clone()),
+            None => None,
+        };
+        GoPlaces {
+            notes: notes::loaded_notes(elf, p)
+                .into_iter()
+                .filter(|n| n.name == b"Go" && n.ntype == 4)
+                .map(|n| n.desc)
+                .collect(),
+            text: None,
+            data,
+        }
+    }
+
     /// Unloaded sections, the section header table and appended data.
     fn rebuild(&mut self, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
-        let plan = sections::SectionPlan::new(&self.elf, p.len(), ctx.cfg, self.env, self.reader);
+        let plan = sections::SectionPlan::new(&self.elf, p.bytes(), ctx.cfg, self.env, self.reader);
         if plan.drops_headers() && self.env.is_android() {
             ctx.warn(
                 "Android's linker refuses to load a library without section headers (\"has no section headers\"), and reads them when it starts a program itself (linker64 <program>)",
@@ -157,6 +182,9 @@ impl Container for Image {
         );
     }
 }
+
+/// Writable segment (`p_flags`).
+const PF_W: u32 = 2;
 
 /// File ranges of loaded, read-only, non-executable data (where string literals live).
 fn readonly_ranges(elf: &Elf, p: &Patcher) -> Vec<Range<usize>> {

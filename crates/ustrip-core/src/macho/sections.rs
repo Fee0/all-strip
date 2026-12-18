@@ -6,6 +6,7 @@ use std::ops::Range;
 use super::parse::Segment;
 use crate::ctx::Ctx;
 use crate::error::Result;
+use crate::go::GoPlaces;
 use crate::pass::PassId;
 use crate::patcher::Patcher;
 
@@ -50,6 +51,22 @@ fn zero_segment(
     }
     ctx.change(id, format!("zeroed {what} sections"), n);
     Ok(())
+}
+
+/// The build ID string at the start of `__text` and the `__go_buildinfo` section, where cmd/go
+/// and debug/buildinfo look for them.
+pub(super) fn go_places(segs: &[Segment]) -> GoPlaces {
+    let section = |name: &[u8]| {
+        segs.iter()
+            .flat_map(|s| s.sections.iter())
+            .find(|s| s.sectname == name)
+            .map(|s| s.data.clone())
+    };
+    GoPlaces {
+        notes: Vec::new(),
+        text: section(b"__text").map(|r| r.start..r.end.min(r.start + crate::go::BUILDID_TEXT)),
+        data: section(b"__go_buildinfo"),
+    }
 }
 
 /// Read-only data: the non-code sections of __TEXT and the sections of __DATA_CONST (Go keeps

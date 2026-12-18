@@ -1,8 +1,8 @@
 mod common;
 
 use common::*;
-use object::Object;
 use object::read::pe::{PeFile32, PeFile64};
+use object::{Object, ObjectSection};
 use ustrip_core::Preset;
 
 fn utf16(s: &str) -> Vec<u8> {
@@ -90,6 +90,47 @@ fn mingw_dll_is_rebased() {
     assert_eq!(a.entry(), b.entry().wrapping_sub(delta));
 }
 
+/// A 64-bit DLL based below 4 GB may hold 32-bit absolute pointers (HIGHLOW relocations), and
+/// Windows keeps it there: it moves to 0x10000000, not above 4 GB.
+#[test]
+fn low_based_64_bit_dll_stays_below_4_gb() {
+    let mut input = fixture("pe/fix.dll");
+    // PE32+: ImageBase is the 8 bytes at offset 24 of the optional header.
+    let opt = u32le(&input, 0x3c) as usize + 24;
+    input[opt + 24..opt + 32].copy_from_slice(&0x6a00_0000u64.to_le_bytes());
+    let (out, report) = strip_with(&input, &preset(Preset::Default));
+    assert!(
+        report
+            .changes
+            .iter()
+            .any(|c| c.pass == "pe.image-base" && c.what.contains("to 0x10000000")),
+        "{:?}",
+        report.changes
+    );
+    assert_eq!(
+        PeFile64::parse(&*out).unwrap().relative_address_base(),
+        0x1000_0000
+    );
+}
+
+/// Old Inno Setup keeps "Inno" and an offset at 0x30, in the DOS header's reserved words; Wine
+/// marks its builtin DLLs with text at 0x40, where the stub goes. Both stay.
+#[test]
+fn dos_header_data_that_is_no_stub_stays() {
+    let mut inno = fixture("pe/hello.exe");
+    inno[0x30..0x38].copy_from_slice(b"Inno\x00\x10\x00\x00");
+    let (out, report) = strip_with(&inno, &only(&["pe.dos-stub"]));
+    assert_eq!(out[0x30..0x38], inno[0x30..0x38]);
+    assert!(report.skipped.iter().all(|s| s.pass != "pe.dos-stub"));
+
+    let mut wine = fixture("pe/hello.exe");
+    wine[0x40..0x80].fill(0);
+    wine[0x40..0x50].copy_from_slice(b"Wine builtin DLL");
+    let (out, report) = strip_with(&wine, &only(&["pe.dos-stub"]));
+    assert_eq!(out[..0x80], wine[..0x80]);
+    assert!(report.skipped.iter().any(|s| s.pass == "pe.dos-stub"));
+}
+
 #[test]
 fn mingw_debug_sections_and_symbols_are_removed() {
     let input = fixture("pe/hello.exe");
@@ -166,6 +207,75 @@ fn pe32_is_handled() {
     let (out, report) = strip_with(&input, &preset(Preset::Max));
     assert!(report.changed());
     PeFile32::parse(&*out).unwrap();
+}
+
+/// `input` as an NSIS installer: its first header at the next 512-byte boundary after the
+/// file, with `flags`, then data and a CRC (not checked here).
+fn as_nsis(input: &[u8], flags: u32) -> (Vec<u8>, usize) {
+    let mut d = input.to_vec();
+    d.resize(d.len().next_multiple_of(512), 0);
+    let at = d.len();
+    let data = b"installer data";
+    for v in [flags, 0xDEAD_BEEF] {
+        d.extend_from_slice(&v.to_le_bytes());
+    }
+    d.extend_from_slice(b"NullsoftInst");
+    d.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    d.extend_from_slice(&((28 + data.len() + 4) as u32).to_le_bytes());
+    d.extend_from_slice(data);
+    d.extend_from_slice(&[1, 2, 3, 4]);
+    (d, at)
+}
+
+/// NSIS checks a CRC of its file from offset 512 on, and the uninstallers it writes are its own
+/// code up to its data with a CRC taken when it was built: only the headers before offset 512
+/// may change, and the overlay stays even under max. (Checked against a real installer built by
+/// makensis: before, the default preset broke it.)
+#[test]
+fn nsis_installers_change_only_below_offset_512() {
+    let (input, at) = as_nsis(&fixture("pe/hello.exe"), 0);
+    for p in [Preset::Default, Preset::Max] {
+        let (out, report) = strip_with(&input, &preset(p));
+        assert_eq!(out.len(), input.len(), "{p:?}");
+        assert_eq!(out[512..], input[512..], "{p:?}");
+        assert_ne!(out[..512], input[..512], "{p:?}");
+        assert!(report.toolchains.iter().any(|t| t.as_str() == "nsis"));
+        assert!(report.residue.iter().any(|r| r.why.contains("NSIS")));
+    }
+    // A forced pass goes ahead, and says what it overrode.
+    let mut cfg = preset(Preset::Default);
+    cfg.force("pe.coff-symbols").unwrap();
+    let (out, report) = strip_with(&input, &cfg);
+    assert_ne!(out[512..at], input[512..at]);
+    assert!(report.forced.iter().any(|f| f.pass == "pe.coff-symbols"));
+    // An installer built without its CRC check is stripped like any program with an overlay.
+    let (input, at) = as_nsis(&fixture("pe/hello.exe"), 4);
+    let (out, _) = strip_with(&input, &preset(Preset::Default));
+    assert_ne!(out[512..at], input[512..at]);
+}
+
+/// A long section name (`/4`) names an offset in the COFF string table. Without the table it
+/// becomes its first 8 bytes, so a program reading its own file (Go's debug/pe) still can.
+#[test]
+fn long_section_names_outlive_the_string_table() {
+    let input = fixture("pe/standalone-i686.exe");
+    let names = |d: &[u8]| -> Vec<String> {
+        PeFile32::parse(d)
+            .unwrap()
+            .sections()
+            .map(|s| s.name().unwrap().to_string())
+            .collect()
+    };
+    let before = names(&input);
+    assert!(before.iter().any(|n| n.len() > 8), "{before:?}");
+    let (out, _) = strip_with(&input, &preset(Preset::Default));
+    let after = names(&out);
+    assert!(after.iter().all(|n| n.len() <= 8), "{after:?}");
+    assert!(
+        after
+            .iter()
+            .all(|n| before.iter().any(|b| b.starts_with(n.as_str())))
+    );
 }
 
 /// Windows system tools load localized strings through MUI, which depends on the version

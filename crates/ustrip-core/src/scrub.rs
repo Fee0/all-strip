@@ -12,11 +12,18 @@ use crate::error::Result;
 use crate::pass::{PassId, ScrubPathsMode};
 use crate::patcher::Patcher;
 
-/// `ranges` come from the parsed models, which keep them inside the file.
-pub(crate) fn run(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> {
+/// `ranges` come from the parsed models, which keep them inside the file. `idents` are the
+/// sections where a linker collects compiler ident strings into loaded data (MinGW's `.rdata`).
+pub(crate) fn run(
+    p: &mut Patcher,
+    ctx: &mut Ctx,
+    ranges: &[Range<usize>],
+    idents: &[Range<usize>],
+) -> Result<()> {
     debug_assert!(ranges.iter().all(|r| r.end <= p.len()), "{ranges:?}");
+    debug_assert!(idents.iter().all(|r| r.end <= p.len()), "{idents:?}");
     let ranges: Vec<Range<usize>> = ranges.iter().filter(|r| r.start < r.end).cloned().collect();
-    compiler_ident(p, ctx, &ranges)?;
+    compiler_ident(p, ctx, idents)?;
     rustc_commit(p, ctx, &ranges)?;
     paths(p, ctx, &ranges)?;
     Ok(())
@@ -41,17 +48,14 @@ fn range_end(ranges: &[Range<usize>], at: usize) -> usize {
         .map_or(at, |r| r.end)
 }
 
-/// `GCC: (GNU) 13.2.0` strings (`.ident`) that MinGW links into `.rdata`; nothing references them.
+/// `GCC: (GNU) 13.2.0` strings (`.ident`, one per object file) that MinGW links into `.rdata`.
+/// Nothing references them, but a program can hold strings of the same shape, so only the run
+/// that ends a section is taken: GCC puts idents into `.rdata$zzz`, which the linker script
+/// sorts after every other `.rdata` input, and only MinGW's pseudo-relocation list follows it.
 fn compiler_ident(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> {
-    // Whole NUL-delimited strings only.
-    let hits: Vec<(usize, usize)> = find_in(p, ranges, b"GCC: (")
-        .into_iter()
-        .filter(|&at| at == 0 || p.bytes()[at - 1] == 0)
-        .filter_map(|at| {
-            let end = range_end(ranges, at);
-            let len = p.bytes()[at..end].iter().take(160).position(|&b| b == 0)?;
-            is_gcc_ident(&p.bytes()[at..at + len]).then_some((at, len))
-        })
+    let hits: Vec<(usize, usize)> = ranges
+        .iter()
+        .flat_map(|r| ident_run(p.bytes(), r.clone()))
         .collect();
     if hits.is_empty() {
         return Ok(());
@@ -76,18 +80,70 @@ fn compiler_ident(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Re
     Ok(())
 }
 
-/// `GCC: (<vendor>) <digit>...`, printable, as the `.ident` directive writes it. The check keeps
-/// a program's own "GCC: (" string constants (in a tool that parses idents) out.
+/// `GCC: (<vendor>) <digit>...`, printable, as the `.ident` directive writes it.
 fn is_gcc_ident(s: &[u8]) -> bool {
     let Some(close) = s.iter().position(|&b| b == b')') else {
         return false;
     };
-    s.iter().all(|&b| (0x20..0x7f).contains(&b))
+    s.starts_with(b"GCC: (")
+        && s.len() <= 160
+        && s.iter().all(|&b| (0x20..0x7f).contains(&b))
         && s.get(close + 1) == Some(&b' ')
         && s.get(close + 2).is_some_and(u8::is_ascii_digit)
 }
 
-/// `/rustc/<40 hex>/` prefixes of standard library paths in panic locations.
+/// The ident strings that end the section `r`, as (offset, length): a run of idents with only
+/// NULs between them, followed by nothing but NULs and MinGW's runtime pseudo-relocation list
+/// (`.rdata_runtime_pseudo_reloc`, placed after `.rdata$zzz`). Empty when the section does not
+/// end that way.
+fn ident_run(d: &[u8], r: Range<usize>) -> Vec<(usize, usize)> {
+    let end = data_end(d, r.clone());
+    let mut out = Vec::new();
+    let mut at = end;
+    loop {
+        while at > r.start && d[at - 1] == 0 {
+            at -= 1;
+        }
+        if at == r.start {
+            break;
+        }
+        let start = d[r.start..at]
+            .iter()
+            .rposition(|&b| b == 0)
+            .map_or(r.start, |i| r.start + i + 1);
+        if !is_gcc_ident(&d[start..at]) {
+            break;
+        }
+        out.push((start, at - start));
+        at = start;
+    }
+    out.reverse();
+    out
+}
+
+/// Where the section's data ends, before trailing NULs and a version 2 pseudo-relocation list
+/// (a header of three words 0, 0, 1, then 12-byte entries whose flags give a size in bits).
+fn data_end(d: &[u8], r: Range<usize>) -> usize {
+    let word = |at: usize| u32::from_le_bytes([d[at], d[at + 1], d[at + 2], d[at + 3]]);
+    // The list can only be walked forwards, from its header.
+    let mut at = r.start + (4 - r.start % 4) % 4;
+    while at + 12 <= r.end {
+        if word(at) == 0 && word(at + 4) == 0 && word(at + 8) == 1 {
+            let mut e = at + 12;
+            while e + 12 <= r.end && matches!(word(e + 8) & 0xff, 8 | 16 | 32 | 64) {
+                e += 12;
+            }
+            if d[e..r.end].iter().all(|&b| b == 0) {
+                return at;
+            }
+        }
+        at += 4;
+    }
+    r.end
+}
+
+/// `/rustc/<40 hex>/` prefixes of standard library paths in panic locations (`\` after the hash
+/// in Windows builds, which join the rest of the path with the host separator).
 fn rustc_commit(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> {
     let hits: Vec<usize> = find_in(p, ranges, b"/rustc/")
         .into_iter()
@@ -95,7 +151,7 @@ fn rustc_commit(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Resu
             let h = at + 7;
             h + 41 <= range_end(ranges, at)
                 && p.bytes()[h..h + 40].iter().all(u8::is_ascii_hexdigit)
-                && p.bytes()[h + 40] == b'/'
+                && matches!(p.bytes()[h + 40], b'/' | b'\\')
         })
         .collect();
     if hits.is_empty() {
@@ -124,8 +180,8 @@ fn rustc_commit(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Resu
 /// A plausible account name: letters, digits, `.`, `_`, `-` (and spaces in Windows profiles).
 /// Format strings and variables (`%s`, `$USER`, `{}`) are not names: a program builds those paths
 /// at run time, so rewriting them would change what it does.
-fn user_char(b: u8, sep: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-') || (b == b' ' && sep == b'\\')
+fn user_char(b: u8, windows: bool) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-') || (b == b' ' && windows)
 }
 
 /// Shared profile directories that name no person.
@@ -138,53 +194,94 @@ const NOT_USERS: [&[u8]; 6] = [
     b"Guest",
 ];
 
-/// The length of the account name at the start of `rest` (what follows `/home/` or `/Users/`),
-/// if it is one and `sep` ends it.
-fn user_name_len(rest: &[u8], sep: u8) -> Option<usize> {
-    let n = rest.iter().take_while(|&&b| user_char(b, sep)).count();
-    (n > 0 && n <= 64 && rest.get(n) == Some(&sep) && !NOT_USERS.contains(&&rest[..n])).then_some(n)
+/// The code unit at `at`: a byte (`w == 1`), or a UTF-16LE unit in the ASCII range (`w == 2`).
+fn unit(d: &[u8], at: usize, w: usize) -> Option<u8> {
+    let b = *d.get(at)?;
+    (b < 0x80 && (w == 1 || d.get(at + 1) == Some(&0))).then_some(b)
+}
+
+/// `s` as code units of width `w`.
+fn widen(s: &[u8], w: usize) -> Vec<u8> {
+    s.iter().flat_map(|&b| [b, 0].into_iter().take(w)).collect()
+}
+
+/// The length in units of the account name at `at` (what follows `/home/` or `/Users/`), if it
+/// is one and `sep` ends it. Windows profile names may hold spaces and compare without case.
+fn user_name_len(d: &[u8], at: usize, w: usize, sep: u8, windows: bool) -> Option<usize> {
+    let name: Vec<u8> = (0..=64)
+        .map_while(|i| unit(d, at + i * w, w).filter(|&b| user_char(b, windows)))
+        .collect();
+    let n = name.len();
+    let shared = NOT_USERS.iter().any(|u| {
+        if windows {
+            u.eq_ignore_ascii_case(&name)
+        } else {
+            *u == name.as_slice()
+        }
+    });
+    (n > 0 && n <= 64 && unit(d, at + n * w, w) == Some(sep) && !shared).then_some(n)
 }
 
 /// Whether an absolute Unix path lies in a person's home directory (`/Users/<user>/…`,
 /// `/home/<user>/…`).
 pub(crate) fn in_home_dir(path: &[u8]) -> bool {
-    [&b"/Users/"[..], b"/home/"].iter().any(|h| {
-        path.strip_prefix(*h)
-            .is_some_and(|rest| user_name_len(rest, b'/').is_some())
-    })
+    [&b"/Users/"[..], b"/home/"]
+        .iter()
+        .any(|h| path.starts_with(h) && user_name_len(path, h.len(), 1, b'/', false).is_some())
 }
 
-/// Home-directory prefixes: `/home/<user>/`, `/Users/<user>/`, `<drive>:\Users\<user>\` (either
-/// separator). Returns (start, len, separator) of the part to overwrite.
-fn home_prefixes(p: &Patcher, ranges: &[Range<usize>]) -> Vec<(usize, usize, u8)> {
+/// A home-directory prefix in the data: `units` code units of width `w` from `start`, with a
+/// drive letter and colon in front when `drive` is set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Home {
+    start: usize,
+    units: usize,
+    w: usize,
+    sep: u8,
+    drive: bool,
+}
+
+/// Home-directory prefixes, in 8-bit strings and in UTF-16 ones (MSVC's wide `__FILE__`):
+/// `/home/<user>/`, `/Users/<user>/` and `<drive>:\Users\<user>\` with either separator and
+/// either case.
+fn home_prefixes(p: &Patcher, ranges: &[Range<usize>]) -> Vec<Home> {
+    // (needle, separator, only after a drive letter)
+    const NEEDLES: [(&[u8], u8, bool); 5] = [
+        (b"/home/", b'/', false),
+        (b"/Users/", b'/', false),
+        (b"/users/", b'/', true),
+        (b"\\Users\\", b'\\', false),
+        (b"\\users\\", b'\\', false),
+    ];
     let mut out = Vec::new();
-    for (needle, sep) in [
-        (&b"/home/"[..], b'/'),
-        (b"/Users/", b'/'),
-        (b"\\Users\\", b'\\'),
-        (b"\\users\\", b'\\'),
-    ] {
-        for at in find_in(p, ranges, needle) {
-            let end = range_end(ranges, at);
-            let user_start = at + needle.len();
-            let Some(user_len) = user_name_len(&p.bytes()[user_start..end], sep) else {
-                continue;
-            };
-            // Windows: also the drive letter in front.
-            let start = if sep == b'\\'
-                && at >= 2
-                && p.bytes()[at - 1] == b':'
-                && p.bytes()[at - 2].is_ascii_alphabetic()
-            {
-                at - 2
-            } else {
-                at
-            };
-            out.push((start, user_start + user_len + 1 - start, sep));
+    for w in [1, 2] {
+        for (needle, sep, needs_drive) in NEEDLES {
+            for at in find_in(p, ranges, &widen(needle, w)) {
+                let d = &p.bytes()[..range_end(ranges, at)];
+                let drive = at >= 2 * w
+                    && unit(d, at - w, w) == Some(b':')
+                    && unit(d, at - 2 * w, w).is_some_and(|b| b.is_ascii_alphabetic());
+                if needs_drive && !drive {
+                    continue;
+                }
+                let user_start = at + needle.len() * w;
+                let windows = sep == b'\\' || drive;
+                let Some(n) = user_name_len(d, user_start, w, sep, windows) else {
+                    continue;
+                };
+                let start = if drive { at - 2 * w } else { at };
+                out.push(Home {
+                    start,
+                    units: (user_start - start) / w + n + 1,
+                    w,
+                    sep,
+                    drive,
+                });
+            }
         }
     }
     out.sort();
-    out.dedup_by_key(|x| x.0);
+    out.dedup_by_key(|h| h.start);
     out
 }
 
@@ -212,19 +309,25 @@ fn paths(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> 
         };
         let mut to = sp.to.as_bytes().to_vec();
         to.resize(from.len(), sep);
-        let hits = find_in(p, ranges, from);
-        for &at in &hits {
-            n += p.overwrite(at, &to)?;
+        // As 8-bit strings and as UTF-16 ones (wide string literals).
+        let mut matched = 0;
+        for w in [1, 2] {
+            let to = widen(&to, w);
+            let hits = find_in(p, ranges, &widen(from, w));
+            for &at in &hits {
+                n += p.overwrite(at, &to)?;
+            }
+            matched += hits.len();
         }
-        count += hits.len();
-        ctx.scrub_matched(&sp.from, hits.len());
+        count += matched;
+        ctx.scrub_matched(&sp.from, matched);
     }
     if ctx.mode::<ScrubPathsMode>() == ScrubPathsMode::Auto {
-        // Recomputed: explicit replacements may have covered some.
-        for (at, len, sep) in home_prefixes(p, ranges) {
-            let keep_drive = sep == b'\\' && p.bytes()[at + 1] == b':';
-            let start = if keep_drive { at + 2 } else { at };
-            n += p.fill(start..at + len, sep)?;
+        // Recomputed: explicit replacements may have covered some. The drive letter stays.
+        for h in home_prefixes(p, ranges) {
+            let skip = if h.drive { 2 } else { 0 };
+            let fill = widen(&vec![h.sep; h.units - skip], h.w);
+            n += p.overwrite(h.start + skip * h.w, &fill)?;
             count += 1;
         }
     }
@@ -246,7 +349,7 @@ mod tests {
         let p = Patcher::new(s.to_vec(), Endian::Little);
         home_prefixes(&p, &[0..s.len()])
             .into_iter()
-            .map(|(at, len, _)| s[at..at + len].to_vec())
+            .map(|h| s[h.start..h.start + h.units * h.w].to_vec())
             .collect()
     }
 
@@ -264,6 +367,17 @@ mod tests {
             matches(b"/c/Users/bob.k/x"),
             vec![b"/Users/bob.k/".to_vec()]
         );
+        // Go and MSYS tools write Windows paths with `/`, in either case.
+        assert_eq!(
+            matches(b"C:/Users/John Smith/go/x.go"),
+            vec![b"C:/Users/John Smith/".to_vec()]
+        );
+        assert_eq!(matches(b"c:/users/bob/x"), vec![b"c:/users/bob/".to_vec()]);
+        // MSVC's wide __FILE__.
+        assert_eq!(
+            matches(&widen(b"C:\\Users\\bob\\src\\a.c\0", 2)),
+            vec![widen(b"C:\\Users\\bob\\", 2)]
+        );
         // Built at run time or naming no person: left alone.
         for s in [
             &b"/home/%s/.config"[..],
@@ -271,7 +385,11 @@ mod tests {
             b"/Users/{}/x",
             b"/Users/Shared/x",
             b"C:\\Users\\Public\\x",
+            b"c:/users/public/x",
             b"/home//x",
+            // No drive letter: not a Windows profile.
+            b"/users/bob/x",
+            b"/home/John Smith/x",
         ] {
             assert!(matches(s).is_empty(), "{}", String::from_utf8_lossy(s));
         }

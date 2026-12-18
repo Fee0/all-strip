@@ -211,7 +211,14 @@ pub(super) fn remove(
 
 /// For a signature still in the output: refreshes an ad-hoc one when anything `changed`, or
 /// warns that it is stale, and reports the signing identifier as residue.
-pub(super) fn after_edits(p: &mut Patcher, ctx: &mut Ctx, s: &Signature, changed: bool, env: Env) {
+pub(super) fn after_edits(
+    p: &mut Patcher,
+    ctx: &mut Ctx,
+    s: &Signature,
+    changed: bool,
+    env: Env,
+    needs_signature: bool,
+) {
     // The signature never moves, so the parsed code directory offsets are still valid.
     // A device runs no ad-hoc signature, so `codesign -s -` is no help there.
     let resign = match env.apple_device() {
@@ -246,9 +253,13 @@ pub(super) fn after_edits(p: &mut Patcher, ctx: &mut Ctx, s: &Signature, changed
                 "the code signature is now invalid; {} will not run the file until it is re-signed with an Apple-issued certificate",
                 device.marketing_name()
             ));
+        } else if needs_signature {
+            ctx.warn(
+                "the code signature is now invalid, and macOS will not run arm64 code until it is re-signed (`codesign -s <identity> -f`); ustrip cannot refresh a signature made with a certificate",
+            );
         } else {
             ctx.warn(
-                "the code signature is now invalid; re-sign the binary before distributing it",
+                "the code signature is now invalid; macOS may kill the program when an invalid page loads (it does for signatures that ask for it, such as the hardened runtime), so re-sign the binary before running or distributing it",
             );
         }
     }

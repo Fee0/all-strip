@@ -145,9 +145,9 @@ pub fn view(d: &[u8]) -> Option<View<'_>> {
             notes(&mut v, r, p);
         }
     }
-    let unloaded = sections(&mut v, r, wide);
+    sections(&mut v, r, wide);
     if let Some(p) = phdrs.iter().find(|p| p.kind == PT_DYNAMIC) {
-        dynamic(&mut v, r, wide, p, &unloaded);
+        dynamic(&mut v, r, wide, p);
     }
     Some(v)
 }
@@ -178,7 +178,7 @@ fn notes(v: &mut View, r: Rd, p: &Phdr) {
 /// The dynamic entries with the strings they name, the dynamic symbol names and the symbol
 /// versions: what the loader links by. Their bytes are in the image too, but the string table
 /// may legitimately change around the strings in use.
-fn dynamic(v: &mut View, r: Rd, wide: bool, p: &Phdr, unloaded: &[u64]) {
+fn dynamic(v: &mut View, r: Rd, wide: bool, p: &Phdr) {
     let w = if wide { 8 } else { 4 };
     let mut entries = Vec::new();
     let mut at = p.offset;
@@ -223,13 +223,12 @@ fn dynamic(v: &mut View, r: Rd, wide: bool, p: &Phdr, unloaded: &[u64]) {
         for i in 1..n {
             let at = symtab + i * ent;
             let name = u32at(v, at).map_or("(unreadable)".into(), |o| s(v, o));
-            // Which section a symbol is in may be renumbered; whether it is defined may not. A
-            // symbol in an unloaded section (rustc's `rust_metadata_*` in .rustc) counts as
-            // absolute, which it becomes when the section goes.
+            // Which section a symbol is in may be renumbered; whether it is defined, and whether
+            // it is absolute, may not (glibc adds the load address to every defined symbol but
+            // an SHN_ABS one, and skips one with value 0 unless it is absolute).
             let kind = match v.read_uint(at + shndx, 2, be) {
                 Some(0) => "undefined",
                 Some(0xfff1) => "absolute",
-                Some(i) if unloaded.contains(&i) => "absolute",
                 Some(_) => "defined",
                 None => "(unreadable)",
             };
@@ -312,9 +311,7 @@ fn gnu_hash_count(v: &View, h: u64, wide: bool, be: bool) -> Option<u64> {
 }
 
 /// Tags each allocated section of the input, by name.
-/// Tags the loaded sections; returns the indices of the unloaded ones.
-fn sections(v: &mut View, r: Rd, wide: bool) -> Vec<u64> {
-    let mut unloaded = Vec::new();
+fn sections(v: &mut View, r: Rd, wide: bool) {
     let (shoff, eh) = if wide {
         (r.u64(40), 58)
     } else {
@@ -323,10 +320,10 @@ fn sections(v: &mut View, r: Rd, wide: bool) -> Vec<u64> {
     let (Some(shoff), Some(shent), Some(shnum), Some(shstrndx)) =
         (shoff, r.u16(eh), r.u16(eh + 2), r.u16(eh + 4))
     else {
-        return unloaded;
+        return;
     };
     if shoff == 0 {
-        return unloaded;
+        return;
     }
     let field = |i: u64, o32: u64, o64: u64| {
         let at = shoff + i * shent;
@@ -337,7 +334,7 @@ fn sections(v: &mut View, r: Rd, wide: bool) -> Vec<u64> {
         }
     };
     let Some(names) = field(shstrndx, 16, 24) else {
-        return unloaded;
+        return;
     };
     // Go maps the section header table, right after the program headers.
     if let Some((start, data)) = v.image.first().copied() {
@@ -356,12 +353,9 @@ fn sections(v: &mut View, r: Rd, wide: bool) -> Vec<u64> {
         ) else {
             continue;
         };
-        if flags & SHF_ALLOC == 0 {
-            unloaded.push(i);
-        } else if kind != SHT_NOBITS {
+        if flags & SHF_ALLOC != 0 && kind != SHT_NOBITS {
             let name = r.cstr(names + name).unwrap_or_default();
             v.region(format!("section {name}"), addr..addr + size);
         }
     }
-    unloaded
 }

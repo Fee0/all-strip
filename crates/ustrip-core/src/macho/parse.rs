@@ -117,6 +117,7 @@ pub struct Segment {
     pub cmd: usize,
     pub name: Vec<u8>,
     pub fileoff: u64,
+    pub filesize: u64,
     pub sections: Vec<Section>,
 }
 
@@ -287,6 +288,7 @@ impl MachO {
                 cmd: i,
                 name: name16(&d[8..24]),
                 fileoff: word(24 + 2 * w),
+                filesize: word(24 + 3 * w),
                 sections,
             });
         }

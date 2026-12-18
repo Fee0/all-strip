@@ -26,6 +26,7 @@ use crate::bytes::Endian;
 use crate::ctx::Ctx;
 use crate::env::Env;
 use crate::error::{Error, Result};
+use crate::go::GoPlaces;
 use crate::patcher::Patcher;
 use crate::pipeline::Container;
 use crate::toolchain::Toolchain;
@@ -96,6 +97,10 @@ impl Container for Image {
         sections::readonly_ranges(&self.segs)
     }
 
+    fn go_places(&self, _: &Patcher) -> GoPlaces {
+        sections::go_places(&self.segs)
+    }
+
     /// __LINKEDIT, then the load commands, then the signature; the file is cut only when the
     /// signature at its end goes.
     fn rebuild(&mut self, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
@@ -121,7 +126,7 @@ impl Container for Image {
         uuid::replace_with_hash(m, p, ctx, sig_range.clone())?;
         if let (Some(s), Some(_)) = (&self.signature, &sig_range) {
             let changed = ctx.changed();
-            sig::after_edits(p, ctx, s, changed, self.env);
+            sig::after_edits(p, ctx, s, changed, self.env, m.needs_signature());
         }
         Ok(())
     }

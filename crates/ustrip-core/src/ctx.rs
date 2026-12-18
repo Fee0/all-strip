@@ -21,6 +21,8 @@ struct Scope {
     first_change: usize,
     /// Toolchains recognised in this image.
     toolchains: Vec<Toolchain>,
+    /// Passes declined for the whole image (see [`Ctx::hold`]).
+    held: Vec<PassId>,
 }
 
 impl<'a> Ctx<'a> {
@@ -38,6 +40,7 @@ impl<'a> Ctx<'a> {
             label,
             first_change: self.report.changes.len(),
             toolchains: Vec::new(),
+            held: Vec::new(),
         };
         let outer = std::mem::replace(&mut self.scope, inner);
         let r = f(self);
@@ -51,7 +54,21 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn on(&self, pass: PassId) -> bool {
-        self.cfg.on(pass)
+        self.cfg.on(pass) && !self.scope.held.contains(&pass)
+    }
+
+    /// Turns `pass` off for the rest of this image, because of something about the whole image
+    /// (`reason`), which the caller reports once. A forced pass goes ahead, and the report
+    /// lists the reason it overrode.
+    pub fn hold(&mut self, pass: PassId, reason: &str) {
+        if !self.on(pass) {
+            return;
+        }
+        if self.forced(pass) {
+            self.overridden(pass, reason);
+        } else {
+            self.scope.held.push(pass);
+        }
     }
 
     pub fn forced(&self, pass: PassId) -> bool {
@@ -133,9 +150,11 @@ impl<'a> Ctx<'a> {
     /// such data the same way: as residue, `kept (enable <pass>)`, with an optional note on
     /// what enabling it costs.
     pub fn kept(&mut self, pass: PassId, what: impl Into<String>, note: Option<&str>) {
+        // A held pass is on already; only forcing it helps.
+        let verb = if self.cfg.on(pass) { "force" } else { "enable" };
         let why = match note {
-            Some(n) => format!("kept (enable {pass}; {n})"),
-            None => format!("kept (enable {pass})"),
+            Some(n) => format!("kept ({verb} {pass}; {n})"),
+            None => format!("kept ({verb} {pass})"),
         };
         self.residue(what, why);
     }

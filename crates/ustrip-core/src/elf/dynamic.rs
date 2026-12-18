@@ -397,6 +397,11 @@ pub fn run(elf: &Elf, env: Env, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
             .filter(|&i| matches!(dynm.entries[i].0, DT_RPATH | DT_RUNPATH))
             .collect();
         let other_refs = string_refs(elf, env, p, &dynm, &path_entries);
+        // glibc and musl ignore DT_RPATH when DT_RUNPATH is present. Such an RPATH goes whole:
+        // were the RUNPATH removed, it would come into force.
+        let has_runpath = path_entries
+            .iter()
+            .any(|&i| dynm.entries[i].0 == DT_RUNPATH);
         for &i in &path_entries {
             let (tag, val) = dynm.entries[i];
             let start = strtab.start + val as usize;
@@ -407,7 +412,8 @@ pub fn run(elf: &Elf, env: Env, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
             let label = if tag == DT_RPATH { "RPATH" } else { "RUNPATH" };
             let components: Vec<&[u8]> =
                 s.split(|&b| b == b':').filter(|c| !c.is_empty()).collect();
-            let kept: Vec<&[u8]> = if remove_all {
+            let dead = tag == DT_RPATH && has_runpath;
+            let kept: Vec<&[u8]> = if remove_all || dead {
                 Vec::new()
             } else {
                 components
@@ -422,18 +428,28 @@ pub fn run(elf: &Elf, env: Env, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
             if kept.is_empty() {
                 drop.push(i);
                 cleared.push(val as usize..val as usize + s.len());
+                let why = if dead {
+                    " (the loader ignores it next to RUNPATH)"
+                } else {
+                    ""
+                };
                 ctx.change(
                     PassId::ElfRpath,
-                    format!("{label} `{}` removed", String::from_utf8_lossy(&s)),
-                    s.len(),
+                    format!("{label} `{}` removed{why}", String::from_utf8_lossy(&s)),
+                    s.len().max(1),
                 );
             } else if !done.contains(&val) {
                 // Shorter string written in place, the rest of the old one zeroed: only if no
                 // other string starts inside it.
+                let inside = |r: u64| r >= val && r < val + s.len() as u64;
                 let shared = match &other_refs {
-                    Some(refs) => refs.iter().any(|&r| r >= val && r < val + s.len() as u64),
+                    Some(refs) => refs.iter().any(|&r| inside(r)),
                     None => true,
-                };
+                } || path_entries.iter().any(|&j| {
+                    let v = dynm.entries[j].1;
+                    let dead_j = dynm.entries[j].0 == DT_RPATH && has_runpath;
+                    j != i && v != val && inside(v) && !dead_j
+                });
                 if shared {
                     ctx.skip(
                         PassId::ElfRpath,

@@ -12,16 +12,23 @@ const REL_HIGHLOW: u16 = 3;
 const REL_DIR64: u16 = 10;
 
 /// GNU ld (`--enable-auto-image-base`, the MinGW default for DLLs) picks a DLL's base from a hash
-/// of the output path, which names the build directory. Rebases such DLLs to the standard base
-/// (MSVC's default), applying the base relocations as the loader would. Only for ASLR DLLs, where
-/// Windows relocates the image at every load anyway.
+/// of the output path, which names the build directory. Rebases every DLL off the standard base
+/// (MSVC's default) to it, applying the base relocations as the loader would. Only for ASLR
+/// DLLs, where Windows relocates the image at every load anyway.
 pub(super) fn image_base(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
     if !pe.is_dll() || pe.dir(p.bytes(), DIR_CLR).is_some() {
         return Ok(());
     }
     let (at, width) = pe.image_base_at();
     let old = p.word(at, pe.plus)?;
-    let new: u64 = if pe.plus { 0x1_8000_0000 } else { 0x1000_0000 };
+    // MSVC's defaults, on the side of 4 GB the DLL is on: Windows keeps an ASLR DLL on the side
+    // of its preferred base, and a 64-bit DLL based low may hold 32-bit absolute pointers
+    // (HIGHLOW relocations) that a base above 4 GB would truncate.
+    let new: u64 = if pe.plus && old >= 1 << 32 {
+        0x1_8000_0000
+    } else {
+        0x1000_0000
+    };
     if old == new {
         return Ok(());
     }

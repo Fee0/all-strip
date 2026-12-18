@@ -14,6 +14,8 @@ use crate::pass::PassId;
 use crate::patcher::Patcher;
 
 const N_STAB: u8 = 0xe0;
+const N_TYPE: u8 = 0x0e;
+const N_INDR: u8 = 0x0a;
 const REFERENCED_DYNAMICALLY: u16 = 0x10;
 const N_WEAK_DEF: u16 = 0x80;
 const INDIRECT_SYMBOL_LOCAL: u32 = 0x8000_0000;
@@ -103,13 +105,35 @@ pub(super) fn run(
     let strx = |i: usize| e.u32(&syms, i * esz).unwrap_or(0) as usize;
     let ntype = |i: usize| syms[i * esz + 4];
     let ndesc = |i: usize| e.u16(&syms, i * esz + 6).unwrap_or(0);
-    let name = |i: usize| -> &[u8] {
-        if strx(i) == 0 {
+    let string = |off: usize| -> &[u8] {
+        if off == 0 {
             b""
         } else {
-            cstr(&strtab, strx(i), strtab.len()).unwrap_or(b"")
+            cstr(&strtab, off, strtab.len()).unwrap_or(b"")
         }
     };
+    let name = |i: usize| string(strx(i));
+    // An N_INDR symbol's value is the string offset of the symbol it stands for.
+    let indr = |i: usize| ntype(i) & N_STAB == 0 && ntype(i) & N_TYPE == N_INDR;
+    let value = |i: usize| -> usize {
+        let at = i * esz + 8;
+        if m.wide {
+            e.u64(&syms, at).unwrap_or(0) as usize
+        } else {
+            e.u32(&syms, at).unwrap_or(0) as usize
+        }
+    };
+    // The end of the last string a symbol names. Anything after it is not a name: PyInstaller
+    // stores its archive there (it extends the string table over it so that codesign accepts
+    // the file), and it stays byte for byte.
+    let used_end = (0..nsyms)
+        .flat_map(|i| [Some(strx(i)), indr(i).then(|| value(i))])
+        .flatten()
+        .filter(|&off| off != 0 && off < strsize)
+        .map(|off| off + string(off).len() + 1)
+        .max()
+        .unwrap_or(0)
+        .min(strsize);
 
     // Symbols the loader or other tables point at by index.
     let mut referenced = vec![false; nsyms];
@@ -179,44 +203,68 @@ pub(super) fn run(
         vec![0]
     };
     let mut offsets: HashMap<&[u8], u32> = HashMap::new();
+    let mut intern = |s, new_str: &mut Vec<u8>| -> u32 {
+        *offsets.entry(s).or_insert_with(|| {
+            let o = new_str.len() as u32;
+            new_str.extend_from_slice(s);
+            new_str.push(0);
+            o
+        })
+    };
     for i in (0..nsyms).filter(|&i| keep[i]) {
         map[i] = (new_syms.len() / esz) as u32;
-        let n = name(i);
         let off = if strx(i) == 0 {
             0
         } else {
-            *offsets.entry(n).or_insert_with(|| {
-                let o = new_str.len() as u32;
-                new_str.extend_from_slice(n);
-                new_str.push(0);
-                o
-            })
+            intern(name(i), &mut new_str)
         };
         let at = new_syms.len();
         new_syms.extend_from_slice(&syms[i * esz..(i + 1) * esz]);
         new_syms[at..at + 4].copy_from_slice(&e.bytes_u32(off));
+        if indr(i) && value(i) != 0 {
+            let v = intern(string(value(i)), &mut new_str);
+            if m.wide {
+                new_syms[at + 8..at + 16].copy_from_slice(&e.bytes_u64(u64::from(v)));
+            } else {
+                new_syms[at + 8..at + 12].copy_from_slice(&e.bytes_u32(v));
+            }
+        }
     }
     let new_n = new_syms.len() / esz;
-    if new_str.len() > strsize {
+    if new_str.len() > used_end {
         decline(ctx, "the rebuilt string table would not fit");
         return Ok(None);
+    }
+    if strtab[used_end..].iter().any(|&b| b != 0) {
+        ctx.residue(
+            format!(
+                "{} bytes after the last symbol name in the string table",
+                strsize - used_end
+            ),
+            "not symbol names (PyInstaller keeps its archive there); left as they are",
+        );
     }
     let new_ind: Vec<u8> = indirect
         .iter()
         .flat_map(|&v| e.bytes_u32(indirect_symbol(v, nsyms).map_or(v, |i| map[i])))
         .collect();
 
-    // Compact symtab, indirect table and strings inside their old span when nothing else lives there.
-    let region = symoff..stroff + strsize;
+    // Compact symtab, indirect table and strings inside their old span when nothing else lives
+    // there. The string table keeps its end, and the bytes after the last name stay.
+    let region = symoff..stroff + used_end;
     let others_inside = m
         .linkedit_ranges()
         .into_iter()
         .filter(|(w, _)| !matches!(*w, "symbols" | "strings" | "indirect symbols"))
         .any(|(_, r)| r.start < region.end && region.start < r.end);
     let ind_between = nind == 0 || (indoff >= symoff + nsyms * esz && indoff + 4 * nind <= stroff);
-    if !others_inside && ind_between && stroff >= symoff + nsyms * esz {
-        let ind_at = symoff + new_syms.len();
-        let str_at = align_up((ind_at + new_ind.len()) as u64, m.w() as u64) as usize;
+    let ind_at = symoff + new_syms.len();
+    let str_at = align_up((ind_at + new_ind.len()) as u64, m.w() as u64) as usize;
+    if !others_inside
+        && ind_between
+        && stroff >= symoff + nsyms * esz
+        && str_at + new_str.len() <= region.end
+    {
         let mut out = new_syms;
         out.extend_from_slice(&new_ind);
         out.resize(str_at - symoff, 0);
@@ -224,7 +272,7 @@ pub(super) fn run(
         out.resize(region.len(), 0);
         p.overwrite(symoff, &out)?;
         m.set32(si, 16, str_at as u32);
-        m.set32(si, 20, (region.end - str_at) as u32);
+        m.set32(si, 20, (stroff + strsize - str_at) as u32);
         if nind > 0 {
             m.set32(di, 8 + 4 * 12, ind_at as u32);
         }
@@ -233,7 +281,7 @@ pub(super) fn run(
         syms_out.resize(nsyms * esz, 0);
         p.overwrite(symoff, &syms_out)?;
         let mut str_out = new_str;
-        str_out.resize(strsize, 0);
+        str_out.resize(used_end, 0);
         p.overwrite(stroff, &str_out)?;
         if nind > 0 {
             p.overwrite(indoff, &new_ind)?;

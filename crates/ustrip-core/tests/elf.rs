@@ -254,6 +254,137 @@ fn rust_dylib_crate_metadata() {
     );
 }
 
+/// PyInstaller adds its archive as an unloaded section (`objcopy --add-section pydata=...`) and
+/// the bootloader finds it through the section headers, as staticx does with
+/// `.staticx.archive`. A section ustrip does not know stays, with the headers, unless forced.
+#[test]
+fn unknown_unloaded_sections_stay_with_the_headers() {
+    let input = rename_symbol(&fixture("elf/hello"), b".comment\0", b"pydata\0");
+    let payload = |d: &[u8]| -> Option<Vec<u8>> {
+        let f = object::File::parse(d).ok()?;
+        Some(f.section_by_name("pydata")?.data().ok()?.to_vec())
+    };
+    let want = payload(&input).unwrap();
+    for p in [Preset::Default, Preset::Max] {
+        let (out, report) = strip_with(&input, &preset(p));
+        assert_eq!(payload(&out), Some(want.clone()), "{p:?}");
+        for pass in ["elf.other-nonalloc", "elf.section-headers"] {
+            assert!(
+                report
+                    .skipped
+                    .iter()
+                    .any(|s| s.pass == pass && s.reason.contains("pydata")),
+                "{p:?} {pass}: {:?}",
+                report.skipped
+            );
+        }
+        // Everything ustrip knows still goes.
+        assert!(report.changes.iter().any(|c| c.pass == "elf.symtab"));
+    }
+    let mut cfg = preset(Preset::Default);
+    cfg.force("elf.other-nonalloc").unwrap();
+    let (out, _) = strip_with(&input, &cfg);
+    assert_eq!(shoff_shnum(&out).1, 0);
+    assert!(!contains(&out, &want));
+}
+
+/// A section that lies before the end of the image but in no segment (between the segments of
+/// a file patchelf grew, or before RISC-V's unloaded PT_RISCV_ATTRIBUTES) is zeroed in place.
+#[test]
+fn sections_outside_every_segment_are_zeroed_in_place() {
+    let mut d = fixture("elf/hello");
+    let strtab = object::File::parse(&*d)
+        .unwrap()
+        .section_by_name(".strtab")
+        .unwrap()
+        .file_range()
+        .unwrap();
+    // PT_GNU_STACK becomes an unloaded segment over .strtab, the last section but .shstrtab.
+    let (phoff, phent, phnum) = (
+        u64le(&d, 32) as usize,
+        u16le(&d, 54) as usize,
+        u16le(&d, 56),
+    );
+    let ph = (0..phnum as usize)
+        .map(|i| phoff + i * phent)
+        .find(|&at| u32le(&d, at) == 0x6474_e551)
+        .expect("PT_GNU_STACK");
+    set_u32le(&mut d, ph, 0x7000_0003);
+    d[ph + 8..ph + 16].copy_from_slice(&strtab.0.to_le_bytes());
+    d[ph + 32..ph + 40].copy_from_slice(&strtab.1.to_le_bytes());
+    assert!(contains(&d, b"GCC: ("));
+    let (out, report) = strip_with(&d, &preset(Preset::Default));
+    assert!(!contains(&out, b"GCC: ("), ".comment left");
+    assert!(report.changes.iter().any(|c| c.pass == "elf.comment"));
+    assert!(report.changes.iter().any(|c| c.pass == "elf.symtab"));
+}
+
+/// Data between the sections after the image, which no section covers, counts as appended data:
+/// it keeps its offset (the sections around it are zeroed in place) unless elf.trailing-data
+/// removes it, and then the report says so.
+#[test]
+fn data_between_sections_is_appended_data() {
+    let mut d = fixture("elf/hello");
+    let f = object::File::parse(&*d).unwrap();
+    let mut spans: Vec<(u64, u64)> = f
+        .sections()
+        .filter_map(|s| s.file_range())
+        .filter(|r| r.1 > 0)
+        .map(|(o, n)| (o, o + n))
+        .collect();
+    spans.sort();
+    let gap = spans
+        .windows(2)
+        .map(|w| (w[0].1 as usize, w[1].0 as usize))
+        .rfind(|g| g.1 > g.0)
+        .expect("padding between two sections");
+    drop(f);
+    d[gap.0..gap.1].fill(0xa5);
+    let (out, report) = strip_with(&d, &preset(Preset::Default));
+    assert_eq!(out.len(), d.len());
+    assert_eq!(out[gap.0..gap.1], d[gap.0..gap.1]);
+    assert!(
+        report
+            .skipped
+            .iter()
+            .any(|s| s.pass == "elf.section-headers" && s.reason.contains("between sections"))
+    );
+    let mut cfg = preset(Preset::Default);
+    cfg.enable("elf.trailing-data").unwrap();
+    let (out, report) = strip_with(&d, &cfg);
+    assert!(out.len() < d.len());
+    assert!(
+        report
+            .changes
+            .iter()
+            .any(|c| c.pass == "elf.trailing-data" && c.what.contains("between sections"))
+    );
+}
+
+/// A section marked loaded that no segment covers moves with the rebuilt tail like any other
+/// kept section; before, its header kept pointing at whatever came to lie there.
+#[test]
+fn loaded_section_outside_every_segment_keeps_its_data() {
+    let mut d = fixture("elf/libfix.so");
+    let f = object::File::parse(&*d).unwrap();
+    let comment = f.section_by_name(".comment").unwrap();
+    let want = comment.data().unwrap().to_vec();
+    let index = comment.index().0;
+    drop(f);
+    let (shoff, shent) = (u64le(&d, 40) as usize, u16le(&d, 58) as usize);
+    let flags = shoff + index * shent + 8;
+    d[flags] |= 2; // SHF_ALLOC
+    let mut cfg = preset(Preset::Default);
+    cfg.disable("elf.comment").unwrap();
+    let (out, report) = strip_with(&d, &cfg);
+    assert!(report.changes.iter().any(|c| c.pass == "elf.symtab"));
+    let f = object::File::parse(&*out).unwrap();
+    assert_eq!(
+        f.section_by_name(".comment").unwrap().data().unwrap(),
+        &want[..]
+    );
+}
+
 /// `name` overwritten, at its first occurrence, with `with`, a prefix of the same length or
 /// shorter (the rest of the name stays, so the string table keeps its layout).
 fn rename_symbol(input: &[u8], name: &[u8], with: &[u8]) -> Vec<u8> {
@@ -316,6 +447,44 @@ fn qt_plugin_keeps_section_headers() {
 
 /// GNU ld stores the symbol name `init` inside the RPATH `$ORIGIN:/home/alice/work/init`;
 /// shortening the RPATH in place would erase it.
+/// The loader ignores DT_RPATH next to DT_RUNPATH. Removing an all-absolute RUNPATH must not
+/// bring a relative RPATH into force: the RPATH goes too.
+#[test]
+fn rpath_next_to_runpath_goes_with_it() {
+    let mut d = fixture("elf/hello");
+    let (phoff, phnum) = (u64le(&d, 32) as usize, u16le(&d, 56) as usize);
+    let dynamic = (0..phnum)
+        .map(|i| phoff + 56 * i)
+        .find(|&ph| u32le(&d, ph) == 2)
+        .unwrap();
+    let off = u64le(&d, dynamic + 8) as usize;
+    let slot = |d: &[u8], tag: u64| {
+        (off..)
+            .step_by(16)
+            .take_while(|&at| u64le(d, at) != 0)
+            .find(|&at| u64le(d, at) == tag)
+    };
+    // RUNPATH `$ORIGIN:/home/alice/work/lib` becomes RPATH; a new RUNPATH names only the
+    // absolute part, inside the same string.
+    let runpath = slot(&d, 29).expect("RUNPATH");
+    let debug = slot(&d, 21).expect("DT_DEBUG");
+    let val = u64le(&d, runpath + 8);
+    d[runpath..runpath + 8].copy_from_slice(&15u64.to_le_bytes());
+    d[debug..debug + 8].copy_from_slice(&29u64.to_le_bytes());
+    d[debug + 8..debug + 16].copy_from_slice(&(val + 8).to_le_bytes());
+
+    let (out, report) = strip_with(&d, &only(&["elf.rpath"]));
+    assert_eq!(slot(&out, 15), None, "RPATH left");
+    assert_eq!(slot(&out, 29), None, "RUNPATH left");
+    assert!(
+        report
+            .changes
+            .iter()
+            .any(|c| c.pass == "elf.rpath" && c.what.contains("next to RUNPATH"))
+    );
+    assert!(!contains(&out, b"/home/alice/work/lib"));
+}
+
 #[test]
 fn rpath_sharing_bytes_with_a_symbol_name_is_kept() {
     let input = fixture("elf/rpath-merge");

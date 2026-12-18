@@ -3,8 +3,9 @@
 //! A whole input file is an [`Input`]. A thin binary format implements [`Container`] and is an
 //! input through [`run`], which drives the phases; a file that wraps several binaries (a fat
 //! Mach-O) implements [`Input`] itself and runs its members as containers. The order matters: in-place passes run
-//! while the original headers still describe the file, string scrubbing and the language passes
-//! run on the same read-only ranges for every format, the unloaded tail is rebuilt after that,
+//! while the original headers still describe the file, string scrubbing runs on read-only data
+//! and the language passes on the places their toolchain uses (never on the whole file, which
+//! may embed other binaries as data), the unloaded tail is rebuilt after that,
 //! and values derived from the output (hashes, checksums, signatures) are computed last, on the
 //! final bytes.
 
@@ -13,6 +14,7 @@ use std::ops::Range;
 use crate::bytes::Endian;
 use crate::ctx::Ctx;
 use crate::error::Result;
+use crate::go::GoPlaces;
 use crate::patcher::Patcher;
 
 /// One thin binary of a given format, as a strip run sees it.
@@ -33,8 +35,18 @@ pub(crate) trait Container: Sized {
     /// Passes that overwrite data in place, before string scrubbing.
     fn in_place(&mut self, p: &mut Patcher, ctx: &mut Ctx) -> Result<()>;
 
-    /// Loaded, read-only, non-code data: where string scrubbing and the language passes look.
+    /// Loaded, read-only, non-code data: where string scrubbing looks, and where Go keeps
+    /// `runtime.modinfo`.
     fn readonly_ranges(&self, p: &Patcher) -> Vec<Range<usize>>;
+
+    /// Sections where the linker collects compiler ident strings into loaded data (MinGW's
+    /// `.rdata`). Other formats keep idents in unloaded sections.
+    fn ident_ranges(&self, _p: &Patcher) -> Vec<Range<usize>> {
+        Vec::new()
+    }
+
+    /// Where the Go toolchain keeps this binary's own build ID and build info.
+    fn go_places(&self, p: &Patcher) -> GoPlaces;
 
     /// Structural passes on what follows the loaded image. Returns the length of the prefix
     /// that kept its position (the validator compares it with the input).
@@ -76,8 +88,9 @@ fn run<C: Container>(data: Vec<u8>, ctx: &mut Ctx) -> Result<Stripped> {
     crate::toolchain::detect(p.bytes(), ctx);
     c.in_place(&mut p, ctx)?;
     let ranges = c.readonly_ranges(&p);
-    crate::scrub::run(&mut p, ctx, &ranges)?;
-    crate::go::run(&mut p, ctx)?;
+    let (idents, go) = (c.ident_ranges(&p), c.go_places(&p));
+    crate::scrub::run(&mut p, ctx, &ranges, &idents)?;
+    crate::go::run(&mut p, ctx, &go, &ranges)?;
     let preserved = c.rebuild(&mut p, ctx)?;
     c.finalize(&mut p, ctx)?;
     c.residue(ctx);

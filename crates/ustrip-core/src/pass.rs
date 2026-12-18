@@ -255,7 +255,7 @@ passes! {
         Elf,
         Tooling,
         "toolchain-specific metadata in unloaded sections (.gnu_debugdata, attributes, notes)",
-        "remove every remaining section the loader never maps"
+        "remove the remaining unloaded sections known as toolchain metadata (others, such as a packer's archive, stay unless forced)"
     ),
     ElfRustMetadata: (
         "elf.rust-metadata",
@@ -269,7 +269,7 @@ passes! {
         Elf,
         Tooling,
         "a per-build ID that links the binary to its debug info and build",
-        "overwrite the NT_GNU_BUILD_ID note in place",
+        "overwrite the NT_GNU_BUILD_ID note in place (zero gives every build one ID, which caches keyed on it confuse)",
         BuildIdMode
     ),
     ElfPackageNote: (
@@ -305,7 +305,7 @@ passes! {
         Elf,
         Risky,
         "build directories and user names in RPATH/RUNPATH",
-        "drop absolute RPATH/RUNPATH components, or the whole entry, and zero the string",
+        "drop absolute RPATH/RUNPATH components, or the whole entry, and zero the string (an RPATH next to RUNPATH, which the loader ignores, goes whole)",
         ElfRpathMode
     ),
     ElfAbiNote: (
@@ -320,7 +320,7 @@ passes! {
         Elf,
         Risky,
         "CET/BTI marking and ISA level (compiler flags)",
-        "neutralise .note.gnu.property and PT_GNU_PROPERTY (disables shadow stack / BTI enforcement)"
+        "neutralise .note.gnu.property and PT_GNU_PROPERTY (disables shadow stack, BTI and GCS; where GCS is enforced, glibc refuses unmarked objects)"
     ),
     // ---- PE ----
     PeRichHeader: (
@@ -335,7 +335,7 @@ passes! {
         Pe,
         Safe,
         "linker family via a custom or non-standard DOS stub",
-        "replace the DOS header and stub with the canonical Microsoft ones (e_lfanew kept)"
+        "replace a linker's DOS header and stub with Microsoft's (e_lfanew, reserved words and any other data there kept)"
     ),
     PeTimestamp: (
         "pe.timestamp",
@@ -385,7 +385,7 @@ passes! {
         Pe,
         Tooling,
         "DLL image base chosen by GNU ld from a hash of the output path (which names the build directory)",
-        "rebase ASLR DLLs to the standard base by applying their base relocations"
+        "rebase ASLR DLLs off the standard base to it (0x180000000, or 0x10000000 below 4 GB) by applying their base relocations"
     ),
     PeAuthenticode: (
         "pe.authenticode",
@@ -435,7 +435,7 @@ passes! {
         MachO,
         Tooling,
         "internal function and variable names",
-        "remove local (non-external) symbols that nothing references"
+        "remove local (non-external) symbols that nothing references (dladdr and crash backtraces then name the nearest exported one)"
     ),
     MachoDwarf: (
         "macho.dwarf",
@@ -456,7 +456,7 @@ passes! {
         MachO,
         Tooling,
         "a stable per-build UUID that links the binary to its dSYM",
-        "replace LC_UUID in place (it is not removed: macOS 15 needs it for local network access)",
+        "replace LC_UUID in place (not removed: dyld refuses some images without one; zero gives every app the same UUID, and macOS keys local network permission on it)",
         UuidMode
     ),
     MachoToolVersions: (
@@ -520,7 +520,7 @@ passes! {
         MachO,
         Risky,
         "build directories and user names in LC_RPATH",
-        "remove absolute LC_RPATH entries, or all of them",
+        "remove absolute LC_RPATH entries outside the system directories (/usr/lib/swift and the like stay), or all of them",
         MachoRpathMode
     ),
     MachoInstallName: (
@@ -543,7 +543,7 @@ passes! {
         MachO,
         Risky,
         "names of exported functions in executables",
-        "remove external symbols from the symbol table of executables (dlsym from plugins may break)"
+        "remove external symbols from the symbol table of executables (dlsym, plugins that bind to the executable, and flat lookups may break)"
     ),
     // ---- cross-format ----
     ScrubPaths: (

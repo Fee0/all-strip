@@ -122,6 +122,139 @@ fn symbols_are_removed_and_indirect_entries_keep_their_names() {
     }
 }
 
+/// PyInstaller appends its archive to a macOS executable and extends the string table and
+/// `__LINKEDIT` over it, so that codesign accepts the file. The bootloader reads it back from
+/// its own file.
+#[test]
+fn data_after_the_last_symbol_name_survives() {
+    let mut d = fixture("macho/hello-x86_64");
+    assert!(cmd(&d, LC_CODE_SIGNATURE).is_none(), "fixture is signed");
+    let st = cmd(&d, LC_SYMTAB).unwrap();
+    let stroff = u32le(&d, st + 16) as usize;
+    assert_eq!(
+        stroff + u32le(&d, st + 20) as usize,
+        d.len(),
+        "strings not last"
+    );
+    let payload: Vec<u8> = b"MEI\x0c\x0b\x0a\x0b\x0e"
+        .iter()
+        .copied()
+        .chain((0..4096).map(|i| (i % 251) as u8))
+        .collect();
+    d.extend_from_slice(&payload);
+    let strsize = (d.len() - stroff) as u32;
+    set_u32le(&mut d, st + 20, strsize);
+    let le = cmds(&d)
+        .into_iter()
+        .find(|&(c, at)| c == 0x19 && d[at + 8..at + 18] == *b"__LINKEDIT")
+        .unwrap()
+        .1;
+    let filesize = (d.len() as u64 - u64le(&d, le + 40)).to_le_bytes();
+    d[le + 48..le + 56].copy_from_slice(&filesize);
+    let vmsize = (u64::from_le_bytes(filesize) + 0xfff) & !0xfff;
+    d[le + 32..le + 40].copy_from_slice(&vmsize.to_le_bytes());
+
+    let (out, report) = strip_with(&d, &preset(Preset::Max));
+    assert!(report.changes.iter().any(|c| c.pass == "macho.stabs"));
+    assert!(out.ends_with(&payload), "payload changed");
+    let st = cmd(&out, LC_SYMTAB).unwrap();
+    assert_eq!(
+        u32le(&out, st + 16) as usize + u32le(&out, st + 20) as usize,
+        out.len(),
+        "the string table no longer covers the payload"
+    );
+    assert!(
+        report
+            .residue
+            .iter()
+            .any(|r| r.what.contains("after the last symbol name"))
+    );
+    object::File::parse(&*out).unwrap();
+}
+
+/// A segment without sections (packers write `__TEXT` that way) bounds the header padding: its
+/// contents start at its file offset.
+#[test]
+fn header_padding_stops_at_a_segment_without_sections() {
+    let input = fixture("macho/hello-x86_64");
+    let text = cmds(&input)
+        .into_iter()
+        .find(|&(c, at)| c == 0x19 && input[at + 8..at + 14] == *b"__TEXT")
+        .unwrap()
+        .1;
+    // The first section of __TEXT, before its headers are dropped from the count.
+    let (off, size) = (
+        u32le(&input, text + 72 + 48) as usize,
+        u64le(&input, text + 72 + 40) as usize,
+    );
+    let mut d = input.clone();
+    set_u32le(&mut d, text + 64, 0);
+    let (out, _) = strip_with(&d, &preset(Preset::Max));
+    assert_eq!(out[off..off + size], input[off..off + size], "code zeroed");
+}
+
+/// A zippered library has a second LC_BUILD_VERSION, for Mac Catalyst.
+#[test]
+fn every_build_version_loses_its_tools() {
+    let mut d = fixture("macho/hello-x86_64");
+    // Turn a 32-byte LC_RPATH into LC_BUILD_VERSION { macCatalyst, ntools 1 }.
+    let at = cmds(&d)
+        .into_iter()
+        .find(|&(c, at)| c == LC_RPATH && u32le(&d, at + 4) == 32)
+        .unwrap()
+        .1;
+    for (k, v) in [
+        LC_BUILD_VERSION,
+        32,
+        6,
+        0x000e_0000,
+        0x000e_0000,
+        1,
+        3,
+        0x0352_0000,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        set_u32le(&mut d, at + 4 * k, v);
+    }
+    let versions = |d: &[u8]| -> Vec<u32> {
+        cmds(d)
+            .into_iter()
+            .filter(|&(c, _)| c == LC_BUILD_VERSION)
+            .map(|(_, at)| u32le(d, at + 20))
+            .collect()
+    };
+    assert_eq!(versions(&d).len(), 2);
+    assert!(versions(&d).iter().all(|&n| n > 0));
+    let (out, _) = strip_with(&d, &preset(Preset::Default));
+    assert_eq!(versions(&out), vec![0, 0]);
+}
+
+/// Swift programs find `@rpath/libswiftCore.dylib` through `/usr/lib/swift`.
+#[test]
+fn system_rpaths_stay() {
+    let mut d = fixture("macho/hello-x86_64");
+    let at = cmds(&d)
+        .into_iter()
+        .find(|&(c, at)| c == LC_RPATH && u32le(&d, at + 4) == 32)
+        .unwrap()
+        .1;
+    let name = u32le(&d, at + 8) as usize;
+    d[at + name..at + 32].fill(0);
+    d[at + name..at + name + 14].copy_from_slice(b"/usr/lib/swift");
+    let rpaths = |d: &[u8]| -> Vec<Vec<u8>> {
+        cmds(d)
+            .into_iter()
+            .filter(|&(c, _)| c == LC_RPATH)
+            .map(|(_, at)| name_at(d, at, u32le(d, at + 8)))
+            .collect()
+    };
+    assert!(rpaths(&d).iter().any(|r| r.starts_with(b"/Users/")));
+    let (out, _) = strip_with(&d, &only(&["macho.rpath"]));
+    assert_eq!(rpaths(&out), vec![b"/usr/lib/swift".to_vec()]);
+}
+
 #[test]
 fn build_paths_are_gone_by_default() {
     let input = fixture("macho/hello-x86_64");
@@ -613,7 +746,7 @@ fn apple_devices_need_signatures_on_every_architecture() {
         report
             .warnings
             .iter()
-            .any(|w| w.contains("before distributing")),
+            .any(|w| w.contains("before running or distributing")),
         "{:?}",
         report.warnings
     );

@@ -59,6 +59,44 @@ fn classify(name: &[u8], sh_type: u32) -> PassId {
     }
 }
 
+/// Whether an unloaded section `elf.other-nonalloc` would remove is toolchain metadata. Any
+/// other section may be a program's own payload, read back from its file through the section
+/// headers: PyInstaller's `pydata` (added with `objcopy --add-section`), staticx's
+/// `.staticx.archive`. GNU strip keeps sections it does not know for the same reason.
+fn is_toolchain_metadata(name: &[u8], sh_type: u32) -> bool {
+    const SHT_NOTE: u32 = 7;
+    const SHT_GNU_ATTRIBUTES: u32 = 0x6fff_fff5;
+    /// SHT_ARM_ATTRIBUTES, SHT_RISCV_ATTRIBUTES, SHT_MSP430_ATTRIBUTES.
+    const SHT_PROC_ATTRIBUTES: u32 = 0x7000_0003;
+    const NAMES: [&[u8]; 11] = [
+        b".gnu_debugdata",
+        b".gnu.prelink_undo",
+        b".gnu.attributes",
+        b".ARM.attributes",
+        b".riscv.attributes",
+        b".llvm_addrsig",
+        b".llvmbc",
+        b".llvmcmd",
+        b".ctf",
+        b".pdr",
+        b".ident",
+    ];
+    const PREFIXES: [&[u8]; 8] = [
+        b".note",
+        b".gnu.warning",
+        b".gnu.lto_",
+        b".llvm.",
+        b".llvm_",
+        b".BTF",
+        b".mdebug",
+        b".SUNW",
+    ];
+    matches!(sh_type, SHT_NOTE | SHT_GNU_ATTRIBUTES | SHT_PROC_ATTRIBUTES)
+        || (0x6fff_4c00..=0x6fff_4cff).contains(&sh_type) // SHT_LLVM_*
+        || NAMES.contains(&name)
+        || PREFIXES.iter().any(|p| name.starts_with(p))
+}
+
 fn is_reloc(s: &Shdr) -> bool {
     s.sh_type == SHT_REL || s.sh_type == SHT_RELA
 }
@@ -112,6 +150,8 @@ struct Rebuild {
     removals: Vec<(usize, PassId)>,
     /// Data after everything the headers describe.
     trailing: Range<usize>,
+    /// Bytes of data between the sections after the image, which the rebuild drops.
+    gaps: usize,
     drop_trailing: bool,
 }
 
@@ -120,15 +160,17 @@ impl SectionPlan {
     /// loader, rustc loading a proc-macro); their headers and .rustc then stay.
     pub(super) fn new(
         elf: &Elf,
-        len: usize,
+        data: &[u8],
         cfg: &Config,
         env: Env,
         reader: Option<Reader>,
     ) -> SectionPlan {
+        let len = data.len();
         let image_end = elf.image_end() as usize;
         let n = elf.shdrs.len();
         let has_headers = n > 0;
         let mut skips: Vec<(PassId, String)> = Vec::new();
+        let mut forced: Vec<(PassId, String)> = Vec::new();
 
         // Sections that start inside the image keep their place; the preserved prefix extends to
         // cover them completely.
@@ -138,9 +180,20 @@ impl SectionPlan {
                 fixed_end = fixed_end.max(s.data.end);
             }
         }
+        // A section in the preserved prefix that no segment covers (between the segments of a
+        // file patchelf grew, or before RISC-V's unloaded attributes segment) can still go:
+        // its bytes are zeroed where they are.
+        let in_segment = |s: &Shdr| {
+            elf.phdrs
+                .iter()
+                .any(|ph| ph.data.start < s.data.end && s.data.start < ph.data.end)
+        };
+        let removable = |s: &Shdr| !in_fixed(s, fixed_end) || !in_segment(s);
         // Which unloaded sections the enabled passes remove.
         let mut remove = vec![false; n];
         let mut stuck: Vec<String> = Vec::new();
+        // Unknown sections that stay: the program may read them through the section headers.
+        let mut payloads: Vec<String> = Vec::new();
         for (i, s) in elf.shdrs.iter().enumerate().skip(1) {
             if s.alloc() || s.sh_type == SHT_NULL || i == elf.shstrndx {
                 continue;
@@ -149,6 +202,7 @@ impl SectionPlan {
             if !cfg.on(pass) {
                 continue;
             }
+            let name = String::from_utf8_lossy(&s.name).into_owned();
             // Without its section headers rustc cannot read it anyway.
             if pass == PassId::ElfRustMetadata
                 && reader == Some(Reader::ProcMacro)
@@ -157,8 +211,19 @@ impl SectionPlan {
                 skips.push((pass, format!("{} reads it", Reader::ProcMacro)));
                 continue;
             }
-            if in_fixed(s, fixed_end) {
-                stuck.push(format!("{} ({pass})", String::from_utf8_lossy(&s.name)));
+            if pass == PassId::ElfOtherNonalloc && !is_toolchain_metadata(&s.name, s.sh_type) {
+                let why = format!(
+                    "{name} is no toolchain section, and a program can read its own sections through the section headers (PyInstaller's pydata, staticx's .staticx.archive)"
+                );
+                if !cfg.forced(pass) {
+                    skips.push((pass, format!("{why} (force the pass to remove it)")));
+                    payloads.push(name);
+                    continue;
+                }
+                forced.push((pass, why));
+            }
+            if !removable(s) {
+                stuck.push(format!("{name} ({pass})"));
                 continue;
             }
             remove[i] = true;
@@ -167,7 +232,7 @@ impl SectionPlan {
         for (i, s) in elf.shdrs.iter().enumerate() {
             if is_reloc(s)
                 && !s.alloc()
-                && !in_fixed(s, fixed_end)
+                && removable(s)
                 && remove.get(s.info as usize) == Some(&true)
             {
                 remove[i] = true;
@@ -181,6 +246,11 @@ impl SectionPlan {
                     continue;
                 }
                 let link = s.link as usize;
+                // A loaded section's link to an unloaded one becomes 0, as GNU strip makes it
+                // (static glibc's .rela.plt names .symtab): the loader never reads sh_link.
+                if link > 0 && link < n && remove[link] && s.alloc() && !elf.shdrs[link].alloc() {
+                    continue;
+                }
                 if link > 0 && link < n && remove[link] {
                     remove[link] = false;
                     again = true;
@@ -219,14 +289,39 @@ impl SectionPlan {
         }
         let covered_end = covered_end.min(len);
         let trailing = covered_end..len;
-        let drop_trailing = !trailing.is_empty() && cfg.on(PassId::ElfTrailingData);
+        // Bytes after the image that neither a section nor the header table covers, and that
+        // are not padding: a rebuild would drop them, so they count as appended data.
+        let mut spans: Vec<Range<usize>> = elf
+            .shdrs
+            .iter()
+            .filter(|s| s.sh_type != SHT_NOBITS)
+            .map(|s| s.data.clone())
+            .collect();
+        if has_headers {
+            let at = (elf.shoff as usize).min(len);
+            spans.push(at..(at + table_len).min(len));
+        }
+        spans.sort_by_key(|r| r.start);
+        let mut gaps = 0;
+        let mut at = fixed_end;
+        for r in spans
+            .into_iter()
+            .chain(std::iter::once(covered_end..covered_end))
+        {
+            let end = r.start.min(covered_end);
+            if end > at && data[at..end].iter().any(|&b| b != 0) {
+                gaps += end - at;
+            }
+            at = at.max(r.end);
+        }
+        let drop_trailing = (!trailing.is_empty() || gaps > 0) && cfg.on(PassId::ElfTrailingData);
         // Appended data that stays must keep its offset: self-extracting programs and AppImages
         // find it from the end of the section header table or by absolute offsets.
-        let keep_layout = !trailing.is_empty() && !drop_trailing;
-        let plan = |skips, action| SectionPlan {
+        let keep_layout = (!trailing.is_empty() || gaps > 0) && !drop_trailing;
+        let plan = |skips, forced, action| SectionPlan {
             fixed_end,
             skips,
-            forced: Vec::new(),
+            forced,
             kept_trailing: keep_layout,
             action,
         };
@@ -238,11 +333,10 @@ impl SectionPlan {
             } else {
                 Action::Keep
             };
-            return plan(skips, action);
+            return plan(skips, forced, action);
         }
 
         let mut drop_headers = false;
-        let mut forced = Vec::new();
         if cfg.on(PassId::ElfSectionHeaders) {
             let pass = PassId::ElfSectionHeaders;
             const FORCE: &str = " (force the pass to remove them)";
@@ -261,6 +355,11 @@ impl SectionPlan {
                         .into(),
                     FORCE,
                 ))
+            } else if let Some(name) = payloads.first() {
+                Some((
+                    format!("{name} stays, and the program would find it through them"),
+                    FORCE,
+                ))
             } else if elf.is_library() && !matches!(env, Env::Glibc | Env::Musl) {
                 Some((
                     format!(
@@ -270,7 +369,7 @@ impl SectionPlan {
                 ))
             } else if keep_layout {
                 Some((
-                    "data is appended after the image and would move".into(),
+                    "data no section covers (appended or between sections) would move".into(),
                     " (enable elf.trailing-data to remove it, or force this pass)",
                 ))
             } else {
@@ -289,8 +388,10 @@ impl SectionPlan {
         }
         if drop_headers {
             // Without headers nothing can reach unloaded sections; they all go.
+            // That includes a loaded section no segment covers: nothing loads it.
             for (i, s) in elf.shdrs.iter().enumerate().skip(1) {
-                if !s.alloc() && !in_fixed(s, fixed_end) {
+                let unloaded = !s.alloc() || (!s.data.is_empty() && !in_segment(s));
+                if unloaded && removable(s) {
                     remove[i] = true;
                 }
             }
@@ -300,19 +401,19 @@ impl SectionPlan {
                 PassId::ElfSectionHeaders,
                 "the section header table straddles the end of the loaded image".into(),
             ));
-            return plan(skips, Action::Keep);
+            return plan(skips, forced, Action::Keep);
         }
 
         let any_removed = remove.iter().any(|&r| r);
         if !any_removed && !drop_headers && !drop_trailing {
-            return plan(skips, Action::Keep);
+            return plan(skips, forced, Action::Keep);
         }
         if keep_layout && !drop_headers {
             let zero = (0..n)
                 .filter(|&i| remove[i] && i != elf.shstrndx)
                 .map(|i| (i, classify(&elf.shdrs[i].name, elf.shdrs[i].sh_type)))
                 .collect();
-            return plan(skips, Action::ZeroInPlace(zero));
+            return plan(skips, forced, Action::ZeroInPlace(zero));
         }
 
         // Index map for kept sections.
@@ -340,7 +441,7 @@ impl SectionPlan {
                         String::from_utf8_lossy(&s.name)
                     ),
                 ));
-                return plan(skips, Action::Keep);
+                return plan(skips, forced, Action::Keep);
             }
         }
 
@@ -358,22 +459,21 @@ impl SectionPlan {
                 }
             })
             .collect();
-        SectionPlan {
+        plan(
+            skips,
             forced,
-            ..plan(
-                skips,
-                Action::Rebuild(Rebuild {
-                    remove,
-                    map,
-                    identity,
-                    drop_headers,
-                    table_in_image,
-                    removals,
-                    trailing,
-                    drop_trailing,
-                }),
-            )
-        }
+            Action::Rebuild(Rebuild {
+                remove,
+                map,
+                identity,
+                drop_headers,
+                table_in_image,
+                removals,
+                trailing,
+                gaps,
+                drop_trailing,
+            }),
+        )
     }
 
     /// Whether the plan removes the section header table.
@@ -440,6 +540,7 @@ impl Rebuild {
             table_in_image,
             removals,
             trailing,
+            gaps,
             drop_trailing,
         } = self;
         let n = elf.shdrs.len();
@@ -455,6 +556,10 @@ impl Rebuild {
 
         for (i, pass) in removals {
             let s = &elf.shdrs[i];
+            // In the preserved prefix (outside every segment): zeroed where it is.
+            if in_fixed(s, fixed_end) {
+                p.zero(s.data.clone())?;
+            }
             ctx.change(
                 pass,
                 format!("removed {}", String::from_utf8_lossy(&s.name)),
@@ -462,12 +567,16 @@ impl Rebuild {
             );
         }
 
-        // .dynsym section indices are patched in place when the numbering changes. A dynamic
-        // symbol defined in a removed section (rustc's `rust_metadata_*` in .rustc) becomes
-        // absolute, not undefined: the loader must still find it defined.
+        // .dynsym section indices are patched in place when the numbering changes (without
+        // headers the old indices stay: nothing can resolve them). A dynamic symbol defined in
+        // a removed section (rustc's `rust_metadata_*` in .rustc) moves to .shstrtab, another
+        // unloaded section: the loader still sees it defined and not absolute (glibc adds the
+        // load address to every defined symbol but an SHN_ABS one, and skips a symbol with
+        // value 0 unless it is absolute).
         let ent = if elf.wide { 24 } else { 16 };
         let shndx_at = if elf.wide { 6 } else { 14 };
-        if drop_headers || !identity {
+        let str_idx = map.get(elf.shstrndx).copied().flatten().unwrap_or(0);
+        if !drop_headers && !identity {
             for s in elf.shdrs.iter().filter(|s| s.sh_type == SHT_DYNSYM) {
                 for k in 0..(s.size as usize / ent) {
                     let at = (s.offset as usize).saturating_add(k * ent + shndx_at);
@@ -476,10 +585,10 @@ impl Rebuild {
                         && (old as usize) < n
                         && old < SHN_LORESERVE
                         && remove[old as usize];
-                    let new = if gone {
+                    let new = if gone && str_idx != 0 && str_idx < SHN_LORESERVE {
+                        str_idx
+                    } else if gone {
                         SHN_ABS
-                    } else if drop_headers {
-                        old
                     } else {
                         remap(old)
                     };
@@ -497,7 +606,6 @@ impl Rebuild {
         let mut tail: Vec<u8> = Vec::new();
         let pos = |tail: &Vec<u8>| (fixed_end + tail.len()) as u64;
         let count = map.iter().flatten().count() as u64;
-        let str_idx = map.get(elf.shstrndx).copied().flatten().unwrap_or(0);
         let headers = if drop_headers {
             None
         } else {
@@ -508,7 +616,8 @@ impl Rebuild {
             let mut placed: Vec<Option<u64>> = vec![None; n];
             for i in order {
                 let s = &elf.shdrs[i];
-                if in_fixed(s, fixed_end) || s.alloc() {
+                // A loaded section outside every segment moves with the tail like any other.
+                if in_fixed(s, fixed_end) || (s.alloc() && s.data.is_empty()) {
                     continue;
                 }
                 if s.sh_type == SHT_NOBITS {
@@ -652,6 +761,11 @@ impl Rebuild {
                 "removed data appended after the image",
                 trailing.len(),
             );
+            ctx.change(
+                PassId::ElfTrailingData,
+                "removed data between sections that no section covers",
+                gaps,
+            );
         }
 
         // The prefix comes from the patcher so it includes the recorded header edits.
@@ -683,7 +797,7 @@ mod tests {
         let elf = Elf::parse(&data).unwrap();
         let plan = SectionPlan::new(
             &elf,
-            data.len(),
+            &data,
             &Config::preset(Preset::Default),
             Env::Unknown,
             None,
@@ -697,7 +811,7 @@ mod tests {
 
         let mut cfg = Config::preset(Preset::Default);
         cfg.enable("elf.trailing-data").unwrap();
-        let plan = SectionPlan::new(&elf, data.len(), &cfg, Env::Unknown, None);
+        let plan = SectionPlan::new(&elf, &data, &cfg, Env::Unknown, None);
         let Action::Rebuild(r) = &plan.action else {
             panic!("expected a rebuild: {plan:?}")
         };

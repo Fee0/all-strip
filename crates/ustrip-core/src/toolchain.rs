@@ -17,6 +17,7 @@ pub enum Toolchain {
     Swift,
     Objc,
     Pyinstaller,
+    Nsis,
 }
 
 impl Toolchain {
@@ -30,6 +31,7 @@ impl Toolchain {
             Toolchain::Swift => "swift",
             Toolchain::Objc => "objc",
             Toolchain::Pyinstaller => "pyinstaller",
+            Toolchain::Nsis => "nsis",
         }
     }
 }

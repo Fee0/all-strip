@@ -107,30 +107,30 @@ Passes also decline on their own when they would break the binary at hand. For e
 | `elf.comment` | safe | on | Remove .comment. | Compiler and linker name and exact version |
 | `elf.debuglink` | tooling | on | Remove .gnu_debuglink and .gnu_debugaltlink. | Separate debug file name and CRC, dwz file build-id |
 | `elf.build-flags` | safe | on | Remove .GCC.command.line and annobin build notes. | Full compiler command line and hardening flags |
-| `elf.other-nonalloc` | tooling | on | Remove every remaining section the loader never maps. | Toolchain-specific metadata in unloaded sections (.gnu_debugdata, attributes, notes) |
+| `elf.other-nonalloc` | tooling | on | Remove the remaining unloaded sections known as toolchain metadata (others, such as a packer's archive, stay unless forced). | Toolchain-specific metadata in unloaded sections (.gnu_debugdata, attributes, notes) |
 | `elf.rust-metadata` | tooling | on | Remove the crate metadata of Rust dylibs, which only rustc reads to compile against them (proc-macro libraries keep it: rustc loads them). | Item names, source file names and crate hashes of a Rust dylib (.rustc) |
-| `elf.build-id` | tooling | on | Overwrite the NT_GNU_BUILD_ID note in place. Modes: `hash`, `zero`, `random` (default `hash`). | A per-build ID that links the binary to its debug info and build |
+| `elf.build-id` | tooling | on | Overwrite the NT_GNU_BUILD_ID note in place (zero gives every build one ID, which caches keyed on it confuse). Modes: `hash`, `zero`, `random` (default `hash`). | A per-build ID that links the binary to its debug info and build |
 | `elf.package-note` | tooling | on | Blank the FDO package metadata note in place. | Distribution, package name and exact version (.note.package) |
 | `elf.section-headers` | tooling | on | Remove the section header table and .shstrtab (kept unless forced where something reads them at run time: Android, Qt 5 plugins, Rust proc-macros, and libraries for an unidentified C library). | Section inventory and section names |
 | `elf.dynstr-slack` | safe | on | Zero .dynstr bytes that no dynamic entry, symbol or version record references. | Stale strings in .dynstr, such as old RPATHs left by patchelf |
 | `elf.trailing-data` | risky | off | Truncate bytes that no segment or section covers (breaks self-extracting payloads). | Data appended after the last segment and section |
-| `elf.rpath` | risky | off | Drop absolute RPATH/RUNPATH components, or the whole entry, and zero the string. Modes: `drop-absolute`, `remove` (default `drop-absolute`). | Build directories and user names in RPATH/RUNPATH |
+| `elf.rpath` | risky | off | Drop absolute RPATH/RUNPATH components, or the whole entry, and zero the string (an RPATH next to RUNPATH, which the loader ignores, goes whole). Modes: `drop-absolute`, `remove` (default `drop-absolute`). | Build directories and user names in RPATH/RUNPATH |
 | `elf.abi-note` | tooling | on | Zero the kernel version in the ABI tag note. | Minimum kernel version from the toolchain (.note.ABI-tag) |
-| `elf.gnu-property` | risky | off | Neutralise .note.gnu.property and PT_GNU_PROPERTY (disables shadow stack / BTI enforcement). | CET/BTI marking and ISA level (compiler flags) |
+| `elf.gnu-property` | risky | off | Neutralise .note.gnu.property and PT_GNU_PROPERTY (disables shadow stack, BTI and GCS; where GCS is enforced, glibc refuses unmarked objects). | CET/BTI marking and ISA level (compiler flags) |
 
 #### PE
 
 | Pass | Tier | Default | What it removes | What the data reveals |
 |---|---|---|---|---|
 | `pe.rich-header` | safe | on | Zero the Rich header. | MSVC tool build numbers and object counts (build-environment fingerprint) |
-| `pe.dos-stub` | safe | on | Replace the DOS header and stub with the canonical Microsoft ones (e_lfanew kept). | Linker family via a custom or non-standard DOS stub |
+| `pe.dos-stub` | safe | on | Replace a linker's DOS header and stub with Microsoft's (e_lfanew, reserved words and any other data there kept). | Linker family via a custom or non-standard DOS stub |
 | `pe.timestamp` | tooling | on | Replace the COFF TimeDateStamp (a hash of the output keeps DLL bound-import checks meaningful). Modes: `hash`, `zero` (default `hash`). | Build time in the COFF header |
 | `pe.dir-timestamps` | safe | on | Zero the timestamps in those directories. | Build time in export, resource, debug, load-config and delay-import structures |
 | `pe.debug-directory` | tooling | on | Remove debug directory entries and zero their payloads (the CET entry is kept). | PDB path (often with user name), PDB GUID/age, POGO and VC feature data, REPRO hash |
 | `pe.linker-version` | safe | on | Set the linker version to 14.0 (0.0 breaks Authenticode on Windows 7). | Linker family and version |
 | `pe.coff-symbols` | tooling | on | Remove the COFF symbol and string tables and MinGW .debug_* sections. | Function and file names from MinGW/GCC builds, DWARF debug info |
 | `pe.checksum` | safe | on | Recompute the optional-header checksum (only when it was non-zero, unless forced). | A stale checksum shows the file was edited after linking |
-| `pe.image-base` | tooling | on | Rebase ASLR DLLs to the standard base by applying their base relocations. | DLL image base chosen by GNU ld from a hash of the output path (which names the build directory) |
+| `pe.image-base` | tooling | on | Rebase ASLR DLLs off the standard base to it (0x180000000, or 0x10000000 below 4 GB) by applying their base relocations. | DLL image base chosen by GNU ld from a hash of the output path (which names the build directory) |
 | `pe.authenticode` | risky | off | Remove the Authenticode certificate table (the file becomes unsigned). | Signer identity, certificate chain and signing time |
 | `pe.version-info` | diagnostic | off | Remove the VS_VERSIONINFO resource. | Company, product, original file name and version strings |
 | `pe.overlay` | risky | off | Truncate the overlay (breaks self-extracting installers). | Data appended after the image (installer payloads, debug data) |
@@ -142,10 +142,10 @@ Passes also decline on their own when they would break the binary at hand. For e
 | Pass | Tier | Default | What it removes | What the data reveals |
 |---|---|---|---|---|
 | `macho.stabs` | tooling | on | Remove STAB symbol table entries. | Absolute source and object file paths and their modification times (debug map) |
-| `macho.local-symbols` | tooling | on | Remove local (non-external) symbols that nothing references. | Internal function and variable names |
+| `macho.local-symbols` | tooling | on | Remove local (non-external) symbols that nothing references (dladdr and crash backtraces then name the nearest exported one). | Internal function and variable names |
 | `macho.dwarf` | tooling | on | Zero the contents of __DWARF sections. | DWARF debug info: source paths, types, compiler flags |
 | `macho.bitcode` | safe | on | Zero the contents of __LLVM sections. | Embedded LLVM bitcode and compiler command lines |
-| `macho.uuid` | tooling | on | Replace LC_UUID in place (it is not removed: macOS 15 needs it for local network access). Modes: `hash`, `random`, `zero` (default `hash`). | A stable per-build UUID that links the binary to its dSYM |
+| `macho.uuid` | tooling | on | Replace LC_UUID in place (not removed: dyld refuses some images without one; zero gives every app the same UUID, and macOS keys local network permission on it). Modes: `hash`, `random`, `zero` (default `hash`). | A stable per-build UUID that links the binary to its dSYM |
 | `macho.tool-versions` | safe | on | Drop the tool entries from LC_BUILD_VERSION. | Exact clang, swift and ld versions in LC_BUILD_VERSION |
 | `macho.source-version` | safe | on | Zero LC_SOURCE_VERSION. | Project source version |
 | `macho.dylib-timestamps` | safe | on | Set dylib load command timestamps to the values modern ld64 writes. | Build times of linked libraries |
@@ -154,10 +154,10 @@ Passes also decline on their own when they would break the binary at hand. For e
 | `macho.data-in-code` | tooling | on | Remove LC_DATA_IN_CODE and zero its data (disassemblers use it; ld64 omits it with -no_data_in_code_info). | Locations of data embedded in code |
 | `macho.code-signature` | risky | off | Remove LC_CODE_SIGNATURE and the signature (arm64 binaries, and any built for iOS, tvOS, watchOS or visionOS, will not run until re-signed). | Signing identifier, Team ID, certificate chain, entitlements |
 | `macho.adhoc-signature` | safe | on | Recompute the page hashes of an ad-hoc (linker) signature after other edits; other signatures are left invalid with a warning. | Nothing; keeps edited arm64 binaries launchable |
-| `macho.rpath` | risky | off | Remove absolute LC_RPATH entries, or all of them. Modes: `drop-absolute`, `remove` (default `drop-absolute`). | Build directories and user names in LC_RPATH |
+| `macho.rpath` | risky | off | Remove absolute LC_RPATH entries outside the system directories (/usr/lib/swift and the like stay), or all of them. Modes: `drop-absolute`, `remove` (default `drop-absolute`). | Build directories and user names in LC_RPATH |
 | `macho.install-name` | risky | off | Rewrite an absolute LC_ID_DYLIB outside the system directories to @rpath/ plus the file name (dyld also matches load requests against it, so an image that asks for the old name may stop finding the loaded library; programs linked later need a matching rpath). | Build directory and user name in a dylib's install name (copied into every program linked against it) |
 | `macho.dylib-paths` | risky | off | Rewrite dependency paths in a home directory to @rpath/ or @loader_path/ plus the file name (dyld then looks there instead). Modes: `rpath`, `loader-path` (default `rpath`). | Build directories and user names in the paths of linked dylibs |
-| `macho.exported-symbols` | risky | off | Remove external symbols from the symbol table of executables (dlsym from plugins may break). | Names of exported functions in executables |
+| `macho.exported-symbols` | risky | off | Remove external symbols from the symbol table of executables (dlsym, plugins that bind to the executable, and flat lookups may break). | Names of exported functions in executables |
 
 #### All formats
 

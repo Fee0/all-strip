@@ -12,14 +12,15 @@ use std::ops::Range;
 
 use parse::{
     DIR_CLR, DLL_FORCE_INTEGRITY, Pe, SCN_CNT_INITIALIZED_DATA, SCN_MEM_DISCARDABLE,
-    SCN_MEM_EXECUTE, SCN_MEM_WRITE, checksum,
+    SCN_MEM_EXECUTE, SCN_MEM_READ, SCN_MEM_WRITE, checksum,
 };
 
 use crate::bytes::{Endian, span};
 use crate::ctx::Ctx;
 use crate::env::Env;
 use crate::error::Result;
-use crate::pass::PassId;
+use crate::go::GoPlaces;
+use crate::pass::{PassId, Target};
 use crate::patcher::Patcher;
 use crate::pipeline::Container;
 use crate::toolchain::Toolchain;
@@ -36,6 +37,42 @@ fn subsystem_env(data: &[u8], pe: &Pe) -> Env {
         _ => Env::Unknown,
     }
 }
+
+/// The offset of an NSIS installer's first header, when the installer checks its CRC.
+///
+/// NSIS (Source/exehead/fileform.c, `loadHeaders`) reads its own file in 512-byte steps until
+/// it finds this header, then checks a CRC-32 over everything from offset 512 up to the end of
+/// its data. The uninstallers it writes are its own code up to this header followed by data
+/// whose CRC the compiler took over that code as it was built.
+fn nsis_header(data: &[u8]) -> Option<usize> {
+    const NO_CRC: u32 = 4;
+    const FORCE_CRC: u32 = 8;
+    let u32at = |at| Endian::Little.u32(data, at).ok();
+    (512..data.len().saturating_sub(28))
+        .step_by(512)
+        .find(|&at| {
+            u32at(at + 4) == Some(0xDEAD_BEEF)
+                && &data[at + 8..at + 20] == b"NullsoftInst"
+                && u32at(at).is_some_and(|f| f & !15 == 0)
+        })
+        .filter(|&at| {
+            let flags = u32at(at).unwrap_or(0);
+            let len = u32at(at + 24).unwrap_or(0) as usize;
+            (flags & FORCE_CRC != 0 || flags & NO_CRC == 0) && len <= data.len() - at
+        })
+}
+
+/// Passes that only change header fields, which lie before offset 512 when the section table
+/// does (outside an NSIS installer's CRC).
+const HEADER_PASSES: [PassId; 7] = [
+    PassId::PeRichHeader,
+    PassId::PeDosStub,
+    PassId::PeTimestamp,
+    PassId::PeLinkerVersion,
+    PassId::PeImageVersion,
+    PassId::PeChecksum,
+    PassId::PeAuthenticode,
+];
 
 /// A PE executable or DLL being stripped.
 pub(crate) struct Image {
@@ -109,6 +146,25 @@ impl Container for Image {
         {
             ctx.toolchain(Toolchain::Mingw);
         }
+        if let Some(at) = nsis_header(p.bytes()) {
+            ctx.toolchain(Toolchain::Nsis);
+            const WHY: &str = "NSIS installer: it checks a CRC of its file from offset 512 on, and the uninstallers it writes carry a CRC of its code";
+            let table = self.pe.sections.first().map_or(usize::MAX, |s| s.hdr_at);
+            for pass in PassId::ALL.iter().copied() {
+                let header_only = table <= 512 && HEADER_PASSES.contains(&pass);
+                if matches!(pass.info().target, Target::Pe | Target::Any)
+                    && pass != PassId::PeOverlay
+                    && !header_only
+                {
+                    ctx.hold(pass, WHY);
+                }
+            }
+            ctx.hold(PassId::PeOverlay, "NSIS installer: the overlay is its data");
+            ctx.residue(
+                format!("everything from offset 512 to the installer's data at {at:#x} (version resource, debug directory, timestamps, compiler idents)"),
+                format!("{WHY}; force a pass to edit it anyway"),
+            );
+        }
     }
 
     /// Rebasing first: it rewrites pointers that later passes leave alone.
@@ -138,9 +194,42 @@ impl Container for Image {
             .collect()
     }
 
+    /// MinGW's linker puts GCC's idents at the end of `.rdata`.
+    fn ident_ranges(&self, p: &Patcher) -> Vec<Range<usize>> {
+        self.pe
+            .sections
+            .iter()
+            .filter(|s| s.name == b".rdata" && s.chars & SCN_CNT_INITIALIZED_DATA != 0)
+            .map(|s| span(s.raw_ptr.into(), s.raw_size.into(), p.len()))
+            .collect()
+    }
+
+    /// The build ID string at the start of the first code section, and the build info in the
+    /// first writable data section (cmd/go and debug/buildinfo look there).
+    fn go_places(&self, p: &Patcher) -> GoPlaces {
+        const DATA: u32 = SCN_CNT_INITIALIZED_DATA | SCN_MEM_READ | SCN_MEM_WRITE;
+        const ALIGN_32: u32 = 0x0060_0000;
+        let raw = |s: &parse::Section, max: u32| {
+            span(s.raw_ptr.into(), s.raw_size.min(max).into(), p.len())
+        };
+        let sections = &self.pe.sections;
+        GoPlaces {
+            notes: Vec::new(),
+            text: sections
+                .iter()
+                .find(|s| s.chars & SCN_MEM_EXECUTE != 0)
+                .map(|s| raw(s, crate::go::BUILDID_TEXT as u32)),
+            data: sections
+                .iter()
+                .find(|s| s.va != 0 && s.vsize != 0 && s.chars & !ALIGN_32 == DATA)
+                .map(|s| raw(s, s.vsize)),
+        }
+    }
+
     /// COFF symbols, trailing debug sections, overlay and certificate.
     fn rebuild(&mut self, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
-        tail::TailPlan::new(&self.pe, p.bytes(), ctx.cfg).apply(&self.pe, p, ctx)
+        let plan = tail::TailPlan::new(&self.pe, p.bytes(), ctx);
+        plan.apply(&self.pe, p, ctx)
     }
 
     fn finalize(&mut self, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {

@@ -57,6 +57,7 @@ pub const DIR_CLR: usize = 14;
 pub const SCN_CNT_INITIALIZED_DATA: u32 = 0x0000_0040;
 pub const SCN_MEM_DISCARDABLE: u32 = 0x0200_0000;
 pub const SCN_MEM_EXECUTE: u32 = 0x2000_0000;
+pub const SCN_MEM_READ: u32 = 0x4000_0000;
 pub const SCN_MEM_WRITE: u32 = 0x8000_0000;
 
 #[derive(Clone, Debug)]

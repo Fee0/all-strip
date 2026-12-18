@@ -14,19 +14,21 @@ use crate::scrub::in_home_dir;
 /// `macho.install-name`, `macho.dylib-paths` and `macho.rpath`, on the parsed commands.
 pub(super) fn edit(m: &mut MachO, ctx: &mut Ctx) {
     if ctx.on(PassId::MachoToolVersions) {
-        if let Some(i) = m.find(LC_BUILD_VERSION) {
-            let ntools = m.get32(i, 20) as usize;
-            if ntools > 0 {
+        // Every one: a zippered library has a second LC_BUILD_VERSION for Mac Catalyst.
+        let mut ntools = 0;
+        for i in 0..m.cmds.len() {
+            if m.cmds[i].cmd == LC_BUILD_VERSION && m.get32(i, 20) > 0 {
+                ntools += m.get32(i, 20) as usize;
                 m.cmds[i].data.truncate(24);
                 m.set32(i, 4, 24);
                 m.set32(i, 20, 0);
-                ctx.change(
-                    PassId::MachoToolVersions,
-                    format!("removed {ntools} tool versions"),
-                    8 * ntools,
-                );
             }
         }
+        ctx.change(
+            PassId::MachoToolVersions,
+            format!("removed {ntools} tool versions"),
+            8 * ntools,
+        );
     }
     if ctx.on(PassId::MachoSourceVersion) {
         if let Some(i) = m.find(LC_SOURCE_VERSION) {
@@ -60,7 +62,12 @@ pub(super) fn edit(m: &mut MachO, ctx: &mut Ctx) {
         while i < m.cmds.len() {
             if m.cmds[i].cmd == LC_RPATH {
                 let path = m.lc_str(i, 8);
-                if all || path.first() == Some(&b'/') {
+                // OS directories name no build and resolve `@rpath/` loads such as
+                // `@rpath/libswiftCore.dylib` (from /usr/lib/swift): they stay.
+                let system = SYSTEM_PREFIXES
+                    .iter()
+                    .any(|p| path.starts_with(p) || path == p[..p.len() - 1]);
+                if all || (path.first() == Some(&b'/') && !system) {
                     let size = m.cmds.remove(i).data.len();
                     ctx.change(
                         PassId::MachoRpath,
@@ -235,13 +242,22 @@ pub(super) fn write_back(
     p.set_u32(16, m.cmds.len() as u32)?;
     p.set_u32(20, new_sizeofcmds as u32)?;
     if ctx.on(PassId::MachoHeaderPadding) {
-        let first = segs
+        // The first byte of section data, or of a segment without sections (whose contents
+        // are unknown), as install_name_tool bounds the room for load commands.
+        let sections = segs
             .iter()
             .flat_map(|s| s.sections.iter())
             .filter(|s| !s.data.is_empty() && !s.is_zerofill())
-            .map(|s| s.data.start)
+            .map(|s| s.data.start as u64);
+        let bare = segs
+            .iter()
+            .filter(|s| s.sections.is_empty() && s.filesize != 0)
+            .map(|s| s.fileoff);
+        let first = sections
+            .chain(bare)
             .min()
-            .unwrap_or(old_end);
+            .map_or(old_end, |f| usize::try_from(f).unwrap_or(usize::MAX))
+            .min(p.len());
         if first > old_end {
             let n = p.zero(old_end..first)?;
             ctx.change(PassId::MachoHeaderPadding, "header padding zeroed", n);

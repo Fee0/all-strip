@@ -8,9 +8,11 @@ use crate::error::Result;
 use crate::pass::PassId;
 use crate::patcher::Patcher;
 
-/// The Microsoft DOS header fields from offset 2 up to `e_lfanew` (0x3c).
-const MS_DOS_HEADER: [u8; 58] = {
-    let mut h = [0u8; 58];
+/// The Microsoft DOS header fields from offset 2 up to the reserved words (0x1c). The rest, up
+/// to `e_lfanew`, is left alone: linkers write zeros there, and programs keep their own data
+/// there (old Inno Setup's loader header at 0x30).
+const MS_DOS_HEADER: [u8; 26] = {
+    let mut h = [0u8; 26];
     h[0] = 0x90; // e_cblp
     h[2] = 0x03; // e_cp
     h[6] = 0x04; // e_cparhdr
@@ -20,6 +22,13 @@ const MS_DOS_HEADER: [u8; 58] = {
     h[22] = 0x40; // e_lfarlc
     h
 };
+
+/// Texts of the DOS stubs linkers write (MSVC, lld and GNU ld; Borland, Watcom).
+const STUB_TEXTS: [&[u8]; 3] = [
+    b"This program cannot be run in DOS mode",
+    b"This program must be run under Win32",
+    b"This program requires Microsoft Windows",
+];
 
 /// The Microsoft DOS stub program ("This program cannot be run in DOS mode.").
 const MS_DOS_STUB: [u8; 64] = *b"\x0e\x1f\xba\x0e\x00\xb4\x09\xcd\x21\xb8\x01\x4c\xcd\x21This program cannot be run in DOS mode.\r\r\n$\0\0\0\0\0\0\0";
@@ -38,12 +47,7 @@ pub(super) fn rich_and_stub(
         }
     }
     if ctx.on(PassId::PeDosStub) {
-        let keep = if ctx.on(PassId::PeRichHeader) {
-            None
-        } else {
-            rich
-        };
-        dos_stub(pe, p, ctx, keep)?;
+        dos_stub(pe, p, ctx, rich)?;
     }
     Ok(())
 }
@@ -80,10 +84,14 @@ pub(super) fn rich_range(pe: &Pe, p: &Patcher) -> Option<Range<usize>> {
     None
 }
 
-fn dos_stub(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx, keep: Option<Range<usize>>) -> Result<()> {
-    if pe.lfanew < 0x80 {
-        ctx.skip(
-            PassId::PeDosStub,
+/// Replaces a linker's DOS stub with Microsoft's. Anything else between the DOS header and the
+/// PE header stays: Wine's builtin DLLs carry their marker at 0x40, and a longer stub or a
+/// program's own data may follow.
+fn dos_stub(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx, rich: Option<Range<usize>>) -> Result<()> {
+    let skip = |ctx: &mut Ctx, why: String| ctx.skip(PassId::PeDosStub, why);
+    if pe.lfanew < 0x80 || pe.lfanew > p.len() {
+        skip(
+            ctx,
             format!(
                 "e_lfanew is {:#x}; no room for the standard stub",
                 pe.lfanew
@@ -91,16 +99,29 @@ fn dos_stub(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx, keep: Option<Range<usize>>)
         );
         return Ok(());
     }
+    let stub = &p.bytes()[0x40..0x80];
+    if !STUB_TEXTS
+        .iter()
+        .any(|t| stub.windows(t.len()).any(|w| w == *t))
+    {
+        skip(
+            ctx,
+            "the bytes after the DOS header are no linker's stub; something may read them (Wine's builtin marker)".into(),
+        );
+        return Ok(());
+    }
+    let gap = 0x80..pe.lfanew;
+    let outside_rich = |i: &usize| rich.as_ref().is_none_or(|r| !r.contains(i));
+    if gap.clone().filter(outside_rich).any(|i| p.bytes()[i] != 0) {
+        skip(
+            ctx,
+            "data other than the Rich header follows the DOS stub (a longer stub, or a program's own)".into(),
+        );
+        return Ok(());
+    }
+    // The rest is zeros, but for a Rich header, which pe.rich-header zeroes.
     let mut n = p.overwrite(2, &MS_DOS_HEADER)?;
     n += p.overwrite(0x40, &MS_DOS_STUB)?;
-    let gap = 0x80..pe.lfanew;
-    match keep {
-        Some(k) => {
-            n += p.zero(gap.start..k.start.max(gap.start))?;
-            n += p.zero(k.end.min(gap.end)..gap.end)?;
-        }
-        None => n += p.zero(gap)?,
-    }
     ctx.change(PassId::PeDosStub, "DOS header and stub normalised", n);
     Ok(())
 }

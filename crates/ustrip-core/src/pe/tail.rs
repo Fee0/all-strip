@@ -9,7 +9,6 @@ use std::ops::Range;
 
 use super::parse::{DIR_SECURITY, Pe, SCN_MEM_DISCARDABLE, Section, coff_hdr, opt_hdr};
 use crate::bytes::{align_up, span};
-use crate::config::Config;
 use crate::ctx::Ctx;
 use crate::error::Result;
 use crate::pass::PassId;
@@ -96,12 +95,13 @@ fn holds_symtab(pe: &Pe, s: &Section) -> bool {
     pe.symtab_ptr != 0 && s.raw_size > 0 && s.raw_ptr == pe.symtab_ptr
 }
 
+/// DWARF, and the name and CRC of a separate debug file (`objcopy --add-gnu-debuglink`).
 fn is_debug_section(name: &[u8]) -> bool {
-    name.starts_with(b".debug") || name.starts_with(b".zdebug")
+    name.starts_with(b".debug") || name.starts_with(b".zdebug") || name == b".gnu_debuglink"
 }
 
 impl TailPlan {
-    pub(super) fn new(pe: &Pe, data: &[u8], cfg: &Config) -> TailPlan {
+    pub(super) fn new(pe: &Pe, data: &[u8], ctx: &Ctx) -> TailPlan {
         let len = data.len();
         let image_end = pe.image_end().min(len);
         let cert = pe.cert(data);
@@ -113,9 +113,9 @@ impl TailPlan {
                 .unwrap_or(0);
             span(pe.symtab_ptr.into(), syms + u64::from(strsize.max(4)), len)
         });
-        let syms_on = cfg.on(PassId::PeCoffSymbols);
-        let drop_cert = cert.is_some() && cfg.on(PassId::PeAuthenticode);
-        let drop_overlay = cfg.on(PassId::PeOverlay);
+        let syms_on = ctx.on(PassId::PeCoffSymbols);
+        let drop_cert = cert.is_some() && ctx.on(PassId::PeAuthenticode);
+        let drop_overlay = ctx.on(PassId::PeOverlay);
         let drop_symtab = syms_on && symtab.is_some();
 
         let pieces = pieces(
@@ -242,6 +242,17 @@ impl TailPlan {
         }
         if self.clear_symtab_ptr {
             p.overwrite(pe.coff_field(coff_hdr::POINTER_TO_SYMBOL_TABLE), &[0; 8])?;
+            // A long name (`/4`) is an offset into the string table that goes: it becomes its
+            // first 8 bytes. Windows never reads section names, but a program reading its own
+            // file may (Go's debug/pe refuses a name it cannot resolve).
+            for s in &pe.sections[..self.keep_count] {
+                if p.bytes()[s.hdr_at] == b'/' {
+                    let mut short = [0u8; 8];
+                    let n = s.name.len().min(8);
+                    short[..n].copy_from_slice(&s.name[..n]);
+                    p.overwrite(s.hdr_at, &short)?;
+                }
+            }
         }
         let Some(layout) = self.layout else {
             return Ok(self.image_end);
