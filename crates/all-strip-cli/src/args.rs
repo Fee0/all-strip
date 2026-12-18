@@ -21,7 +21,7 @@ diagnostic  text the program prints may change (panic locations, version output)
 risky       may change behaviour or weaken hardening for some programs\n\n\
 The default preset runs safe and tooling passes. A pass still declines where it would break the \
 given binary unless it is forced with --force. -e, -d, --force and --scrub-path apply in the order \
-given. Files are modified in place unless --output is given.",
+given. Files are modified in place unless --output is given. A directory stands for every file below it; those that are not ELF, PE or Mach-O executables or libraries are skipped.",
     after_help = "Examples:\n  \
 astrip app                          strip with the default preset, in place\n  \
 astrip -n --preset max app          show everything that could be removed, change nothing\n  \
@@ -34,11 +34,15 @@ astrip --config astrip.toml --deny-warnings -n app    check in CI that the polic
 astrip --preset max -d pe.checksum --print-config > astrip.toml"
 )]
 pub struct Cli {
-    /// Files to strip.
-    #[arg(required_unless_present_any = ["list_passes", "print_config"], value_name = "FILE")]
+    /// Files to strip, or directories to search for them.
+    #[arg(
+        required_unless_present_any = ["list_passes", "print_config", "completions", "man"],
+        value_name = "PATH"
+    )]
     pub files: Vec<PathBuf>,
 
-    /// Write the result here instead of modifying the input (one input file only).
+    /// Write the result here instead of modifying the input (one input file only, not a
+    /// directory).
     #[arg(short, long, value_name = "PATH")]
     pub output: Option<PathBuf>,
 
@@ -86,6 +90,11 @@ pub struct Cli {
     #[arg(long, conflicts_with_all = ["files", "output", "dry_run"])]
     pub print_config: bool,
 
+    /// Skip named files that are not ELF, PE or Mach-O executables or libraries instead of
+    /// failing on them, as is always done for files found in a directory.
+    #[arg(long)]
+    pub skip_unsupported: bool,
+
     /// Show what would change without writing anything.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
@@ -103,6 +112,14 @@ pub struct Cli {
     /// warning found later (a scrub path no file contained) makes the exit code 1.
     #[arg(long)]
     pub deny_warnings: bool,
+
+    /// Print a completion script for SHELL and exit.
+    #[arg(long, value_enum, value_name = "SHELL", exclusive = true)]
+    pub completions: Option<clap_complete::Shell>,
+
+    /// Print the man page (roff) and exit.
+    #[arg(long, exclusive = true)]
+    pub man: bool,
 
     /// Skip the post-strip safety checks (not recommended).
     #[arg(long, hide = true)]

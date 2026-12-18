@@ -30,6 +30,15 @@ pub struct JsonDocument {
     pub all_strip: &'static str,
     pub config: ConfigSummary,
     pub files: Vec<FileEntry>,
+    /// Files found in a directory, or named with --skip-unsupported, that were not stripped.
+    pub skipped_files: Vec<SkippedFile>,
+}
+
+/// A file that was passed over without an attempt to strip it.
+#[derive(Serialize)]
+pub struct SkippedFile {
+    pub file: String,
+    pub reason: String,
 }
 
 /// The outcome for one input file.
@@ -50,12 +59,13 @@ pub enum FileEntry {
 }
 
 impl JsonDocument {
-    pub fn new(config: ConfigSummary, files: Vec<FileEntry>) -> Self {
+    pub fn new(config: ConfigSummary, files: Vec<FileEntry>, skipped: Vec<SkippedFile>) -> Self {
         JsonDocument {
             schema: 1,
             all_strip: env!("CARGO_PKG_VERSION"),
             config,
             files,
+            skipped_files: skipped,
         }
     }
 

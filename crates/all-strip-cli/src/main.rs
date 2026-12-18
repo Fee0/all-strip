@@ -2,20 +2,39 @@
 
 mod args;
 mod config_file;
+mod inputs;
 mod render;
 mod write;
 
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 
 use all_strip_core::Config;
 use args::{Built, Cli, ReportFormat, build_config};
-use render::{ConfigSummary, FileEntry, JsonDocument, list_passes, print_text};
+use clap::CommandFactory;
+use inputs::Input;
+use render::{ConfigSummary, FileEntry, JsonDocument, SkippedFile, list_passes, print_text};
 use write::write_atomic;
 
 fn main() -> ExitCode {
     let cli = Cli::parse_ordered();
+    if let Some(shell) = cli.completions {
+        clap_complete::generate(shell, &mut Cli::command(), "astrip", &mut std::io::stdout());
+        return ExitCode::SUCCESS;
+    }
+    if cli.man {
+        let mut out = std::io::stdout().lock();
+        let printed = clap_mangen::Man::new(Cli::command())
+            .render(&mut out)
+            .and_then(|()| out.flush());
+        if let Err(e) = printed {
+            eprintln!("astrip: {e}");
+            return ExitCode::FAILURE;
+        }
+        return ExitCode::SUCCESS;
+    }
     if cli.list_passes {
         list_passes(cli.report == ReportFormat::Json);
         return ExitCode::SUCCESS;
@@ -51,6 +70,10 @@ fn main() -> ExitCode {
         eprintln!("astrip: --output needs exactly one input file");
         return ExitCode::from(2);
     }
+    if cli.output.is_some() && cli.files[0].is_dir() {
+        eprintln!("astrip: --output needs a file to strip, not a directory");
+        return ExitCode::from(2);
+    }
     let file = cli.config.as_ref().map(|p| p.display().to_string());
     if let (Some(name), Some(sum), ReportFormat::Text, false) =
         (&file, &sha256, cli.report, cli.quiet)
@@ -63,12 +86,64 @@ fn main() -> ExitCode {
         println!("config {name} (sha256 {}){flags}", &sum[..16]);
     }
 
-    let entries: Vec<FileEntry> = cli
-        .files
-        .iter()
-        .map(|path| process(&cli, &cfg, path))
-        .collect();
-    let late = unmatched_scrub_paths(&cfg, &entries);
+    let (inputs, dirs) = inputs::expand(&cli.files);
+    let mut entries: Vec<FileEntry> = Vec::new();
+    let mut skipped: Vec<SkippedFile> = Vec::new();
+    let mut unsupported = 0;
+    let mut dir_has_binary = vec![false; dirs.len()];
+    for input in inputs {
+        match input {
+            Input::File { path, named, dirs } => {
+                // Naming a file asks for it to be stripped, even if a directory holds it too.
+                match process(&cli, &cfg, &path, !named || cli.skip_unsupported) {
+                    Ok(entry) => {
+                        for d in dirs {
+                            dir_has_binary[d] = true;
+                        }
+                        entries.push(entry);
+                    }
+                    Err(skip) => {
+                        unsupported += 1;
+                        skipped.push(skip);
+                    }
+                }
+            }
+            Input::Skipped { path, reason } => skipped.push(SkippedFile {
+                file: path.display().to_string(),
+                reason,
+            }),
+            Input::Error { path, error } => {
+                eprintln!("astrip: {}: {error}", path.display());
+                entries.push(FileEntry::Failed {
+                    file: path.display().to_string(),
+                    error,
+                });
+            }
+        }
+    }
+    if cli.report == ReportFormat::Text && !cli.quiet {
+        // The JSON report lists each skipped file with its reason; the text report counts them.
+        let other = skipped.len() - unsupported;
+        match unsupported {
+            0 => {}
+            1 => println!("skipped 1 file: not an ELF, PE or Mach-O executable or library"),
+            n => println!("skipped {n} files: not ELF, PE or Mach-O executables or libraries"),
+        }
+        match other {
+            0 => {}
+            1 => println!("skipped 1 symbolic link or special file in a directory"),
+            n => println!("skipped {n} symbolic links or special files in directories"),
+        }
+    }
+    let mut late = unmatched_scrub_paths(&cfg, &entries);
+    for (dir, found) in dirs.iter().zip(&dir_has_binary) {
+        if !found {
+            late.push(format!(
+                "{}: no ELF, PE or Mach-O executable or library found",
+                dir.display()
+            ));
+        }
+    }
     for w in &late {
         if cli.deny_warnings {
             eprintln!("astrip: {w} (--deny-warnings)");
@@ -91,7 +166,7 @@ fn main() -> ExitCode {
             effective: config_file::effective(&cfg),
             warnings,
         };
-        JsonDocument::new(config, entries).print();
+        JsonDocument::new(config, entries, skipped).print();
     }
     if failed {
         ExitCode::FAILURE
@@ -133,14 +208,25 @@ fn same_entry(a: &Path, b: &Path) -> bool {
 }
 
 /// Strips one file and writes the result. Errors go to stderr as they happen, and so do text
-/// reports; the returned entry is for the JSON document and the exit code.
-fn process(cli: &Cli, cfg: &Config, path: &Path) -> FileEntry {
+/// reports; the returned entry is for the JSON document and the exit code. With `skip`, a file
+/// that is not a supported executable or library is passed over instead: the error is the
+/// reason.
+fn process(cli: &Cli, cfg: &Config, path: &Path, skip: bool) -> Result<FileEntry, SkippedFile> {
+    let skipped = |reason: String| SkippedFile {
+        file: path.display().to_string(),
+        reason,
+    };
+    if skip {
+        if let Some(reason) = inputs::not_binary(path) {
+            return Err(skipped(reason));
+        }
+    }
     let fail = |stderr: String, error: String| {
         eprintln!("astrip: {stderr}");
-        FileEntry::Failed {
+        Ok(FileEntry::Failed {
             file: path.display().to_string(),
             error,
-        }
+        })
     };
     let input = match fs::read(path) {
         Ok(d) => d,
@@ -148,6 +234,18 @@ fn process(cli: &Cli, cfg: &Config, path: &Path) -> FileEntry {
     };
     let (out, mut report) = match all_strip_core::strip(&input, cfg) {
         Ok(r) => r,
+        Err(e @ all_strip_core::Error::Unsupported(_)) if skip => {
+            return Err(skipped(e.to_string()));
+        }
+        Err(e @ all_strip_core::Error::Unsupported(_)) => {
+            return fail(
+                format!(
+                    "{}: {e} (--skip-unsupported skips such files)",
+                    path.display()
+                ),
+                e.to_string(),
+            );
+        }
         Err(e) => return fail(format!("{}: {e}", path.display()), e.to_string()),
     };
     if cli.deny_warnings && !report.warnings.is_empty() {
@@ -190,10 +288,10 @@ fn process(cli: &Cli, cfg: &Config, path: &Path) -> FileEntry {
     if cli.report == ReportFormat::Text && !cli.quiet {
         print_text(path, &report, cli.dry_run);
     }
-    FileEntry::Done {
+    Ok(FileEntry::Done {
         file: path.display().to_string(),
         dry_run: cli.dry_run,
         written,
         report: Box::new(report),
-    }
+    })
 }

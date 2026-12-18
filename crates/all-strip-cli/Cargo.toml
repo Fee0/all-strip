@@ -20,6 +20,8 @@ path = "src/main.rs"
 [dependencies]
 all-strip-core.workspace = true
 clap.workspace = true
+clap_complete.workspace = true
+clap_mangen.workspace = true
 getrandom.workspace = true
 serde.workspace = true
 serde_json.workspace = true

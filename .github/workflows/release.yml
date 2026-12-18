@@ -56,8 +56,15 @@ jobs:
         shell: bash
         run: |
           name=astrip-${GITHUB_REF_NAME}-${{ matrix.target }}
-          mkdir "$name"
-          cp target/${{ matrix.target }}/release/${{ matrix.exe }} README.md "$name"/
+          bin=target/${{ matrix.target }}/release/${{ matrix.exe }}
+          mkdir -p "$name/complete" "$name/doc"
+          cp "$bin" README.md "$name"/
+          "$bin" --completions bash > "$name/complete/astrip.bash"
+          "$bin" --completions zsh > "$name/complete/_astrip"
+          "$bin" --completions fish > "$name/complete/astrip.fish"
+          "$bin" --completions powershell > "$name/complete/_astrip.ps1"
+          "$bin" --completions elvish > "$name/complete/astrip.elv"
+          "$bin" --man > "$name/doc/astrip.1"
           for f in LICENSE*; do if [ -e "$f" ]; then cp "$f" "$name"/; fi; done
           if [ "${{ runner.os }}" = Windows ]; then 7z a "$name.zip" "$name"; else tar czf "$name.tar.gz" "$name"; fi
           gh release upload "$GITHUB_REF_NAME" "$name".* --clobber

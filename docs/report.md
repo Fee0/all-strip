@@ -46,6 +46,9 @@
       }
     },
     { "file": "notes.txt", "error": "unsupported input: not an ELF, PE or Mach-O file" }
+  ],
+  "skipped_files": [
+    { "file": "dist/README.md", "reason": "unsupported input: not an ELF, PE or Mach-O file" }
   ]
 }
 ```
@@ -57,7 +60,8 @@
 | `schema` | integer | Version of this layout. It grows on incompatible changes; new fields can appear without a bump. |
 | `astrip` | string | astrip version. |
 | `config` | object | The configuration of the run; see below. |
-| `files` | array | One entry per input file, in command-line order. |
+| `files` | array | One entry per input file, in command-line order. A directory's files follow in file-name order, depth first. |
+| `skipped_files` | array | Each `{file, reason}`: a file that was passed over without an attempt to strip it. These are files found in a directory, or named with `--skip-unsupported`, that are not ELF, PE or Mach-O executables or libraries, and symbolic links and special files inside a directory. |
 
 ## Configuration
 
