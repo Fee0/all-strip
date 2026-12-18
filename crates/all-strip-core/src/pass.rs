@@ -1,10 +1,12 @@
 //! The pass registry: the single source for CLI switches, `--list-passes` and documentation.
 
-use serde::Serialize;
-
 /// How noticeable removing an item can be. Presets and defaults are derived from this.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize),
+    serde(rename_all = "lowercase")
+)]
 #[non_exhaustive]
 pub enum Risk {
     /// Nothing reads the data, at run time or in common tooling.
@@ -34,13 +36,17 @@ impl Risk {
 }
 
 /// Which input format a pass applies to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize),
+    serde(rename_all = "lowercase")
+)]
 #[non_exhaustive]
 pub enum Target {
     Elf,
     Pe,
-    #[serde(rename = "macho")]
+    #[cfg_attr(feature = "serde", serde(rename = "macho"))]
     MachO,
     /// Runs on every format (string scrubbing, language payloads).
     Any,
@@ -58,7 +64,8 @@ impl Target {
 }
 
 /// Static description of one pass.
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
 pub struct PassInfo {
     /// Stable id used on the command line, e.g. `elf.build-id`.
@@ -211,7 +218,8 @@ impl PartialEq<&str> for PassId {
     }
 }
 
-impl Serialize for PassId {
+#[cfg(feature = "serde")]
+impl serde::Serialize for PassId {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(self.as_str())
     }

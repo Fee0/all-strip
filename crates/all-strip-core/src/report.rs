@@ -1,14 +1,13 @@
 //! What a strip run found, changed, skipped and left behind.
 
-use serde::Serialize;
-
 use crate::detect::Format;
 use crate::env::Env;
 use crate::pass::PassId;
 use crate::toolchain::Toolchain;
 
 /// One modification made by a pass.
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
 pub struct Change {
     pub pass: PassId,
@@ -20,7 +19,8 @@ pub struct Change {
 
 /// A pass with a reason: in `skipped`, one that was enabled but did not run or ran only partly;
 /// in `forced`, one that ran past a check that would have made it decline.
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
 pub struct Skip {
     pub pass: PassId,
@@ -28,7 +28,8 @@ pub struct Skip {
 }
 
 /// How often a configured scrub path was found and overwritten.
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
 pub struct ScrubMatch {
     pub from: String,
@@ -36,7 +37,8 @@ pub struct ScrubMatch {
 }
 
 /// Metadata that remains in the output, and why.
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
 pub struct Residue {
     pub what: String,
@@ -44,7 +46,8 @@ pub struct Residue {
 }
 
 /// The result of one strip run.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
 pub struct Report {
     /// Serialised as `elf`, `pe`, `macho` or `macho-fat`.
@@ -53,7 +56,7 @@ pub struct Report {
     pub kind: String,
     /// The loader and C library the file is built for (ELF only so far): `linux-glibc`,
     /// `linux-musl`, `android` or `android-<api>`, `freebsd`, `static` or `unknown`.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub env: Option<Env>,
     /// Toolchains and runtimes recognised in the input (`rust`, `go`, `msvc`, ...).
     pub toolchains: Vec<Toolchain>,
@@ -67,7 +70,7 @@ pub struct Report {
     pub residue: Vec<Residue>,
     pub warnings: Vec<String>,
     /// Every configured scrub path with its number of matches, while `scrub.paths` runs.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
     pub scrub_paths: Vec<ScrubMatch>,
 }
 

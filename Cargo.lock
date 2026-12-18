@@ -20,6 +20,7 @@ dependencies = [
 name = "all-strip-core"
 version = "0.1.0"
 dependencies = [
+ "all-strip-core",
  "getrandom",
  "memchr",
  "object",

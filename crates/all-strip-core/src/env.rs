@@ -7,8 +7,6 @@
 
 use std::fmt;
 
-use serde::{Serialize, Serializer};
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Env {
@@ -194,8 +192,9 @@ impl fmt::Display for Env {
     }
 }
 
-impl Serialize for Env {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+#[cfg(feature = "serde")]
+impl serde::Serialize for Env {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         s.collect_str(self)
     }
 }

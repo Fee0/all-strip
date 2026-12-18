@@ -1,7 +1,5 @@
 //! Input format detection.
 
-use serde::Serialize;
-
 use crate::error::{Error, Result};
 use crate::macho::parse::{FAT_MAGIC, FAT_MAGIC_64, MH_CIGAM, MH_CIGAM_64, MH_MAGIC, MH_MAGIC_64};
 
@@ -16,7 +14,8 @@ pub enum Format {
     MachOFat,
 }
 
-impl Serialize for Format {
+#[cfg(feature = "serde")]
+impl serde::Serialize for Format {
     fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
         s.serialize_str(self.name())
     }

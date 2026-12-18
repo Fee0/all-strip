@@ -12,7 +12,7 @@ name = "astrip"
 path = "src/main.rs"
 
 [dependencies]
-all-strip-core.workspace = true
+all-strip-core = { workspace = true, features = ["serde"] }
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -9,12 +9,21 @@ repository.workspace = true
 
 [dependencies]
 object.workspace = true
-serde.workspace = true
+serde = { workspace = true, optional = true }
 sha2.workspace = true
 sha1.workspace = true
 getrandom.workspace = true
 thiserror.workspace = true
 memchr.workspace = true
 
+[features]
+# `Serialize` for the report and the pass registry, as `astrip --report json` prints them.
+serde = ["dep:serde"]
+
 [dev-dependencies]
+# The golden tests compare reports as JSON.
+all-strip-core = { path = ".", features = ["serde"] }
 serde_json.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
