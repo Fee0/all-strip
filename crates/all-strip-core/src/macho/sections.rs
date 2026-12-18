@@ -69,7 +69,7 @@ pub(super) fn go_places(segs: &[Segment]) -> GoPlaces {
 pub(super) fn rust_sections(segs: &[Segment]) -> RustSections {
     let section = |name| {
         named(segs, name)
-            .find(|s| !s.is_zerofill() && !s.data.is_empty())
+            .find(|s| !s.data.is_empty())
             .map(|s| s.data.clone())
     };
     RustSections {
@@ -97,7 +97,7 @@ pub(super) fn readonly_ranges(segs: &[Segment]) -> Vec<Range<usize>> {
     segs.iter()
         .filter(|s| s.name == b"__TEXT" || s.name == b"__DATA_CONST")
         .flat_map(|s| s.sections.iter())
-        .filter(|s| !s.data.is_empty() && !s.has_instructions() && !s.is_zerofill())
+        .filter(|s| !s.data.is_empty() && !s.has_instructions())
         .filter(|s| !SKIP.contains(&s.sectname.as_slice()))
         .map(|s| s.data.clone())
         .collect()

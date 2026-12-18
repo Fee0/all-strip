@@ -202,7 +202,8 @@ impl Container for Image {
         resources::version_info(pe, p, ctx)
     }
 
-    /// Read-only initialised data sections (where string literals live).
+    /// Read-only initialised data sections (where string literals live), as the loader maps
+    /// them: the program sees these bytes.
     fn readonly_ranges(&self, p: &Patcher) -> Vec<Range<usize>> {
         self.pe
             .sections
@@ -211,17 +212,17 @@ impl Container for Image {
                 s.chars & SCN_CNT_INITIALIZED_DATA != 0
                     && s.chars & (SCN_MEM_WRITE | SCN_MEM_EXECUTE | SCN_MEM_DISCARDABLE) == 0
             })
-            .map(|s| span(s.raw_ptr.into(), s.data_size().into(), p.len()))
+            .map(|s| s.mapped(s.data_size(), p.len()))
             .collect()
     }
 
-    /// MinGW's linker puts GCC's idents at the end of `.rdata`.
-    fn ident_ranges(&self, _p: &Patcher) -> Vec<Range<usize>> {
+    /// MinGW's linker puts GCC's idents at the end of `.rdata` (as the loader maps it).
+    fn ident_ranges(&self, p: &Patcher) -> Vec<Range<usize>> {
         self.pe
             .sections
             .iter()
             .filter(|s| s.name == b".rdata" && s.chars & SCN_CNT_INITIALIZED_DATA != 0)
-            .map(|s| s.raw.clone())
+            .map(|s| s.mapped(s.raw_size, p.len()))
             .collect()
     }
 
@@ -253,7 +254,8 @@ impl Container for Image {
     }
 
     /// The build ID string at the start of the first code section, and the build info in the
-    /// first writable data section (cmd/go and debug/buildinfo look there).
+    /// first writable data section (cmd/go and debug/buildinfo look there). From
+    /// PointerToRawData, as those tools read the file, not from where the loader maps it.
     fn go_places(&self, p: &Patcher) -> GoPlaces {
         const DATA: u32 = SCN_CNT_INITIALIZED_DATA | SCN_MEM_READ | SCN_MEM_WRITE;
         const ALIGN_32: u32 = 0x0060_0000;
@@ -274,7 +276,8 @@ impl Container for Image {
         }
     }
 
-    /// `.rustc` and `.dep-v0`, as far as the file holds their data.
+    /// `.rustc` and `.dep-v0`, as far as the file holds their data. From PointerToRawData, as
+    /// rustc and cargo-auditable's readers find them.
     fn rust_sections(&self, p: &Patcher) -> RustSections {
         let section = |name: &[u8]| {
             self.pe

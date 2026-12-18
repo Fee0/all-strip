@@ -655,6 +655,25 @@ fn rebasing_follows_the_loaders_section_offsets() {
     assert!(in_data > 0);
 }
 
+/// Path scrubbing covers read-only data as the loader maps it: with the PointerToRawData of
+/// `.rdata` 0x10 bytes past where Windows reads the section from, the build path at the start
+/// of the mapped section (before the declared start) is still found.
+#[test]
+fn scrubbing_follows_the_loaders_section_offsets() {
+    let mut input = fixture("pe/fix.dll");
+    let h = section_header(&input, b".rdata");
+    let ptr = u32le(&input, h + 20) as usize;
+    assert_eq!(ptr % 0x200, 0);
+    assert!(input[ptr..].starts_with(b"/home/alice/work/"));
+    set_u32le(&mut input, h + 20, (ptr + 0x10) as u32);
+    let mut cfg = preset(Preset::Default);
+    cfg.enable("scrub.paths").unwrap();
+    cfg.set_mode("scrub.paths", "explicit").unwrap();
+    cfg.add_scrub_path("/home/alice/work", "/src").unwrap();
+    let (out, report) = strip_with(&input, &cfg);
+    assert!(out[ptr..].starts_with(b"/src////////////"), "{report:?}");
+}
+
 /// The same DLL, stripped, still runs: hello.exe calls into it.
 #[test]
 #[cfg(windows)]

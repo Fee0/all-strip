@@ -246,7 +246,7 @@ pub(super) fn write_back(
         let sections = segs
             .iter()
             .flat_map(|s| s.sections.iter())
-            .filter(|s| !s.data.is_empty() && !s.is_zerofill())
+            .filter(|s| !s.data.is_empty())
             .map(|s| s.data.start as u64);
         let bare = segs
             .iter()

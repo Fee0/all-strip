@@ -167,7 +167,7 @@ impl Container for Image {
 
     /// Unloaded sections, the section header table and appended data.
     fn rebuild(&mut self, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
-        let plan = sections::SectionPlan::new(&self.elf, p.bytes(), ctx.cfg, self.env, self.reader);
+        let plan = sections::SectionPlan::new(&self.elf, p.bytes(), ctx, self.env, self.reader);
         if plan.drops_headers() && self.env.is_android() {
             ctx.warn(
                 "Android's linker refuses to load a library without section headers (\"has no section headers\"), and reads them when it starts a program itself (linker64 <program>)",

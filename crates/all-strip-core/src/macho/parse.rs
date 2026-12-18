@@ -107,7 +107,8 @@ pub struct Section {
     pub sectname: Vec<u8>,
     pub nreloc: u32,
     pub flags: u32,
-    /// The part of the section's contents that the file holds; empty without an offset.
+    /// The part of the section's contents that the file holds; empty without an offset and for
+    /// zero-fill sections, which have no file data whatever their offset says.
     pub data: Range<usize>,
 }
 
@@ -138,15 +139,15 @@ fn name16(b: &[u8]) -> Vec<u8> {
     b.iter().copied().take_while(|&c| c != 0).collect()
 }
 
-impl Section {
-    /// Zero-fill sections have no file data, whatever their offset says.
-    pub fn is_zerofill(&self) -> bool {
-        matches!(
-            self.flags & SECTION_TYPE,
-            S_ZEROFILL | S_GB_ZEROFILL | S_THREAD_LOCAL_ZEROFILL
-        )
-    }
+/// Zero-fill sections have no file data, whatever their offset says.
+fn is_zerofill(flags: u32) -> bool {
+    matches!(
+        flags & SECTION_TYPE,
+        S_ZEROFILL | S_GB_ZEROFILL | S_THREAD_LOCAL_ZEROFILL
+    )
+}
 
+impl Section {
     pub fn has_instructions(&self) -> bool {
         self.flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS) != 0
     }
@@ -275,11 +276,12 @@ impl MachO {
                     break;
                 }
                 let (size, offset) = (word(at + 32 + w), e.u32(d, at + 32 + 2 * w).unwrap_or(0));
+                let flags = e.u32(d, at + 32 + 2 * w + 16).unwrap_or(0);
                 sections.push(Section {
                     sectname: name16(&d[at..at + 16]),
                     nreloc: e.u32(d, at + 32 + 2 * w + 12).unwrap_or(0),
-                    flags: e.u32(d, at + 32 + 2 * w + 16).unwrap_or(0),
-                    data: if offset == 0 {
+                    flags,
+                    data: if offset == 0 || is_zerofill(flags) {
                         0..0
                     } else {
                         span(offset.into(), size, self.file_len)
