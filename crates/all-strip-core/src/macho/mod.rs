@@ -29,6 +29,7 @@ use crate::error::{Error, Result};
 use crate::go::GoPlaces;
 use crate::patcher::Patcher;
 use crate::pipeline::Container;
+use crate::rust::RustSections;
 use crate::toolchain::Toolchain;
 
 pub(crate) use fat::Fat;
@@ -99,6 +100,10 @@ impl Container for Image {
 
     fn go_places(&self, _: &Patcher) -> GoPlaces {
         sections::go_places(&self.segs)
+    }
+
+    fn rust_sections(&self, _: &Patcher) -> RustSections {
+        sections::rust_sections(&self.segs)
     }
 
     /// Sections marked as holding instructions.

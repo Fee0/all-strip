@@ -127,6 +127,10 @@ all-strip moves every DLL off MSVC's default base to it, whatever chose the base
 
 Images with stripped relocations or other relocation kinds are always left alone.
 
+## Rust crate metadata (`pe.rust-metadata`)
+
+A Rust DLL built as `--crate-type dylib` keeps its crate metadata in a loaded `.rustc` section (initialized read-only data): item names, source file names and crate hashes, which only rustc reads to compile against it. all-strip zeroes the section in place and keeps it, so the image layout does not change. Proc-macro DLLs, which rustc loads, keep it (as on ELF, see `elf.md`). cargo-auditable's `.dep-v0` is a loaded section too and is zeroed the same way (`rust.audit-data`, see `scrub.md`).
+
 ## Target environments (subsystems)
 
 **Detection:** the optional header's subsystem field. GUI (2) and console (3) are one environment, `windows`: the difference means nothing to the loader, and for a DLL nothing at all. Native (1) is `windows-native`, EFI applications, drivers and ROMs (10 to 13) are `efi`, and the boot application (16), Windows CE (9) and Xbox (14) have their own values. OS/2, POSIX and the rest are `unknown`.

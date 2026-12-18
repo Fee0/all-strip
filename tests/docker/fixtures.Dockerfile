@@ -31,3 +31,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends musl-tools unzi
     && curl -fsSL -o /tmp/ndk.zip "https://dl.google.com/android/repository/android-ndk-${NDK_VERSION}-linux.zip" \
     && unzip -q /tmp/ndk.zip -d /opt && rm /tmp/ndk.zip \
     && ln -s "/opt/android-ndk-${NDK_VERSION}" /opt/android-ndk
+
+# Rust for macOS, linked by zig (build.sh, section rust).
+RUN rustup target add x86_64-apple-darwin aarch64-apple-darwin && chmod -R a+rX /opt/rustup

@@ -16,6 +16,7 @@ use crate::ctx::Ctx;
 use crate::error::Result;
 use crate::go::GoPlaces;
 use crate::patcher::Patcher;
+use crate::rust::RustSections;
 
 /// One thin binary of a given format, as a strip run sees it.
 pub(crate) trait Container: Sized {
@@ -53,6 +54,12 @@ pub(crate) trait Container: Sized {
 
     /// Where the Go toolchain keeps this binary's own build ID and build info.
     fn go_places(&self, p: &Patcher) -> GoPlaces;
+
+    /// The Rust sections the loader maps (`.rustc`, `.dep-v0`), which are zeroed in place.
+    /// ELF keeps both unloaded and removes them in [`Container::rebuild`].
+    fn rust_sections(&self, _p: &Patcher) -> RustSections {
+        RustSections::default()
+    }
 
     /// Structural passes on what follows the loaded image. Returns the length of the prefix
     /// that kept its position (the validator compares it with the input).
@@ -96,9 +103,11 @@ fn run<C: Container>(data: Vec<u8>, ctx: &mut Ctx) -> Result<Stripped> {
     p.protect_code(code);
     c.in_place(&mut p, ctx)?;
     let ranges = c.readonly_ranges(&p);
-    let (idents, go) = (c.ident_ranges(&p), c.go_places(&p));
+    let (idents, go, rust) = (c.ident_ranges(&p), c.go_places(&p), c.rust_sections(&p));
+    rust.detect(ctx);
     crate::scrub::run(&mut p, ctx, &ranges, &idents)?;
     crate::go::run(&mut p, ctx, &go, &ranges)?;
+    crate::rust::run(&mut p, ctx, &rust)?;
     let preserved = c.rebuild(&mut p, ctx)?;
     c.finalize(&mut p, ctx)?;
     c.residue(ctx);

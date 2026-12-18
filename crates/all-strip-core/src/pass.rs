@@ -220,7 +220,7 @@ passes! {
         Elf,
         Safe,
         "function, variable and source file names",
-        "remove .symtab, .strtab and .symtab_shndx"
+        "remove .symtab, .strtab and .symtab_shndx (backtraces a program prints itself, such as Rust's with RUST_BACKTRACE set, then name no functions)"
     ),
     ElfDebug: (
         "elf.debug",
@@ -357,7 +357,7 @@ passes! {
         Pe,
         Tooling,
         "PDB path (often with user name), PDB GUID/age, POGO and VC feature data, REPRO hash",
-        "remove debug directory entries and zero their payloads (the CET entry is kept)"
+        "remove debug directory entries and zero their payloads (the CET entry is kept; backtraces then cannot find the PDB to name functions)"
     ),
     PeLinkerVersion: (
         "pe.linker-version",
@@ -371,7 +371,7 @@ passes! {
         Pe,
         Tooling,
         "function and file names from MinGW/GCC builds, DWARF debug info",
-        "remove the COFF symbol and string tables and MinGW .debug_* sections"
+        "remove the COFF symbol and string tables and MinGW .debug_* sections (backtraces a MinGW program prints itself then name no functions)"
     ),
     PeChecksum: (
         "pe.checksum",
@@ -421,6 +421,13 @@ passes! {
         Risky,
         "CET compatibility flag",
         "remove the EX_DLLCHARACTERISTICS debug entry (drops the CET shadow-stack opt-in)"
+    ),
+    PeRustMetadata: (
+        "pe.rust-metadata",
+        Pe,
+        Tooling,
+        "item names, source file names and crate hashes of a Rust dylib (.rustc)",
+        "zero the crate metadata of Rust dylibs in place, which only rustc reads to compile against them (proc-macro libraries keep it: rustc loads them)"
     ),
     // ---- Mach-O ----
     MachoStabs: (
@@ -545,13 +552,20 @@ passes! {
         "names of exported functions in executables",
         "remove external symbols from the symbol table of executables (dlsym, plugins that bind to the executable, and flat lookups may break)"
     ),
+    MachoRustMetadata: (
+        "macho.rust-metadata",
+        MachO,
+        Tooling,
+        "item names, source file names and crate hashes of a Rust dylib (__DATA,.rustc)",
+        "zero the crate metadata of Rust dylibs in place, which only rustc reads to compile against them (proc-macro libraries keep it: rustc loads them)"
+    ),
     // ---- cross-format ----
     ScrubPaths: (
         "scrub.paths",
         Any,
         Diagnostic,
-        "user names and directory layout in embedded source paths (panic locations, __FILE__)",
-        "overwrite home-directory prefixes and --scrub-path strings in read-only data, same length (a program that opens files under a hard-coded home path stops finding them)",
+        "user names and directory layout in embedded source paths (panic locations, __FILE__): home directories, private registry hosts, git dependency names and revisions, path dependency and OUT_DIR directories",
+        "overwrite home-directory prefixes, the build directories in front of Rust source paths (Cargo registry, git checkouts, OUT_DIR, rustup, path dependencies in a home directory; the crate directory and what follows stay) and --scrub-path strings in read-only data, same length (a program that opens files under a hard-coded home path stops finding them)",
         ScrubPathsMode
     ),
     ScrubCompilerIdent: (
@@ -567,6 +581,13 @@ passes! {
         Diagnostic,
         "exact Rust compiler commit in /rustc/<hash>/ paths",
         "replace the commit hash with zeros in read-only data"
+    ),
+    RustAuditData: (
+        "rust.audit-data",
+        Any,
+        Tooling,
+        "every crate in the build with its exact version and source kind, private ones included (cargo-auditable's .dep-v0)",
+        "remove cargo-auditable's dependency list, or zero it in place where it is loaded (PE, Mach-O); only SBOM and vulnerability scanners read it"
     ),
     GoBuildid: (
         "go.buildid",
@@ -634,7 +655,7 @@ mod tests {
                 Target::Elf => prefix == "elf",
                 Target::Pe => prefix == "pe",
                 Target::MachO => prefix == "macho",
-                Target::Any => prefix == "scrub" || prefix == "go",
+                Target::Any => matches!(prefix, "scrub" | "go" | "rust"),
             };
             assert!(ok, "pass {} has the wrong prefix for its target", p.id);
         }

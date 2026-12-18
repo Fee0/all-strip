@@ -90,7 +90,18 @@ const MAY_CHANGE: &[(&str, &[&str], &[&str])] = &[
     ),
     ("scrub.compiler-ident", &[], &["string ident"]),
     ("scrub.rustc-commit", &[], &["string rustc-commit"]),
-    ("scrub.paths", &[], &["string home-path"]),
+    (
+        "scrub.paths",
+        &[],
+        &["string home-path", "string cargo-path"],
+    ),
+    ("pe.rust-metadata", &[], &["section .rustc"]),
+    ("macho.rust-metadata", &[], &["section __DATA,.rustc"]),
+    (
+        "rust.audit-data",
+        &[],
+        &["section .dep-v0", "section __DATA,.dep-v0"],
+    ),
     ("go.buildid", &[], &["go buildid", "note Go/4"]),
     ("go.buildinfo", &[], &["go buildinfo", "go modinfo"]),
 ];
@@ -254,12 +265,25 @@ fn tag_matches(v: &mut View, tag: &str, needle: &[u8], len: Option<usize>) {
 }
 
 /// Tags what the scrubbing passes overwrite: compiler ident strings, `/rustc/<commit>/` paths
-/// and strings holding a home directory.
+/// and strings holding a home directory or one of Cargo's (registry, git checkouts, rustup's
+/// sources, a target directory's build script output).
 fn string_regions(v: &mut View) {
     tag_matches(v, "ident", b"GCC: (", None);
     tag_matches(v, "rustc-commit", b"/rustc/", Some(48));
     for home in [&b"/home/"[..], b"/Users/", b"\\Users\\"] {
         tag_matches(v, "home-path", home, None);
+    }
+    for dir in [
+        &b"/registry/src/"[..],
+        b"\\registry\\src\\",
+        b"/git/checkouts/",
+        b"\\git\\checkouts\\",
+        b"/rustlib/src/rust",
+        b"\\rustlib\\src\\rust",
+        b"/target/",
+        b"\\target\\",
+    ] {
+        tag_matches(v, "cargo-path", dir, None);
     }
 }
 

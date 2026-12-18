@@ -50,7 +50,7 @@ fn run_time_reader(elf: &Elf, p: &Patcher) -> Option<Reader> {
         .and_then(|r| p.bytes().get(r))
         .unwrap_or_default();
     let has = |needle: &[u8]| crate::bytes::contains(dynstr, needle);
-    if has(b"__rustc_proc_macro_decls_") {
+    if has(crate::rust::PROC_MACRO_DECLS) {
         return Some(Reader::ProcMacro);
     }
     // Qt 6 exports `qt_plugin_query_metadata_v2` instead.
@@ -99,17 +99,22 @@ impl Container for Image {
         self.env = env::detect(&self.elf, p);
         ctx.set_env(self.env);
         self.reader = run_time_reader(&self.elf, p);
+        // Forced section headers take every unloaded section with them.
+        let headers_forced =
+            ctx.on(PassId::ElfSectionHeaders) && ctx.forced(PassId::ElfSectionHeaders);
         if self.elf.shdrs.iter().any(|s| s.name == b".rustc") {
             ctx.toolchain(Toolchain::Rust);
-            const WHAT: &str =
-                "Rust crate metadata (.rustc: item names, source file names, crate hashes)";
-            // Forced section headers take every unloaded section with them.
-            let headers_forced =
-                ctx.on(PassId::ElfSectionHeaders) && ctx.forced(PassId::ElfSectionHeaders);
+            const WHAT: &str = crate::rust::METADATA;
             if !headers_forced && self.reader == Some(Reader::ProcMacro) {
                 ctx.residue(WHAT, "rustc loads this proc-macro library and reads it");
             } else if !headers_forced && !ctx.on(PassId::ElfRustMetadata) {
                 ctx.kept(PassId::ElfRustMetadata, WHAT, None);
+            }
+        }
+        if self.elf.shdrs.iter().any(|s| s.name == b".dep-v0") {
+            ctx.toolchain(Toolchain::Rust);
+            if !headers_forced && !ctx.on(PassId::RustAuditData) {
+                ctx.kept(PassId::RustAuditData, crate::rust::AUDIT, None);
             }
         }
     }

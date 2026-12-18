@@ -23,6 +23,7 @@ use crate::go::GoPlaces;
 use crate::pass::{PassId, Target};
 use crate::patcher::Patcher;
 use crate::pipeline::Container;
+use crate::rust::RustSections;
 use crate::toolchain::Toolchain;
 
 /// The environment the optional header's subsystem names (values from the PE format spec).
@@ -277,6 +278,27 @@ impl Container for Image {
                 .iter()
                 .find(|s| s.va != 0 && s.vsize != 0 && s.chars & !ALIGN_32 == DATA)
                 .map(|s| raw(s, s.vsize)),
+        }
+    }
+
+    /// `.rustc` and `.dep-v0`, as far as the file holds their data.
+    fn rust_sections(&self, p: &Patcher) -> RustSections {
+        let section = |name: &[u8]| {
+            self.pe
+                .sections
+                .iter()
+                .find(|s| s.name == name && s.raw_size != 0)
+                .map(|s| {
+                    span(
+                        s.raw_ptr.into(),
+                        s.raw_size.min(s.vsize.max(1)).into(),
+                        p.len(),
+                    )
+                })
+        };
+        RustSections {
+            metadata: section(b".rustc").map(|r| (PassId::PeRustMetadata, r)),
+            audit: section(b".dep-v0"),
         }
     }
 

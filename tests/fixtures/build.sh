@@ -1,9 +1,9 @@
 #!/bin/sh
 # Builds the all-strip test fixtures. Runs inside the all-strip-fixtures image as user alice:
 #   docker run --rm -u alice -v "$PWD/tests/fixtures:/fixtures" all-strip-fixtures sh /fixtures/build.sh [section...]
-# Sections: elf pe macho android musl (default: all). Outputs go to tests/fixtures/bin/{elf,pe,macho}.
+# Sections: elf pe macho android musl rust (default: all). Outputs go to tests/fixtures/bin/{elf,pe,macho}.
 set -eu
-SECTIONS=${*:-elf pe macho android musl}
+SECTIONS=${*:-elf pe macho android musl rust}
 want() { case " $SECTIONS " in *" $1 "*) return 0;; *) return 1;; esac; }
 
 W=/home/alice/work
@@ -109,6 +109,57 @@ cp "$O/elf/musl-libfix.so" "$W/musl/libfix.so"
 musl-gcc -O1 -g -o "$O/elf/musl-hello" "$S/hello.c" -L"$W/musl" -lfix \
     -Wl,-rpath,'$ORIGIN':/home/alice/work/musl
 musl-gcc -O1 -g -static -o "$O/elf/musl-static" "$S/standalone.c"
+fi
+
+if want rust; then
+echo "== Rust built the way Cargo builds it"
+# rustc options that put rdep's sources in a project directory and make its modules look like
+# Cargo's: a registry crate, a git checkout and a build script's output. $1: CARGO_HOME, $2:
+# the project directory, $3: the separator (for tr). Later mappings take precedence.
+cargo_paths() {
+    for m in "=$2/src" \
+             "/rdep/util=$1/registry/src/index.crates.io-1949cf8c6b5b557f/acme-util-0.3.1/src" \
+             "/rdep/billing=$1/git/checkouts/acme-billing-5bd6122274fc2f04/9346127/src" \
+             "/rdep/out=$2/target/release/build/rdep-0123456789abcdef/out"; do
+        printf '%s %s%s=%s ' --remap-path-prefix "$S" "${m%%=*}" "$(echo "${m#*=}" | tr / "$3")"
+    done
+}
+R="rustc -O -C strip=debuginfo"
+# ELF as a CI machine builds it (no home directory); cargo-auditable's list is unloaded there.
+$R $(cargo_paths /usr/local/cargo /build/rdep /) -o "$W/rdep" "$S/rdep.rs"
+objcopy --add-section .dep-v0="$S/rdep.dep-v0" "$W/rdep" "$O/elf/rdep"
+$R $(cargo_paths 'C:/Users/alice/.cargo' 'C:/Users/alice/work/rdep' '\\') \
+    --target x86_64-pc-windows-gnu -o "$W/rdep.exe" "$S/rdep.rs"
+cp "$W/rdep.exe" "$O/pe/"
+# Rust dylibs: .rustc holds the crate metadata. Linked against std's own dylib to stay small.
+$R -C prefer-dynamic --crate-type dylib --target x86_64-pc-windows-gnu \
+    -o "$W/rdylib.dll" "$S/rdylib.rs"
+cp "$W/rdylib.dll" "$O/pe/"
+# Mach-O: zig links, without the options it does not know.
+for arch in x86_64 aarch64; do
+    cat > "$W/zig-$arch" <<EOF
+#!/bin/sh
+skip=0
+for x in "\$@"; do
+    shift
+    if [ \$skip = 1 ]; then skip=0; continue; fi
+    case "\$x" in
+        -arch|-exported_symbols_list|-Wl,-exported_symbols_list) skip=1 ;;
+        -Wl,-exported_symbols_list,*|-mmacosx-version-min=*) ;;
+        *) set -- "\$@" "\$x" ;;
+    esac
+done
+exec zig cc -target $arch-macos "\$@"
+EOF
+    chmod +x "$W/zig-$arch"
+done
+S="$M/src"
+$R $(cargo_paths /Users/alice/.cargo /Users/alice/work/rdep /) --target aarch64-apple-darwin \
+    -C linker="$W/zig-aarch64" -o "$O/macho/rdep-aarch64" "$S/rdep.rs"
+$R -C prefer-dynamic --crate-type dylib --target x86_64-apple-darwin -C linker="$W/zig-x86_64" \
+    -o "$W/librdylib.dylib" "$S/rdylib.rs"
+cp "$W/librdylib.dylib" "$O/macho/librdylib-x86_64.dylib"
+S="$W/src"
 fi
 
 rm -rf "$W"

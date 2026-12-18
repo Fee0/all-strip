@@ -27,6 +27,7 @@ mod patcher;
 mod pe;
 mod pipeline;
 mod report;
+mod rust;
 mod scrub;
 mod toolchain;
 mod validate;

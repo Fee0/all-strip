@@ -1,5 +1,6 @@
-//! Same-length string scrubbing in read-only data: compiler idents, Rust compiler commit hashes
-//! and home-directory or user-given path prefixes.
+//! Same-length string scrubbing in read-only data: compiler idents, Rust compiler commit hashes,
+//! home-directory or user-given path prefixes, and the build directories in front of Rust source
+//! paths.
 //!
 //! Only bytes inside the given ranges (read-only data sections) are touched, and every
 //! replacement has the length of what it replaces, so no offset anywhere changes.
@@ -11,6 +12,7 @@ use crate::ctx::Ctx;
 use crate::error::Result;
 use crate::pass::{PassId, ScrubPathsMode};
 use crate::patcher::Patcher;
+use crate::toolchain::Toolchain;
 
 /// `ranges` come from the parsed models, which keep them inside the file. `idents` are the
 /// sections where a linker collects compiler ident strings into loaded data (MinGW's `.rdata`).
@@ -285,13 +287,225 @@ fn home_prefixes(p: &Patcher, ranges: &[Range<usize>]) -> Vec<Home> {
     out
 }
 
+/// A byte of a path component or separator, as Cargo and rustc write source paths (no spaces:
+/// a run of them is message text).
+fn path_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'+' | b'~' | b'@' | b'/' | b'\\')
+}
+
+fn is_sep(b: u8) -> bool {
+    b == b'/' || b == b'\\'
+}
+
+fn is_hex(s: &[u8]) -> bool {
+    !s.is_empty() && s.iter().all(u8::is_ascii_hexdigit)
+}
+
+/// `<name>-<16 hex digits>`: Cargo's registry index, git checkout and build script directories.
+fn hashed_dir(s: &[u8]) -> bool {
+    s.len() > 17 && s[s.len() - 17] == b'-' && is_hex(&s[s.len() - 16..])
+}
+
+/// The components of the path in `d[start..end]` with their offsets.
+fn components(d: &[u8], start: usize, end: usize) -> Vec<(usize, &[u8])> {
+    let mut out = Vec::new();
+    let mut at = start;
+    for (i, &b) in d[start..end].iter().enumerate() {
+        if is_sep(b) {
+            if start + i > at {
+                out.push((at, &d[at..start + i]));
+            }
+            at = start + i + 1;
+        }
+    }
+    if end > at {
+        out.push((at, &d[at..end]));
+    }
+    out
+}
+
+/// Where Cargo and rustup put sources: `…/registry/src/<index>-<hash>/`, `…/git/checkouts/
+/// <repo>-<hash>/`, `…/lib/rustlib/src/rust/`, and build script output `…/build/<package>-
+/// <hash>/out/`. Each holds only absolute paths. Returns the offset of a separator inside one.
+fn cargo_anchors(d: &[u8], r: &Range<usize>) -> Vec<usize> {
+    let comp = |at: usize| -> &[u8] {
+        let n = d[at..r.end]
+            .iter()
+            .take_while(|&&b| path_char(b) && !is_sep(b))
+            .count();
+        &d[at..at + n]
+    };
+    // The component after the one that ends at `at` (a separator), if a separator follows it.
+    let next = |at: usize| -> Option<(usize, &[u8])> {
+        let c = comp(at + 1);
+        let end = at + 1 + c.len();
+        (!c.is_empty() && end < r.end && is_sep(d[end])).then_some((end, c))
+    };
+    let mut out = Vec::new();
+    for (name, check) in [
+        (&b"registry"[..], 0),
+        (b"checkouts", 1),
+        (b"rustlib", 2),
+        (b"build", 3),
+    ] {
+        for at in find_all(&d[r.clone()], name)
+            .into_iter()
+            .map(|i| r.start + i)
+        {
+            let end = at + name.len();
+            if at == r.start || !is_sep(d[at - 1]) || end >= r.end || !is_sep(d[end]) {
+                continue;
+            }
+            let ok = match check {
+                0 => next(end).is_some_and(|(e, c)| {
+                    c == b"src" && next(e).is_some_and(|(_, c)| hashed_dir(c))
+                }),
+                1 => {
+                    next(end).is_some_and(|(_, c)| hashed_dir(c))
+                        && d[r.start..at - 1].ends_with(b"git")
+                }
+                2 => next(end).is_some_and(|(e, c)| {
+                    c == b"src" && next(e).is_some_and(|(_, c)| c == b"rust")
+                }),
+                _ => next(end).is_some_and(|(e, c)| {
+                    hashed_dir(c) && next(e).is_some_and(|(_, c)| c == b"out")
+                }),
+            };
+            if ok {
+                out.push(at - 1);
+            }
+        }
+    }
+    out
+}
+
+/// The start of the absolute path that holds the separator at `sep`, and whether it starts
+/// with a drive letter. Strings are packed without terminators, so the text in front may run
+/// into it: a drive letter, the end of an earlier `.rs` path or the first `/` marks the start.
+fn path_start(d: &[u8], r: &Range<usize>, sep: usize) -> Option<(usize, bool)> {
+    let mut k = sep;
+    while k > r.start && path_char(d[k - 1]) {
+        k -= 1;
+    }
+    if k >= r.start + 2 && d[k - 1] == b':' && d[k - 2].is_ascii_alphabetic() && is_sep(d[k]) {
+        return Some((k - 2, true));
+    }
+    // After an earlier path that ends in `.rs` (Windows paths start at their drive letter).
+    if let Some(i) = d[k..sep]
+        .windows(4)
+        .rposition(|w| w[..3] == *b".rs" && is_sep(w[3]))
+    {
+        k += i + 3;
+    }
+    let first = d[k..=sep].iter().position(|&b| b == b'/')?;
+    Some((k + first, false))
+}
+
+/// The end of the Rust source path that starts at `start`: just after the first `.rs`, which
+/// the packed string after it may follow directly. None for any other file.
+fn rs_end(d: &[u8], r: &Range<usize>, start: usize) -> Option<usize> {
+    let mut at = start;
+    while at < r.end
+        && at - start < 4096
+        && (path_char(d[at]) || (at == start + 1 && d[at] == b':'))
+    {
+        if d[at..].starts_with(b".rs") && at > start {
+            return Some(at + 3);
+        }
+        at += 1;
+    }
+    None
+}
+
+/// The build directories in front of Rust source paths, as (range to overwrite, separator):
+/// everything before the crate directory (the one that holds `src`, or the file itself
+/// without one). A git revision in front of `src` goes too, and a drive letter stays.
+/// Paths start at a home-directory prefix or hold one of Cargo's directories
+/// ([`cargo_anchors`]); `/rustc/<hash>/` paths are `scrub.rustc-commit`'s.
+fn rust_build_dirs(p: &Patcher, ranges: &[Range<usize>]) -> Vec<(Range<usize>, u8)> {
+    let d = p.bytes();
+    let mut starts: Vec<(usize, bool)> = home_prefixes(p, ranges)
+        .into_iter()
+        .filter(|h| h.w == 1)
+        .map(|h| (h.start, h.drive))
+        .collect();
+    for r in ranges {
+        starts.extend(
+            cargo_anchors(d, r)
+                .into_iter()
+                .filter_map(|sep| path_start(d, r, sep)),
+        );
+    }
+    starts.sort();
+    starts.dedup();
+    let mut out: Vec<(Range<usize>, u8)> = Vec::new();
+    for (start, drive) in starts {
+        let Some(r) = ranges.iter().find(|r| r.contains(&start)) else {
+            continue;
+        };
+        if d[start..].starts_with(b"/rustc/") || out.last().is_some_and(|(o, _)| o.end > start) {
+            continue;
+        }
+        let Some(end) = rs_end(d, r, start) else {
+            continue;
+        };
+        let comps = components(d, start + if drive { 2 } else { 0 }, end);
+        if comps.len() < 3 {
+            continue;
+        }
+        let last = comps.len() - 1;
+        let keep = match comps[..last].iter().rposition(|(_, c)| *c == b"src") {
+            Some(j)
+                if j >= 2 && (7..=40).contains(&comps[j - 1].1.len()) && is_hex(comps[j - 1].1) =>
+            {
+                j
+            }
+            Some(j) if j >= 1 => j - 1,
+            _ => last,
+        };
+        let from = start + if drive { 2 } else { 0 };
+        let to = comps[keep].0;
+        let sep = d[from..to]
+            .iter()
+            .copied()
+            .find(|&b| is_sep(b))
+            .unwrap_or(b'/');
+        if to > from && !d[from..to].iter().all(|&b| b == sep) {
+            out.push((from..to, sep));
+        }
+    }
+    out
+}
+
 fn paths(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> {
+    let rust = ctx.has_toolchain(Toolchain::Rust);
     if !ctx.on(PassId::ScrubPaths) {
-        let homes = home_prefixes(p, ranges);
-        if !homes.is_empty() {
+        let dirs = if rust {
+            rust_build_dirs(p, ranges)
+        } else {
+            Vec::new()
+        };
+        // Counted once: as a Rust source path when one starts with it (after a drive letter).
+        let homes = home_prefixes(p, ranges)
+            .into_iter()
+            .filter(|h| {
+                !dirs
+                    .iter()
+                    .any(|(r, _)| r.start <= h.start + 2 && h.start < r.end)
+            })
+            .count();
+        let dirs = dirs.len();
+        let mut what = Vec::new();
+        if homes > 0 {
+            what.push(format!("{homes} home-directory paths in read-only data (panic locations, __FILE__, Go file names)"));
+        }
+        if dirs > 0 {
+            what.push(format!("{dirs} Rust source paths with the directories they were built in (home directory, Cargo registry and git checkouts, OUT_DIR, rustup)"));
+        }
+        if !what.is_empty() {
             ctx.kept(
                 PassId::ScrubPaths,
-                format!("{} home-directory paths in read-only data (panic locations, __FILE__, Go file names)", homes.len()),
+                what.join("; "),
                 Some("may change error messages"),
             );
         }
@@ -322,8 +536,16 @@ fn paths(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> 
         count += matched;
         ctx.scrub_matched(&sp.from, matched);
     }
+    let mut dirs = 0;
     if ctx.mode::<ScrubPathsMode>() == ScrubPathsMode::Auto {
-        // Recomputed: explicit replacements may have covered some. The drive letter stays.
+        // Recomputed after each step: explicit replacements may have covered some.
+        if rust {
+            for (r, sep) in rust_build_dirs(p, ranges) {
+                n += p.fill(r, sep)?;
+                dirs += 1;
+            }
+        }
+        // The drive letter stays.
         for h in home_prefixes(p, ranges) {
             let skip = if h.drive { 2 } else { 0 };
             let fill = widen(&vec![h.sep; h.units - skip], h.w);
@@ -331,11 +553,14 @@ fn paths(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> 
             count += 1;
         }
     }
-    ctx.change(
-        PassId::ScrubPaths,
-        format!("scrubbed {count} path prefixes"),
-        n,
-    );
+    let what = match (count, dirs) {
+        (c, 0) => format!("scrubbed {c} path prefixes"),
+        (0, d) => format!("scrubbed the build directories of {d} Rust source paths"),
+        (c, d) => {
+            format!("scrubbed {c} path prefixes and the build directories of {d} Rust source paths")
+        }
+    };
+    ctx.change(PassId::ScrubPaths, what, n);
     Ok(())
 }
 
@@ -392,6 +617,80 @@ mod tests {
             b"/home/John Smith/x",
         ] {
             assert!(matches(s).is_empty(), "{}", String::from_utf8_lossy(s));
+        }
+    }
+
+    /// `s` with the build directories of its Rust source paths filled.
+    fn rust_scrub(s: &str) -> String {
+        let p = Patcher::new(s.as_bytes().to_vec(), Endian::Little);
+        let mut out = s.as_bytes().to_vec();
+        for (r, sep) in rust_build_dirs(&p, &[0..s.len()]) {
+            out[r].fill(sep);
+        }
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn rust_source_paths() {
+        // (kept in front, filled with `sep`, kept behind)
+        for (front, gone, rest, sep) in [
+            // Registry: the crate and its version stay.
+            (
+                "",
+                "/home/alice/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/",
+                "regex-1.0.0/src/lib.rs",
+                "/",
+            ),
+            // A git checkout outside any home directory: repository and revision go.
+            (
+                "",
+                "/usr/local/cargo/git/checkouts/acme-billing-5bd6122274fc2f04/9346127/",
+                "src/lib.rs",
+                "/",
+            ),
+            // Build script output.
+            (
+                "",
+                "/build/acme/target/release/build/acme-1234567890abcdef/out/",
+                "gen.rs",
+                "/",
+            ),
+            // A path dependency in a home directory.
+            ("", "/home/alice/work/", "auth/src/lib.rs", "/"),
+            // rustup's std sources with mixed separators: the drive letter stays.
+            (
+                "C:",
+                r"\Users\bob\.rustup\toolchains\stable-x86_64-pc-windows-msvc\lib/rustlib/src/rust\library\",
+                r"std\src\x.rs",
+                r"\",
+            ),
+            // Packed without separators behind another panic location or message.
+            (
+                "nfa.rsmultiplelib.rs",
+                "/home/alice/p/",
+                "a/src/main.rs",
+                "/",
+            ),
+            (
+                "failsC:",
+                r"\Users\bob\.cargo\registry\src\idx-0123456789abcdef\",
+                r"anyhow-1.0.0\src\lib.rs",
+                r"\",
+            ),
+        ] {
+            let from = format!("{front}{gone}{rest}");
+            let to = format!("{front}{}{rest}", sep.repeat(gone.len()));
+            assert_eq!(rust_scrub(&from), to, "{from}");
+        }
+        // Workspace members, the standard library's own paths and other files stay.
+        for s in [
+            "src/main.rs",
+            "crates/a/foo/src/lib.rs",
+            "/rustc/90b35a6239c3d8bdabc530a6a0816f7ff89a0aaf/library/std/src/x.rs",
+            "/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/regex-1.0.0/README.md",
+            "/opt/app/src/main.rs",
+        ] {
+            assert_eq!(rust_scrub(s), s);
         }
     }
 

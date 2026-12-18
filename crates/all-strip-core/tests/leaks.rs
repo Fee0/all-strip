@@ -25,6 +25,8 @@ const SURVIVORS: &[(&str, &str, &str, &str)] = &[(
 const CLEAN_INPUTS: &[&str] = &[
     "elf/libinit.so",
     "elf/libinterp.so",
+    // Built the way CI builds (/usr/local/cargo, /build).
+    "elf/rdep",
     "pe/standalone-stripped.exe",
 ];
 

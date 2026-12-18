@@ -54,6 +54,8 @@ fn classify(name: &[u8], sh_type: u32) -> PassId {
         PassId::ElfPackageNote
     } else if name == b".rustc" {
         PassId::ElfRustMetadata
+    } else if name == b".dep-v0" {
+        PassId::RustAuditData
     } else {
         PassId::ElfOtherNonalloc
     }
@@ -352,6 +354,14 @@ impl SectionPlan {
             {
                 Some((
                     ".rustc stays (elf.rust-metadata is off), and rustc finds it through them"
+                        .into(),
+                    FORCE,
+                ))
+            } else if !cfg.on(PassId::RustAuditData)
+                && elf.shdrs.iter().any(|s| s.name == b".dep-v0" && !s.alloc())
+            {
+                Some((
+                    ".dep-v0 stays (rust.audit-data is off), and the tools that read it find it through them"
                         .into(),
                     FORCE,
                 ))

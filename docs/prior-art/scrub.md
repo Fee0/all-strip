@@ -22,12 +22,20 @@ Sources read before implementing (December 2026):
   - Same-length replacement can still change what a program does with a path it reads at run time (a GOROOT or a data directory compiled in), which is one more reason the pass is off by default.
   - User-given `--scrub-path FROM=TO`.
 - **Separator filler:** the replacement is padded with path separators, not a fill letter. `/home/alice/work/x.c` becomes `////////////work/x.c`, which still reads as a path and normalises to `/work/x.c`.
+- **Rust build directories:** panic locations of dependencies are absolute paths into Cargo's directories, often outside any home directory (CI builds use `/usr/local/cargo`): `$CARGO_HOME/registry/src/<index>-<hash>/<crate>-<version>/src/…` (the index names a private registry's host), `$CARGO_HOME/git/checkouts/<repo>-<hash>/<revision>/src/…`, a build script's `…/target/<profile>/build/<package>-<hash>/out/…`, and with rust-src installed (MSVC) rustup's `…/toolchains/<toolchain>/lib/rustlib/src/rust/library/…`. Workspace members are relative and stay. In binaries all-strip knows are Rust, such a path, and any `.rs` path in a home directory (a path dependency), loses everything in front of the crate directory: the component that holds the last `src`, the file name without one. A git revision in front of `src` goes too. So `…/registry/src/index.crates.io-…/regex-1.11.1/src/lib.rs` keeps `regex-1.11.1/src/lib.rs`. rustc packs these strings without separators or NULs (`lib.rs/home/…`, `failsC:\Users\…`), so a path starts at a drive letter, after an earlier `.rs` path or at the first `/`, and ends just after its first `.rs`. All of this is unit-tested in `scrub.rs` and checked on `rdep`, which `build.sh` builds with `--remap-path-prefix` mapping its modules to these directories, for ELF, PE and Mach-O.
+- **Build-time alternatives:** `--remap-path-prefix` (stable) covers all of this when given for `$CARGO_HOME` and the project. `trim-paths` (the Cargo profile option) and `-Zlocation-detail=none` still need nightly with Rust 1.93.
 - **Off by default (diagnostic):** the program prints these strings in panic messages, `assert` output and Go stack traces.
 
 ## Rust compiler commit (`scrub.rustc-commit`)
 
 - **What it covers:** standard library panic locations carry `/rustc/<40-hex commit>/library/…`. `trim-paths` and `--remap-path-prefix` only cover paths of the crate being built, not this sysroot prefix.
 - **What all-strip does:** the commit is overwritten with `0`s and the slashes kept. Windows builds of rustc write `/rustc/<commit>\library\…`, which is matched too.
+
+## cargo-auditable dependency list (`rust.audit-data`)
+
+- **The data:** `cargo auditable build` adds `.dep-v0`, zlib-compressed JSON with every package in the build: name, exact version, source kind (`crates.io`, `git`, `local`, `registry`) and the dependency graph. Private crates are listed too. Only SBOM tools and vulnerability scanners read it (`cargo audit bin`, syft, trivy, grype); the program never does.
+- **Where it is:** on ELF an unloaded section, which goes with the rebuilt tail, and the section headers with it. On PE (`.dep-v0`, initialized read-only data) and Mach-O (`__DATA,.dep-v0`) it is loaded, so all-strip zeroes it in place and keeps the section.
+- **Default on (tooling):** removing it is the point for a binary not meant to be audited by others. Off, it stays whole with the ELF section headers the tools find it through, and is reported.
 
 ## Compiler ident (`scrub.compiler-ident`)
 

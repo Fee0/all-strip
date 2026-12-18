@@ -27,13 +27,14 @@ fn home_paths_are_scrubbed_in_place() {
             !contains(&out, b"/home/alice/") && !contains(&out, b"/Users/alice/"),
             "{f}: home path left"
         );
-        // Off by default, but reported as residue.
+        // Off by default, but reported as residue (in Rust binaries as source paths).
         let (_, report) = strip_with(&input, &preset(Preset::Default));
         assert!(
             report
                 .residue
                 .iter()
-                .any(|r| r.what.contains("home-directory paths")),
+                .any(|r| r.what.contains("home-directory paths")
+                    || r.what.contains("Rust source paths")),
             "{f}: no residue entry"
         );
     }

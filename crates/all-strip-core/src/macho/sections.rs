@@ -9,6 +9,7 @@ use crate::error::Result;
 use crate::go::GoPlaces;
 use crate::pass::PassId;
 use crate::patcher::Patcher;
+use crate::rust::RustSections;
 
 /// `macho.dwarf` and `macho.bitcode`.
 pub(super) fn dwarf_and_bitcode(p: &mut Patcher, ctx: &mut Ctx, segs: &[Segment]) -> Result<()> {
@@ -66,6 +67,20 @@ pub(super) fn go_places(segs: &[Segment]) -> GoPlaces {
         notes: Vec::new(),
         text: section(b"__text").map(|r| r.start..r.end.min(r.start + crate::go::BUILDID_TEXT)),
         data: section(b"__go_buildinfo"),
+    }
+}
+
+/// `__DATA,.rustc` and `__DATA,.dep-v0` (found by section name in any segment).
+pub(super) fn rust_sections(segs: &[Segment]) -> RustSections {
+    let section = |name: &[u8]| {
+        segs.iter()
+            .flat_map(|s| s.sections.iter())
+            .find(|s| s.sectname == name && !s.is_zerofill() && !s.data.is_empty())
+            .map(|s| s.data.clone())
+    };
+    RustSections {
+        metadata: section(b".rustc").map(|r| (PassId::MachoRustMetadata, r)),
+        audit: section(b".dep-v0"),
     }
 }
 

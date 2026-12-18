@@ -60,6 +60,7 @@ LIEF (Binary.cpp) removes a symbol only when no binding names it; nothing it doe
 
 - **`__DWARF` (Go and other non-Apple linkers) and `__LLVM` (bitcode):** zeroed in place.
 - **dSYM and debug map:** Apple's toolchain keeps DWARF in the `.o` files the debug map points to, so removing the STABs is what cuts that link.
+- **Rust crate metadata (`macho.rust-metadata`):** a Rust dylib keeps it in `__DATA,.rustc`, which is mapped, so it is zeroed in place. Only rustc reads it, to compile against the library; proc-macros, which rustc loads, keep it (as on ELF, see `elf.md`). cargo-auditable's `__DATA,.dep-v0` is zeroed the same way (`rust.audit-data`, see `scrub.md`).
 
 ## Fat files
 

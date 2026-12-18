@@ -12,6 +12,7 @@ elf/standalone-i686        none
 elf/standalone-ppc64be     none
 elf/standalone-aarch64     none
 elf/rhello                 linux-x86_64
+elf/rdep                   linux-x86_64
 elf/gohello                linux-x86_64
 elf/libinterp.so           none
 elf/librdylib.so           none
@@ -31,6 +32,8 @@ pe/standalone-stripped.exe windows-x86_64
 pe/standalone-i686.exe     windows-x86_64
 pe/hello-ver.exe           windows-x86_64
 pe/rhello.exe              windows-x86_64
+pe/rdep.exe                windows-x86_64
+pe/rdylib.dll              none
 pe/gohello.exe             windows-x86_64
 pe/standalone-signed.exe   windows-x86_64
 pe/standalone-overlay.exe  windows-x86_64
@@ -46,3 +49,5 @@ macho/exc-aarch64          macos-aarch64
 macho/standalone-fat       macos-any
 macho/gohello-x86_64       macos-x86_64
 macho/gohello-arm64        macos-aarch64
+macho/rdep-aarch64         macos-aarch64
+macho/librdylib-x86_64.dylib none

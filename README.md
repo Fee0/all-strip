@@ -107,7 +107,7 @@ Passes also decline on their own when they would break the binary at hand. For e
 
 | Pass | Tier | Default | What it removes | What the data reveals |
 |---|---|---|---|---|
-| `elf.symtab` | safe | on | Remove .symtab, .strtab and .symtab_shndx. | Function, variable and source file names |
+| `elf.symtab` | safe | on | Remove .symtab, .strtab and .symtab_shndx (backtraces a program prints itself, such as Rust's with RUST_BACKTRACE set, then name no functions). | Function, variable and source file names |
 | `elf.debug` | safe | on | Remove DWARF (.debug_*, .zdebug_*), .gdb_index and stabs sections. | Source paths, compiler flags, type and variable names |
 | `elf.comment` | safe | on | Remove .comment. | Compiler and linker name and exact version |
 | `elf.debuglink` | tooling | on | Remove .gnu_debuglink and .gnu_debugaltlink. | Separate debug file name and CRC, dwz file build-id |
@@ -131,9 +131,9 @@ Passes also decline on their own when they would break the binary at hand. For e
 | `pe.dos-stub` | safe | on | Replace a linker's DOS header and stub with Microsoft's (e_lfanew, reserved words and any other data there kept). | Linker family via a custom or non-standard DOS stub |
 | `pe.timestamp` | tooling | on | Replace the COFF TimeDateStamp (a hash of the output keeps DLL bound-import checks meaningful). Modes: `hash`, `zero` (default `hash`). | Build time in the COFF header |
 | `pe.dir-timestamps` | safe | on | Zero the timestamps in those directories. | Build time in export, resource, debug, load-config and delay-import structures |
-| `pe.debug-directory` | tooling | on | Remove debug directory entries and zero their payloads (the CET entry is kept). | PDB path (often with user name), PDB GUID/age, POGO and VC feature data, REPRO hash |
+| `pe.debug-directory` | tooling | on | Remove debug directory entries and zero their payloads (the CET entry is kept; backtraces then cannot find the PDB to name functions). | PDB path (often with user name), PDB GUID/age, POGO and VC feature data, REPRO hash |
 | `pe.linker-version` | safe | on | Set the linker version to 14.0 (0.0 breaks Authenticode on Windows 7). | Linker family and version |
-| `pe.coff-symbols` | tooling | on | Remove the COFF symbol and string tables and MinGW .debug_* sections. | Function and file names from MinGW/GCC builds, DWARF debug info |
+| `pe.coff-symbols` | tooling | on | Remove the COFF symbol and string tables and MinGW .debug_* sections (backtraces a MinGW program prints itself then name no functions). | Function and file names from MinGW/GCC builds, DWARF debug info |
 | `pe.checksum` | safe | on | Recompute the optional-header checksum (only when it was non-zero, unless forced). | A stale checksum shows the file was edited after linking |
 | `pe.image-base` | tooling | on | Rebase ASLR DLLs off the standard base to it (0x180000000, or 0x10000000 below 4 GB) by applying their base relocations. | DLL image base chosen by GNU ld from a hash of the output path (which names the build directory) |
 | `pe.authenticode` | risky | off | Remove the Authenticode certificate table (the file becomes unsigned). | Signer identity, certificate chain and signing time |
@@ -141,6 +141,7 @@ Passes also decline on their own when they would break the binary at hand. For e
 | `pe.overlay` | risky | off | Truncate the overlay (breaks self-extracting installers). | Data appended after the image (installer payloads, debug data) |
 | `pe.image-version` | safe | on | Zero the image version in the optional header. | User-set image version |
 | `pe.cet-debug-entry` | risky | off | Remove the EX_DLLCHARACTERISTICS debug entry (drops the CET shadow-stack opt-in). | CET compatibility flag |
+| `pe.rust-metadata` | tooling | on | Zero the crate metadata of Rust dylibs in place, which only rustc reads to compile against them (proc-macro libraries keep it: rustc loads them). | Item names, source file names and crate hashes of a Rust dylib (.rustc) |
 
 #### Mach-O
 
@@ -163,14 +164,16 @@ Passes also decline on their own when they would break the binary at hand. For e
 | `macho.install-name` | risky | off | Rewrite an absolute LC_ID_DYLIB outside the system directories to @rpath/ plus the file name (dyld also matches load requests against it, so an image that asks for the old name may stop finding the loaded library; programs linked later need a matching rpath). | Build directory and user name in a dylib's install name (copied into every program linked against it) |
 | `macho.dylib-paths` | risky | off | Rewrite dependency paths in a home directory to @rpath/ or @loader_path/ plus the file name (dyld then looks there instead). Modes: `rpath`, `loader-path` (default `rpath`). | Build directories and user names in the paths of linked dylibs |
 | `macho.exported-symbols` | risky | off | Remove external symbols from the symbol table of executables (dlsym, plugins that bind to the executable, and flat lookups may break). | Names of exported functions in executables |
+| `macho.rust-metadata` | tooling | on | Zero the crate metadata of Rust dylibs in place, which only rustc reads to compile against them (proc-macro libraries keep it: rustc loads them). | Item names, source file names and crate hashes of a Rust dylib (__DATA,.rustc) |
 
 #### All formats
 
 | Pass | Tier | Default | What it removes | What the data reveals |
 |---|---|---|---|---|
-| `scrub.paths` | diagnostic | off | Overwrite home-directory prefixes and --scrub-path strings in read-only data, same length (a program that opens files under a hard-coded home path stops finding them). Modes: `auto`, `explicit` (default `auto`). | User names and directory layout in embedded source paths (panic locations, __FILE__) |
+| `scrub.paths` | diagnostic | off | Overwrite home-directory prefixes, the build directories in front of Rust source paths (Cargo registry, git checkouts, OUT_DIR, rustup, path dependencies in a home directory; the crate directory and what follows stay) and --scrub-path strings in read-only data, same length (a program that opens files under a hard-coded home path stops finding them). Modes: `auto`, `explicit` (default `auto`). | User names and directory layout in embedded source paths (panic locations, __FILE__): home directories, private registry hosts, git dependency names and revisions, path dependency and OUT_DIR directories |
 | `scrub.compiler-ident` | tooling | on | Zero the unreferenced compiler ident strings in read-only data. | Exact GCC version (`GCC: (GNU) 13.2.0` ident strings MinGW links into .rdata) |
 | `scrub.rustc-commit` | diagnostic | off | Replace the commit hash with zeros in read-only data. | Exact Rust compiler commit in /rustc/<hash>/ paths |
+| `rust.audit-data` | tooling | on | Remove cargo-auditable's dependency list, or zero it in place where it is loaded (PE, Mach-O); only SBOM and vulnerability scanners read it. | Every crate in the build with its exact version and source kind, private ones included (cargo-auditable's .dep-v0) |
 | `go.buildid` | tooling | on | Overwrite the Go build ID string and note in place. | Go build ID (action and content hashes of the build) |
 | `go.buildinfo` | diagnostic | off | Blank the module info in place (runtime/debug.ReadBuildInfo returns an empty result). | Go main module path, every dependency and version, VCS revision, build flags |
 <!-- passes:end -->
