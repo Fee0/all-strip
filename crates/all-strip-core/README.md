@@ -4,7 +4,7 @@
 [![docs.rs](https://img.shields.io/docsrs/all-strip-core)](https://docs.rs/all-strip-core)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
-**Remove metadata from ELF, PE and Mach-O binaries without changing how they run.**
+**Remove metadata from ELF, PE, Mach-O and WebAssembly binaries without changing how they run.**
 
 This is the library behind [`astrip`](https://crates.io/crates/astrip). It removes what `strip` leaves behind: build paths, user names, toolchain versions, timestamps and unique build IDs, as well as symbols and debug information. Every output is verified before it is returned, and a report lists what changed, what was skipped and what metadata remains.
 

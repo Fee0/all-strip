@@ -12,8 +12,8 @@ use crate::config_file::ConfigFile;
 #[command(
     name = "astrip",
     version,
-    about = "Strip metadata from ELF, PE and Mach-O binaries without changing how they run",
-    long_about = "Strip metadata from ELF, PE and Mach-O binaries without changing how they run.\n\n\
+    about = "Strip metadata from ELF, PE, Mach-O and WebAssembly binaries without changing how they run",
+    long_about = "Strip metadata from ELF, PE, Mach-O and WebAssembly binaries without changing how they run.\n\n\
 Every removal is a pass with its own switch (see --list-passes). Passes are grouped in tiers:\n  \
 safe        nothing reads the data\n  \
 tooling     only debuggers, crash reporters, profilers or linkers notice\n  \
@@ -21,7 +21,7 @@ diagnostic  text the program prints may change (panic locations, version output)
 risky       may change behaviour or weaken hardening for some programs\n\n\
 The default preset runs safe and tooling passes. A pass still declines where it would break the \
 given binary unless it is forced with --force. -e, -d, --force and --scrub-path apply in the order \
-given. Files are modified in place unless --output is given. A directory stands for every file below it; those that are not ELF, PE or Mach-O executables or libraries are skipped.",
+given. Files are modified in place unless --output is given. A directory stands for every file below it; those that are not ELF, PE or Mach-O executables or libraries or WebAssembly modules are skipped.",
     after_help = "Examples:\n  \
 astrip app                          strip with the default preset, in place\n  \
 astrip -n --preset max app          show everything that could be removed, change nothing\n  \
@@ -92,8 +92,8 @@ pub struct Cli {
     #[arg(long, conflicts_with_all = ["files", "output", "dry_run"])]
     pub print_config: bool,
 
-    /// Skip named files that are not ELF, PE or Mach-O executables or libraries instead of
-    /// failing on them, as is always done for files found in a directory.
+    /// Skip named files that are not ELF, PE or Mach-O executables or libraries or WebAssembly
+    /// modules instead of failing on them, as is always done for files found in a directory.
     #[arg(long)]
     pub skip_unsupported: bool,
 

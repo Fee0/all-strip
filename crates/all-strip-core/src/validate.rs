@@ -3,7 +3,9 @@
 //! Two independent checks run before any output is returned:
 //! 1. Every byte in the part of the file that keeps its position (the loaded image) must equal
 //!    the input, except inside ranges that a pass recorded as a deliberate in-place edit.
-//! 2. The output must parse with the `object` crate, an independent parser.
+//! 2. The output must parse with the `object` crate, an independent parser (WebAssembly, which
+//!    `object` reads only with a feature all-strip leaves off, is re-read section by section and
+//!    compared with the input in the format's own check).
 
 use std::ops::Range;
 
@@ -74,6 +76,8 @@ pub(crate) fn check_parses(out: &[u8], format: Format) -> Result<()> {
                 object::File::parse(s).map_err(fail)?;
             }
         }
+        // Re-read and compared with the input by `wasm::Module::check_output`.
+        Format::Wasm => {}
         _ => {
             object::File::parse(out).map_err(fail)?;
         }

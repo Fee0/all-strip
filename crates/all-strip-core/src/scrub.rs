@@ -221,13 +221,24 @@ fn widen(s: &[u8], w: usize) -> Vec<u8> {
     s.iter().flat_map(|&b| [b, 0].into_iter().take(w)).collect()
 }
 
+/// The name at `at` (letters, digits, `.`, `_`, `-`, and spaces if `windows`), up to `max` units.
+fn name_until(d: &[u8], at: usize, w: usize, windows: bool, max: usize) -> Vec<u8> {
+    (0..=max)
+        .map_while(|i| unit(d, at + i * w, w).filter(|&b| user_char(b, windows)))
+        .collect()
+}
+
+/// [`name_until`] 64 units, if `sep` ends the name.
+fn name_at(d: &[u8], at: usize, w: usize, sep: u8, windows: bool) -> Option<Vec<u8>> {
+    let name = name_until(d, at, w, windows, 64);
+    let n = name.len();
+    (n > 0 && n <= 64 && unit(d, at + n * w, w) == Some(sep)).then_some(name)
+}
+
 /// The length in units of the account name at `at` (what follows `/home/` or `/Users/`), if it
 /// is one and `sep` ends it. Windows profile names may hold spaces and compare without case.
 fn user_name_len(d: &[u8], at: usize, w: usize, sep: u8, windows: bool) -> Option<usize> {
-    let name: Vec<u8> = (0..=64)
-        .map_while(|i| unit(d, at + i * w, w).filter(|&b| user_char(b, windows)))
-        .collect();
-    let n = name.len();
+    let name = name_at(d, at, w, sep, windows)?;
     let shared = NOT_USERS.iter().any(|u| {
         if windows {
             u.eq_ignore_ascii_case(&name)
@@ -235,7 +246,45 @@ fn user_name_len(d: &[u8], at: usize, w: usize, sep: u8, windows: bool) -> Optio
             *u == name.as_slice()
         }
     });
-    (n > 0 && n <= 64 && unit(d, at + n * w, w) == Some(sep) && !shared).then_some(n)
+    (!shared).then_some(name.len())
+}
+
+/// `<repo>/<repo>/` at `at`, the same name twice (of up to 100 units, as GitHub allows), as
+/// GitHub Actions lays out a checkout: its length in units. The repeated name marks where the
+/// path ends; either separator may follow it (`D:\a\acme\acme/assets`, joined by the program),
+/// or nothing, where the checkout itself is named (`/__w/acme/acme`, then no path character).
+fn twin_dirs(d: &[u8], at: usize, w: usize, sep: u8) -> Option<usize> {
+    const MAX: usize = 100;
+    let a = name_until(d, at, w, false, MAX);
+    if a.is_empty() || a.len() > MAX || unit(d, at + a.len() * w, w) != Some(sep) {
+        return None;
+    }
+    let next = at + (a.len() + 1) * w;
+    if name_until(d, next, w, false, MAX) != a {
+        return None;
+    }
+    match unit(d, next + a.len() * w, w) {
+        Some(b) if b == sep || b == b'/' => Some(2 * (a.len() + 1)),
+        Some(b) if path_char(b) || b == b':' => None,
+        _ => Some(2 * a.len() + 1),
+    }
+}
+
+/// A runner's checkout in its home directory, at `at`: `work/<repo>/<repo>/` (GitHub's hosted
+/// runners), `_work/…` or `actions-runner/_work/…` (self-hosted ones). Its length in units.
+fn runner_checkout(d: &[u8], at: usize, w: usize, sep: u8) -> Option<usize> {
+    [&b"work/"[..], b"_work/", b"actions-runner/_work/"]
+        .iter()
+        .find_map(|dir| {
+            let dir: Vec<u8> = dir
+                .iter()
+                .map(|&b| if b == b'/' { sep } else { b })
+                .collect();
+            if !d[at..].starts_with(&widen(&dir, w)) {
+                return None;
+            }
+            Some(dir.len() + twin_dirs(d, at + dir.len() * w, w, sep)?)
+        })
 }
 
 /// Whether an absolute Unix path lies in a person's home directory (`/Users/<user>/…`,
@@ -246,32 +295,55 @@ pub(crate) fn in_home_dir(path: &[u8]) -> bool {
         .any(|h| path.starts_with(h) && user_name_len(path, h.len(), 1, b'/', false).is_some())
 }
 
-/// A home-directory prefix in the data: `units` code units of width `w` from `start`, with a
-/// drive letter and colon in front when `drive` is set.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// A path prefix that names a person or a build machine in the data (a home directory, a CI
+/// runner's checkout): `units` code units of width `w` from `start`, ending in a separator (or
+/// where a checkout's path ends), with a drive letter and colon in front when `drive` is set.
+#[derive(Clone, Copy, Debug)]
 struct Home {
     start: usize,
     units: usize,
     w: usize,
     sep: u8,
     drive: bool,
+    /// A CI runner's directory rather than a person's.
+    ci: bool,
 }
 
-/// Home-directory prefixes, in 8-bit strings and in UTF-16 ones (MSVC's wide `__FILE__`):
-/// `/home/<user>/`, `/Users/<user>/` and `<drive>:\Users\<user>\` with either separator and
-/// either case.
+/// What follows a needle that starts a [`Home`].
+#[derive(Clone, Copy)]
+enum After {
+    /// An account name: `/home/<user>/`.
+    User,
+    /// A checkout, `<repo>/<repo>/`: `/__w/<repo>/<repo>/`, `D:\a\<repo>\<repo>\`.
+    Twin,
+    /// Nothing: the needle is the whole prefix (`/github/home/`).
+    Nothing,
+}
+
+/// Home-directory and CI prefixes, in 8-bit strings and in UTF-16 ones (MSVC's wide
+/// `__FILE__`): `/home/<user>/`, `/Users/<user>/` and `<drive>:\Users\<user>\` with either
+/// separator and either case, each with a runner's checkout behind it ([`runner_checkout`]);
+/// and GitHub Actions' directories: the home and workspace of container jobs (`/github/home/`,
+/// `/github/workspace/`), their checkouts (`/__w/<repo>/<repo>/`) and those of Windows runners
+/// (`<drive>:\a\<repo>\<repo>\`). A match inside another one (`/home/.cargo/` in
+/// `/github/home/.cargo/`) is not one.
 fn home_prefixes(p: &Patcher, ranges: &[Range<usize>]) -> Vec<Home> {
-    // (needle, separator, only after a drive letter)
-    const NEEDLES: [(&[u8], u8, bool); 5] = [
-        (b"/home/", b'/', false),
-        (b"/Users/", b'/', false),
-        (b"/users/", b'/', true),
-        (b"\\Users\\", b'\\', false),
-        (b"\\users\\", b'\\', false),
+    // (needle, separator, only after a drive letter, what follows)
+    const NEEDLES: [(&[u8], u8, bool, After); 10] = [
+        (b"/home/", b'/', false, After::User),
+        (b"/Users/", b'/', false, After::User),
+        (b"/users/", b'/', true, After::User),
+        (b"\\Users\\", b'\\', false, After::User),
+        (b"\\users\\", b'\\', false, After::User),
+        (b"/github/home/", b'/', false, After::Nothing),
+        (b"/github/workspace/", b'/', false, After::Nothing),
+        (b"/__w/", b'/', false, After::Twin),
+        (b"\\a\\", b'\\', true, After::Twin),
+        (b"/a/", b'/', true, After::Twin),
     ];
     let mut out = Vec::new();
     for w in [1, 2] {
-        for (needle, sep, needs_drive) in NEEDLES {
+        for (needle, sep, needs_drive, after) in NEEDLES {
             for at in find_in(p, ranges, &widen(needle, w)) {
                 let d = &p.bytes()[..range_end(ranges, at)];
                 let drive = at >= 2 * w
@@ -280,24 +352,47 @@ fn home_prefixes(p: &Patcher, ranges: &[Range<usize>]) -> Vec<Home> {
                 if needs_drive && !drive {
                     continue;
                 }
-                let user_start = at + needle.len() * w;
+                let next = at + needle.len() * w;
                 let windows = sep == b'\\' || drive;
-                let Some(n) = user_name_len(d, user_start, w, sep, windows) else {
-                    continue;
+                // The units after the needle, and whether they are a CI runner's.
+                let (n, ci) = match after {
+                    After::User => {
+                        let Some(n) = user_name_len(d, next, w, sep, windows) else {
+                            continue;
+                        };
+                        match runner_checkout(d, next + (n + 1) * w, w, sep) {
+                            Some(u) => (n + 1 + u, true),
+                            None => (n + 1, false),
+                        }
+                    }
+                    After::Twin => match twin_dirs(d, next, w, sep) {
+                        Some(n) => (n, true),
+                        None => continue,
+                    },
+                    After::Nothing => (0, true),
                 };
                 let start = if drive { at - 2 * w } else { at };
                 out.push(Home {
                     start,
-                    units: (user_start - start) / w + n + 1,
+                    units: (next - start) / w + n,
                     w,
                     sep,
                     drive,
+                    ci,
                 });
             }
         }
     }
-    out.sort();
-    out.dedup_by_key(|h| h.start);
+    // The longest of those that start together, and none inside another.
+    out.sort_by_key(|h| (h.start, std::cmp::Reverse(h.units)));
+    let mut end = 0;
+    out.retain(|h| {
+        let keep = h.start >= end;
+        if keep {
+            end = h.start + h.units * h.w;
+        }
+        keep
+    });
     out
 }
 
@@ -338,23 +433,23 @@ fn components(d: &[u8], start: usize, end: usize) -> Vec<(usize, &[u8])> {
     out
 }
 
+/// The path component after the separator at `at`, and the separator that ends it, if one does
+/// inside `r`.
+fn next_comp<'a>(d: &'a [u8], r: &Range<usize>, at: usize) -> Option<(usize, &'a [u8])> {
+    let start = at + 1;
+    let n = d[start.min(r.end)..r.end]
+        .iter()
+        .take_while(|&&b| path_char(b) && !is_sep(b))
+        .count();
+    let end = start + n;
+    (n > 0 && end < r.end && is_sep(d[end])).then_some((end, &d[start..end]))
+}
+
 /// Where Cargo and rustup put sources: `…/registry/src/<index>-<hash>/`, `…/git/checkouts/
 /// <repo>-<hash>/`, `…/lib/rustlib/src/rust/`, and build script output `…/build/<package>-
 /// <hash>/out/`. Each holds only absolute paths. Returns the offset of a separator inside one.
 fn cargo_anchors(d: &[u8], r: &Range<usize>) -> Vec<usize> {
-    let comp = |at: usize| -> &[u8] {
-        let n = d[at..r.end]
-            .iter()
-            .take_while(|&&b| path_char(b) && !is_sep(b))
-            .count();
-        &d[at..at + n]
-    };
-    // The component after the one that ends at `at` (a separator), if a separator follows it.
-    let next = |at: usize| -> Option<(usize, &[u8])> {
-        let c = comp(at + 1);
-        let end = at + 1 + c.len();
-        (!c.is_empty() && end < r.end && is_sep(d[end])).then_some((end, c))
-    };
+    let next = |at: usize| next_comp(d, r, at);
     /// What must follow each directory name.
     #[derive(Clone, Copy)]
     enum Dir {
@@ -410,7 +505,7 @@ fn cargo_anchors(d: &[u8], r: &Range<usize>) -> Vec<usize> {
 /// string: only a start that can be told is taken. A drive letter (not a URL's `scheme://`)
 /// is one, and so is a home prefix (`homes`, sorted), from which the path is found instead
 /// (None). Otherwise only Cargo's directories go, from the anchor on.
-fn anchor_start(d: &[u8], r: &Range<usize>, sep: usize, homes: &[usize]) -> Option<(usize, bool)> {
+fn anchor_start(d: &[u8], r: &Range<usize>, sep: usize, homes: &[&Home]) -> Option<(usize, bool)> {
     let mut k = sep;
     while k > r.start && path_char(d[k - 1]) {
         k -= 1;
@@ -427,8 +522,8 @@ fn anchor_start(d: &[u8], r: &Range<usize>, sep: usize, homes: &[usize]) -> Opti
         .map(|i| k + i + 3);
     let from = behind.unwrap_or(if drive { k - 2 } else { k });
     if homes
-        .get(homes.partition_point(|&h| h < from))
-        .is_some_and(|&h| h < sep)
+        .get(homes.partition_point(|h| h.start < from))
+        .is_some_and(|h| h.start < sep)
     {
         return None;
     }
@@ -460,13 +555,13 @@ fn is_rev(s: &[u8]) -> bool {
 }
 
 /// The index of the first path component that may name the crate, and whether it does for
-/// certain: everything before it is the user's or Cargo's. That is the user name of a home
-/// directory (`home`, `<user>`), and Cargo's directories wherever they occur: the registry
+/// certain: everything before it is the user's or Cargo's. That is the `root` components of a
+/// home or CI directory (`home`, `<user>`), and Cargo's directories wherever they occur: the registry
 /// index (`registry/src/<index>-<hash>`, after which comes the crate itself), a git checkout
 /// (`checkouts/<repo>-<hash>/<rev>`), rustup's sources (`rustlib/src/rust`) and build script
 /// output (`build/<package>-<hash>/out`). A `src` up to there is not a crate's.
-fn crate_floor(c: &[&[u8]], home: bool) -> (usize, bool) {
-    let (mut floor, mut exact) = (if home { 2 } else { 0 }, false);
+fn crate_floor(c: &[&[u8]], root: usize) -> (usize, bool) {
+    let (mut floor, mut exact) = (root, false);
     let at = |i: usize| c.get(i).copied().unwrap_or_default();
     for (i, &name) in c.iter().enumerate() {
         let end = match name {
@@ -491,20 +586,12 @@ fn crate_floor(c: &[&[u8]], home: bool) -> (usize, bool) {
 /// Paths start at a home-directory prefix or a drive letter, or hold one of Cargo's
 /// directories ([`cargo_anchors`]), from which they are scrubbed when their start cannot be
 /// told; `/rustc/<hash>/` paths are `scrub.rustc-commit`'s. `homes` is what [`home_prefixes`]
-/// finds in the same bytes. The ranges returned are sorted and disjoint.
-fn rust_build_dirs(
-    p: &Patcher,
-    ranges: &[Range<usize>],
-    homes: &[Home],
-) -> Vec<(Range<usize>, u8)> {
+/// finds in the same bytes. The paths returned are sorted and disjoint.
+fn rust_build_dirs(p: &Patcher, ranges: &[Range<usize>], homes: &[Home]) -> Vec<RustPath> {
     let d = p.bytes();
-    let mut starts: Vec<(usize, bool)> = homes
-        .iter()
-        .filter(|h| h.w == 1)
-        .map(|h| (h.start, h.drive))
-        .collect();
     // Sorted, as `home_prefixes` returns them.
-    let homes: Vec<usize> = starts.iter().map(|s| s.0).collect();
+    let homes: Vec<&Home> = homes.iter().filter(|h| h.w == 1).collect();
+    let mut starts: Vec<(usize, bool)> = homes.iter().map(|h| (h.start, h.drive)).collect();
     for r in ranges {
         starts.extend(
             cargo_anchors(d, r)
@@ -514,7 +601,7 @@ fn rust_build_dirs(
     }
     starts.sort();
     starts.dedup();
-    let mut out: Vec<(Range<usize>, u8)> = Vec::new();
+    let mut out: Vec<RustPath> = Vec::new();
     let mut done = 0;
     for (start, drive) in starts {
         let Some(r) = ranges.iter().find(|r| r.contains(&start)) else {
@@ -533,7 +620,14 @@ fn rust_build_dirs(
         }
         let last = comps.len() - 1;
         let names: Vec<&[u8]> = comps.iter().map(|&(_, c)| c).collect();
-        let (floor, exact) = crate_floor(&names, homes.binary_search(&start).is_ok());
+        // The components of the home prefix the path starts with.
+        let root = homes
+            .binary_search_by_key(&start, |h| h.start)
+            .map_or(0, |i| {
+                let end = homes[i].start + homes[i].units;
+                comps.partition_point(|&(at, _)| at < end)
+            });
+        let (floor, exact) = crate_floor(&names, root);
         let floor = floor.min(last);
         // The crate directory holds `src`; only a `src` after the floor is a crate's.
         let keep = match names[floor..last].iter().rposition(|c| *c == b"src") {
@@ -552,59 +646,157 @@ fn rust_build_dirs(
             .copied()
             .find(|&b| is_sep(b))
             .unwrap_or(b'/');
-        if to > from && !d[from..to].iter().all(|&b| b == sep) {
-            out.push((from..to, sep));
+        let build = if to > from && !d[from..to].iter().all(|&b| b == sep) {
+            from..to
+        } else {
+            to..to
+        };
+        // The crate's own directory, with the separator after it; `src` names no crate.
+        let krate = (keep < last && names[keep] != b"src").then(|| {
+            let end = comps[keep + 1].0;
+            (comps[keep].0..end, d[end - 1])
+        });
+        if !build.is_empty() || krate.is_some() {
+            out.push(RustPath { build, sep, krate });
         }
     }
     out
 }
 
-fn paths(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> {
-    let rust = ctx.has_toolchain(Toolchain::Rust);
-    if !ctx.on(PassId::ScrubPaths) {
-        let homes = home_prefixes(p, ranges);
-        let dirs = if rust {
-            rust_build_dirs(p, ranges, &homes)
-        } else {
-            Vec::new()
-        };
-        // Counted once: as a Rust source path when one starts with it (after a drive letter).
-        // Of the sorted, disjoint `dirs`, only the first that ends after `h.start` can hold it.
-        let homes = homes
-            .iter()
-            .filter(|h| {
-                !dirs
-                    .get(dirs.partition_point(|(r, _)| r.end <= h.start))
-                    .is_some_and(|(r, _)| r.start <= h.start + 2)
-            })
-            .count();
-        let dirs = dirs.len();
-        let mut what = Vec::new();
-        if homes > 0 {
-            what.push(format!(
-                "{} in read-only data",
-                count(homes, "home-directory path", "home-directory paths")
-            ));
+/// A Rust source path, as [`rust_build_dirs`] divides it.
+struct RustPath {
+    /// The build directories in front of the crate directory (empty when there are none left),
+    /// which `scrub.paths` fills with `sep`.
+    build: Range<usize>,
+    sep: u8,
+    /// The crate directory (`regex-1.0.0/`, a path dependency's name), with its separator, which
+    /// `scrub.crate-dirs` fills.
+    krate: Option<(Range<usize>, u8)>,
+}
+
+/// The crate directories of the standard library's own dependencies, which the Rust project
+/// builds from `/rust/deps/<crate>-<version>/` (their versions narrow down the toolchain). On
+/// Windows the rest of the path follows with `\`: `/rust/deps\hashbrown-0.17.1\src\raw.rs`.
+fn std_deps(p: &Patcher, ranges: &[Range<usize>]) -> Vec<(Range<usize>, u8)> {
+    const DEPS: &[u8] = b"/rust/deps";
+    let d = p.bytes();
+    let mut out = Vec::new();
+    for r in ranges {
+        for at in find_all(&d[r.clone()], DEPS)
+            .into_iter()
+            .map(|i| r.start + i)
+        {
+            let sep = at + DEPS.len();
+            if sep >= r.end || !is_sep(d[sep]) {
+                continue;
+            }
+            if let Some((end, _)) = next_comp(d, r, sep) {
+                if rs_end(d, r, end).is_some() {
+                    out.push((sep + 1..end + 1, d[end]));
+                }
+            }
         }
-        if dirs > 0 {
-            what.push(format!(
-                "the build directories of {}",
-                count(dirs, "Rust source path", "Rust source paths")
-            ));
-        }
-        if !what.is_empty() {
-            ctx.kept(
-                PassId::ScrubPaths,
-                what.join("; "),
-                Some("may change error messages"),
-            );
-        }
+    }
+    out
+}
+
+/// `scrub.crate-dirs`: the crate directories of the Rust source paths in `dirs` and of the
+/// standard library's dependencies, which name every dependency with its exact version. For
+/// Rust binaries only.
+fn crate_dirs(
+    p: &mut Patcher,
+    ctx: &mut Ctx,
+    ranges: &[Range<usize>],
+    dirs: &[RustPath],
+) -> Result<()> {
+    let mut crates: Vec<(Range<usize>, u8)> = dirs.iter().filter_map(|d| d.krate.clone()).collect();
+    let std: Vec<(Range<usize>, u8)> = std_deps(p, ranges)
+        .into_iter()
+        .filter(|(r, _)| {
+            !crates
+                .iter()
+                .any(|(c, _)| c.start < r.end && r.start < c.end)
+        })
+        .collect();
+    crates.extend(std);
+    if crates.is_empty() {
         return Ok(());
     }
+    let what = count(crates.len(), "Rust source path", "Rust source paths");
+    if !ctx.on(PassId::ScrubCrateDirs) {
+        ctx.kept(
+            PassId::ScrubCrateDirs,
+            format!("the crate names and versions of {what}"),
+            Some("may change error messages"),
+        );
+        return Ok(());
+    }
+    let mut n = 0;
+    for (r, sep) in crates {
+        n += p.fill(r, sep)?;
+    }
+    ctx.change(
+        PassId::ScrubCrateDirs,
+        format!("scrubbed the crate directories of {what}"),
+        n,
+    );
+    Ok(())
+}
+
+/// What `scrub.paths`, off, would have overwritten: the home-directory and CI paths `homes`,
+/// and the build directories of the Rust source paths `paths`.
+fn kept_paths(ctx: &mut Ctx, homes: &[Home], paths: &[RustPath]) {
+    let dirs: Vec<&Range<usize>> = paths
+        .iter()
+        .map(|d| &d.build)
+        .filter(|r| !r.is_empty())
+        .collect();
+    // Counted once: as a Rust source path when one starts with it (after a drive letter).
+    // Of the sorted, disjoint `dirs`, only the first that ends after `h.start` can hold it.
+    let (ci, homes): (Vec<&Home>, Vec<&Home>) = homes
+        .iter()
+        .filter(|h| {
+            !dirs
+                .get(dirs.partition_point(|r| r.end <= h.start))
+                .is_some_and(|r| r.start <= h.start + 2)
+        })
+        .partition(|h| h.ci);
+    let mut what = Vec::new();
+    if !homes.is_empty() {
+        what.push(format!(
+            "{} in read-only data",
+            count(homes.len(), "home-directory path", "home-directory paths")
+        ));
+    }
+    if !ci.is_empty() {
+        what.push(format!(
+            "{} in read-only data",
+            count(ci.len(), "CI runner path", "CI runner paths")
+        ));
+    }
+    if !dirs.is_empty() {
+        what.push(format!(
+            "the build directories of {}",
+            count(dirs.len(), "Rust source path", "Rust source paths")
+        ));
+    }
+    if !what.is_empty() {
+        ctx.kept(
+            PassId::ScrubPaths,
+            what.join("; "),
+            Some("may change error messages"),
+        );
+    }
+}
+
+fn paths(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> {
+    let rust = ctx.has_toolchain(Toolchain::Rust);
+    let on = ctx.on(PassId::ScrubPaths);
     let (mut n, mut n_prefixes) = (0, 0);
     // Explicit replacements first: they are usually longer and more specific.
     let cfg = ctx.cfg;
-    for sp in cfg.scrub_paths() {
+    let explicit = if on { cfg.scrub_paths() } else { &[] };
+    for sp in explicit {
         let from = sp.from.as_bytes();
         let sep = if from.contains(&b'\\') && !from.contains(&b'/') {
             b'\\'
@@ -626,16 +818,32 @@ fn paths(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> 
         n_prefixes += matched;
         ctx.scrub_matched(&sp.from, matched);
     }
+    // Found after the explicit replacements, which may have covered some (and the home prefixes
+    // only where they are needed: for Rust source paths, or for the report).
+    let homes = if rust || !on {
+        home_prefixes(p, ranges)
+    } else {
+        Vec::new()
+    };
+    let paths = if rust {
+        rust_build_dirs(p, ranges, &homes)
+    } else {
+        Vec::new()
+    };
+    if rust {
+        crate_dirs(p, ctx, ranges, &paths)?;
+    }
+    if !on {
+        kept_paths(ctx, &homes, &paths);
+        return Ok(());
+    }
     let mut dirs = 0;
     if ctx.mode::<ScrubPathsMode>() == ScrubPathsMode::Auto {
-        // Recomputed after each step: explicit replacements may have covered some.
-        if rust {
-            for (r, sep) in rust_build_dirs(p, ranges, &home_prefixes(p, ranges)) {
-                n += p.fill(r, sep)?;
-                dirs += 1;
-            }
+        for path in paths.into_iter().filter(|d| !d.build.is_empty()) {
+            n += p.fill(path.build, path.sep)?;
+            dirs += 1;
         }
-        // The drive letter stays.
+        // Found again, after the build directories: the drive letter stays.
         for h in home_prefixes(p, ranges) {
             let skip = if h.drive { 2 } else { 0 };
             let fill = widen(&vec![h.sep; h.units - skip], h.w);
@@ -693,6 +901,53 @@ mod tests {
             matches(&widen(b"C:\\Users\\bob\\src\\a.c\0", 2)),
             vec![widen(b"C:\\Users\\bob\\", 2)]
         );
+        // CI runners: GitHub's container jobs, hosted and self-hosted runners, Windows.
+        for (s, prefix) in [
+            (&b"/github/home/.cargo/x"[..], &b"/github/home/"[..]),
+            (b"/github/workspace/src/a.rs", b"/github/workspace/"),
+            (b"/__w/acme/acme/assets", b"/__w/acme/acme/"),
+            (
+                b"/home/runner/work/acme/acme/src/a.rs",
+                b"/home/runner/work/acme/acme/",
+            ),
+            (
+                b"/Users/runner/work/acme/acme/assets",
+                b"/Users/runner/work/acme/acme/",
+            ),
+            (
+                b"/home/ci/actions-runner/_work/acme/acme/x",
+                b"/home/ci/actions-runner/_work/acme/acme/",
+            ),
+            (b"D:\\a\\acme\\acme\\src\\a.rs", b"D:\\a\\acme\\acme\\"),
+            (b"D:\\a\\acme\\acme/assets", b"D:\\a\\acme\\acme/"),
+            (b"D:\\a\\acme\\acme/assets", b"D:\\a\\acme\\acme/"),
+            (
+                b"C:\\Users\\runneradmin\\.cargo\\x",
+                b"C:\\Users\\runneradmin\\",
+            ),
+            // Another checkout path in the runner's home: only the home goes.
+            (b"/home/runner/work/acme/other/x", b"/home/runner/"),
+            // The checkout itself (`CARGO_MANIFEST_DIR`, a C `SRC_DIR`).
+            (b"\0/__w/acme/acme\0", b"/__w/acme/acme"),
+            (b"D:\\a\\acme\\acme\0", b"D:\\a\\acme\\acme"),
+            (
+                b"/home/runner/work/acme/acme\0",
+                b"/home/runner/work/acme/acme",
+            ),
+            (b"/__w/acme/acme for", b"/__w/acme/acme"),
+            // A name of up to 100 characters.
+            (
+                b"/__w/the-repository-name-of-an-acme-project-that-is-quite-a-lot-longer-than-64-c/the-repository-name-of-an-acme-project-that-is-quite-a-lot-longer-than-64-c/x",
+                b"/__w/the-repository-name-of-an-acme-project-that-is-quite-a-lot-longer-than-64-c/the-repository-name-of-an-acme-project-that-is-quite-a-lot-longer-than-64-c/",
+            ),
+        ] {
+            assert_eq!(
+                matches(s),
+                vec![prefix.to_vec()],
+                "{}",
+                String::from_utf8_lossy(s)
+            );
+        }
         // Built at run time or naming no person: left alone.
         for s in [
             &b"/home/%s/.config"[..],
@@ -705,6 +960,14 @@ mod tests {
             // No drive letter: not a Windows profile.
             b"/users/bob/x",
             b"/home/John Smith/x",
+            // Not GitHub's checkout layout, or no drive letter.
+            b"/__w/acme/other/x",
+            b"/__w/acme/",
+            b"/__w/acme/acme2",
+            b"/__w/acme/acme.git",
+            b"/__w/acme/acme: not found",
+            b"/a/acme/acme/x",
+            b"x:\\a\\acme\\",
         ] {
             assert!(matches(s).is_empty(), "{}", String::from_utf8_lossy(s));
         }
@@ -712,11 +975,18 @@ mod tests {
 
     /// `s` with the build directories of its Rust source paths filled.
     fn rust_scrub(s: &str) -> String {
+        scrub_with(s, |d| Some((d.build, d.sep)))
+    }
+
+    /// `s` with the range `fill` picks of each of its Rust source paths filled.
+    fn scrub_with(s: &str, fill: impl Fn(RustPath) -> Option<(Range<usize>, u8)>) -> String {
         let p = Patcher::new(s.as_bytes().to_vec(), Endian::Little);
         let mut out = s.as_bytes().to_vec();
         let ranges = [0..s.len()];
-        for (r, sep) in rust_build_dirs(&p, &ranges, &home_prefixes(&p, &ranges)) {
-            out[r].fill(sep);
+        for d in rust_build_dirs(&p, &ranges, &home_prefixes(&p, &ranges)) {
+            if let Some((r, sep)) = fill(d) {
+                out[r].fill(sep);
+            }
         }
         String::from_utf8(out).unwrap()
     }
@@ -829,6 +1099,23 @@ mod tests {
                 "foo-1.0.0/lib.rs",
                 "/",
             ),
+            // On CI runners: GitHub's container home and checkout, and a Windows checkout.
+            (
+                "",
+                "/github/home/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/",
+                "regex-1.0.0/src/lib.rs",
+                "/",
+            ),
+            ("", "/__w/acme/acme/", "src/main.rs", "/"),
+            ("", "/__w/acme/acme/crates/", "ui/src/lib.rs", "/"),
+            (
+                "",
+                "/__w/acme/acme/target/release/build/acme-0123456789abcdef/out/",
+                "gen.rs",
+                "/",
+            ),
+            ("D:", r"\a\acme\acme\", r"src\main.rs", r"\"),
+            ("", "/Users/runner/work/acme/acme/", "src/main.rs", "/"),
             // A git checkout without `src`: repository and revision go.
             (
                 "/usr/local/cargo/git",
@@ -857,6 +1144,63 @@ mod tests {
             "/opt/app/src/main.rs",
         ] {
             assert_eq!(rust_scrub(s), s);
+        }
+    }
+
+    /// `s` with the crate directories of its Rust source paths filled.
+    fn crate_scrub(s: &str) -> String {
+        scrub_with(s, |d| d.krate)
+    }
+
+    #[test]
+    fn crate_directories() {
+        // (kept in front, filled with `sep`, kept behind)
+        for (front, gone, rest, sep) in [
+            (
+                "/home/a/.cargo/registry/src/idx-0123456789abcdef/",
+                "regex-1.0.0/",
+                "src/lib.rs",
+                "/",
+            ),
+            (
+                r"C:\Users\a\.cargo\registry\src\idx-0123456789abcdef\",
+                r"regex-1.0.0\",
+                r"src\lib.rs",
+                r"\",
+            ),
+            // A path dependency is named by its directory.
+            ("/home/a/work/", "auth/", "src/lib.rs", "/"),
+            // A registry crate without `src`.
+            (
+                "/usr/local/cargo/registry/src/idx-0123456789abcdef/",
+                "foo-1.0.0/",
+                "lib.rs",
+                "/",
+            ),
+        ] {
+            let from = format!("{front}{gone}{rest}");
+            let to = format!("{front}{}{rest}", sep.repeat(gone.len()));
+            assert_eq!(crate_scrub(&from), to, "{from}");
+        }
+        // The standard library's dependencies.
+        let p = Patcher::new(
+            b"x/rust/deps/hashbrown-0.17.1/src/raw.rs/rust/deps/a.txt\0/rust/deps\\gimli-0.34.0\\src\\a.rs"
+                .to_vec(),
+            Endian::Little,
+        );
+        let deps: Vec<Range<usize>> = std_deps(&p, &[0..p.len()])
+            .into_iter()
+            .map(|d| d.0)
+            .collect();
+        assert_eq!(deps, [12..29, 67..80]);
+        // No crate directory: a git checkout's (its repository is a build directory), a crate at
+        // the checkout's root, build script output.
+        for s in [
+            "/usr/local/cargo/git/checkouts/acme-5bd6122274fc2f04/9346127/src/lib.rs",
+            "/__w/acme/acme/src/main.rs",
+            "/__w/acme/acme/target/release/build/acme-0123456789abcdef/out/gen.rs",
+        ] {
+            assert_eq!(crate_scrub(s), s);
         }
     }
 

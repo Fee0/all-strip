@@ -18,6 +18,7 @@ fn tables() -> String {
         (Target::Elf, "ELF"),
         (Target::Pe, "PE"),
         (Target::MachO, "Mach-O"),
+        (Target::Wasm, "WebAssembly"),
         (Target::Any, "All formats"),
     ] {
         out.push_str(&format!("\n### {title}\n\n"));

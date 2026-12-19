@@ -390,11 +390,9 @@ pub fn print_totals(
     if !verbose {
         match unsupported {
             0 => {}
-            1 => {
-                lines.push("skipped 1 file: not an ELF, PE or Mach-O executable or library".into())
-            }
+            1 => lines.push("skipped 1 file: not an ELF, PE, Mach-O or WebAssembly binary".into()),
             n => lines.push(format!(
-                "skipped {n} files: not ELF, PE or Mach-O executables or libraries"
+                "skipped {n} files: not ELF, PE, Mach-O or WebAssembly binaries"
             )),
         }
         match other {

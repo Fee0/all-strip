@@ -93,6 +93,35 @@ pub(super) fn version_info(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()
     Ok(())
 }
 
+/// The data of resource `ty`/`id` in its first language, as the loader's `FindResource` finds
+/// it: a range of the file.
+pub(super) fn find(pe: &Pe, data: &[u8], ty: u32, id: u32) -> Option<std::ops::Range<usize>> {
+    let le = crate::bytes::Endian::Little;
+    let (_, rva, _) = pe.dir(data, DIR_RESOURCE)?;
+    let map = by_address(pe, rva);
+    // The target of the first entry of the directory at `rel` with `id` (or of any ID entry).
+    let entry = |rel: u32, id: Option<u32>| -> Option<u32> {
+        let at = map(rel, 16)?;
+        let named = u32::from(le.u16(data, at + 12).ok()?);
+        let ids = u32::from(le.u16(data, at + 14).ok()?);
+        (named..named + ids).find_map(|e| {
+            let e = map(rel + 16 + e * 8, 8)?;
+            let name = le.u32(data, e).ok()?;
+            id.is_none_or(|id| id == name)
+                .then(|| le.u32(data, e + 4).ok())
+                .flatten()
+        })
+    };
+    const DIR: u32 = 0x8000_0000;
+    let names = entry(0, Some(ty)).filter(|t| t & DIR != 0)?;
+    let langs = entry(names & !DIR, Some(id)).filter(|t| t & DIR != 0)?;
+    let leaf = entry(langs & !DIR, None).filter(|t| t & DIR == 0)?;
+    let at = map(leaf, 16)?;
+    let (data_rva, size) = (le.u32(data, at).ok()?, le.u32(data, at + 4).ok()?);
+    let off = pe.rva_to_off(data_rva, size)?;
+    Some(off..off + size as usize)
+}
+
 /// A `map` for [`walk`]: the file offset of `len` bytes at an offset relative to the resource
 /// directory at `rva`, found by address.
 pub(super) fn by_address(pe: &Pe, rva: u32) -> impl Fn(u32, u32) -> Option<usize> + Copy {

@@ -63,6 +63,38 @@ fn nsis_header(data: &[u8]) -> Option<usize> {
         })
 }
 
+/// Whether the file is an Inno Setup installer with its data appended. The loader's offset table
+/// starts with one of these IDs (innoextract's list, from 1.2.10 on) and gives the offsets of the
+/// data from the start of the file, and since 5.1.5 the size the file must at least have. The
+/// loader finds the table where innoextract looks: in RCDATA resource 11111 (5.1.5 on), or
+/// at the offset after `Inno` at 0x30 (and its complement). The IDs elsewhere are only data,
+/// such as a tool's that reads installers.
+fn inno_setup(pe: &Pe, data: &[u8]) -> bool {
+    const IDS: [&[u8; 12]; 7] = [
+        b"rDlPtS02\x87eVx",
+        b"rDlPtS04\x87eVx",
+        b"rDlPtS05\x87eVx",
+        b"rDlPtS06\x87eVx",
+        b"rDlPtS07\x87eVx",
+        b"rDlPtS\xcd\xe6\xd7\x7b\x0b\x2a",
+        b"nS5W7dT\x83\xaa\x1b\x0f\x6a",
+    ];
+    const RT_RCDATA: u32 = 10;
+    let le = Endian::Little;
+    let legacy = || {
+        let at = le.u32(data, 0x34).ok()?;
+        (data.get(0x30..0x34)? == b"Inno" && le.u32(data, 0x38).ok()? == !at).then_some(at as usize)
+    };
+    let table = resources::find(pe, data, RT_RCDATA, 11111)
+        .map(|r| r.start)
+        .or_else(legacy);
+    data.len() > pe.image_end()
+        && table.is_some_and(|at| {
+            data.get(at..)
+                .is_some_and(|t| IDS.iter().any(|id| t.starts_with(&id[..])))
+        })
+}
+
 /// Whether the CLR header (ECMA-335 II.25.3.3) names a strong-name signature.
 fn strong_name(pe: &Pe, data: &[u8]) -> bool {
     let Some((_, rva, size)) = pe.dir(data, DIR_CLR) else {
@@ -72,6 +104,10 @@ fn strong_name(pe: &Pe, data: &[u8]) -> bool {
         .and_then(|at| Endian::Little.u32(data, at + 36).ok())
         .is_some_and(|len| len != 0)
 }
+
+/// What an installer keeps in its overlay, and why it stays.
+const INSTALLER_DATA: &str = "installer data (the files it installs)";
+const INSTALLER_WHY: &str = "the installer itself; strip the programs before packaging them";
 
 /// Passes that only change header fields, which lie before offset 512 when the section table
 /// does (outside an NSIS installer's CRC).
@@ -176,10 +212,7 @@ impl Container for Image {
             let table = self.pe.sections.first().map_or(usize::MAX, |s| s.hdr_at);
             for pass in PassId::ALL.iter().copied() {
                 let header_only = table <= 512 && HEADER_PASSES.contains(&pass);
-                if matches!(pass.info().target, Target::Pe | Target::Any)
-                    && pass != PassId::PeOverlay
-                    && !header_only
-                {
+                if pass.applies_to(Target::Pe) && pass != PassId::PeOverlay && !header_only {
                     ctx.hold(pass, WHY);
                 }
             }
@@ -187,6 +220,17 @@ impl Container for Image {
             ctx.residue(
                 format!("everything from offset 512 to the installer's data at {at:#x} (version resource, debug directory, timestamps, compiler idents)"),
                 format!("{WHY}; force a pass to edit it anyway"),
+            );
+            ctx.residue(INSTALLER_DATA, INSTALLER_WHY);
+        } else if inno_setup(&self.pe, p.bytes()) {
+            ctx.toolchain(Toolchain::Inno);
+            ctx.hold_all(
+                Target::Pe,
+                "Inno Setup installer: its loader reads its data at offsets from the start of the file and checks the file's size",
+            );
+            ctx.residue(
+                format!("{INSTALLER_DATA} and Inno Setup's loader"),
+                format!("{INSTALLER_WHY} (force a pass to edit the loader anyway)"),
             );
         }
     }

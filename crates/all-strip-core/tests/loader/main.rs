@@ -21,6 +21,7 @@ mod common;
 mod elf;
 mod macho;
 mod pe;
+mod wasm;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Display;
@@ -54,6 +55,7 @@ const MAY_CHANGE: &[(&str, &[&str], &[&str])] = &[
         &["dynstr", "dynamic"],
     ),
     ("elf.abi-note", &[], &["note GNU/1"]),
+    ("elf.gdb-scripts", &[], &["section .debug_gdb_scripts"]),
     // The note's type becomes 0, and its segment PT_NULL.
     (
         "elf.gnu-property",
@@ -88,20 +90,44 @@ const MAY_CHANGE: &[(&str, &[&str], &[&str])] = &[
         &["extdef", "dyld-info export", "linkedit 0x80000033"],
         &[],
     ),
+    (
+        "scrub.crate-dirs",
+        &[],
+        &[
+            "string home-path",
+            "string ci-path",
+            "string cargo-path",
+            "string std-deps",
+        ],
+    ),
     ("scrub.compiler-ident", &[], &["string ident"]),
     ("scrub.rustc-commit", &[], &["string rustc-commit"]),
     (
         "scrub.paths",
         &[],
-        &["string home-path", "string cargo-path"],
+        &["string home-path", "string ci-path", "string cargo-path"],
     ),
     ("pe.rust-metadata", &[], &["section .rustc"]),
     ("macho.rust-metadata", &[], &["section __DATA,.rustc"]),
     (
         "rust.audit-data",
-        &[],
+        &["-custom .dep-v0"],
         &["section .dep-v0", "section __DATA,.dep-v0"],
     ),
+    ("wasm.debug", &["-custom .debug_"], &[]),
+    (
+        "wasm.debuglink",
+        &[
+            "-custom sourceMappingURL",
+            "-custom external_debug_info",
+            "-custom build_id",
+        ],
+        &[],
+    ),
+    ("wasm.names", &["-custom name"], &[]),
+    ("wasm.producers", &["-custom producers"], &[]),
+    // Forced, it takes every custom section but dylink.0.
+    ("wasm.other-custom", &["-custom "], &[]),
     ("go.buildid", &[], &["go buildid", "note Go/4"]),
     ("go.buildinfo", &[], &["go buildinfo", "go modinfo"]),
 ];
@@ -222,6 +248,7 @@ fn views(d: &[u8]) -> Option<Vec<(String, View<'_>)>> {
     let views = match d.get(..4)? {
         [0x7f, b'E', b'L', b'F'] => vec![(String::new(), elf::view(d)?)],
         [b'M', b'Z', ..] => vec![(String::new(), pe::view(d)?)],
+        [0, b'a', b's', b'm'] => vec![(String::new(), wasm::view(d)?)],
         _ => macho::views(d)?,
     };
     Some(views)
@@ -265,13 +292,18 @@ fn tag_matches(v: &mut View, tag: &str, needle: &[u8], len: Option<usize>) {
 }
 
 /// Tags what the scrubbing passes overwrite: compiler ident strings, `/rustc/<commit>/` paths
-/// and strings holding a home directory or one of Cargo's (registry, git checkouts, rustup's
+/// and strings holding a home directory, the standard library's dependencies, a CI runner's (GitHub Actions' container home and
+/// checkouts, a Windows runner's checkout) or one of Cargo's (registry, git checkouts, rustup's
 /// sources, a target directory's build script output).
 fn string_regions(v: &mut View) {
     tag_matches(v, "ident", b"GCC: (", None);
     tag_matches(v, "rustc-commit", b"/rustc/", Some(48));
     for home in [&b"/home/"[..], b"/Users/", b"\\Users\\"] {
         tag_matches(v, "home-path", home, None);
+    }
+    tag_matches(v, "std-deps", b"/rust/deps", None);
+    for ci in [&b"/github/"[..], b"/__w/", b":\\a\\", b":/a/"] {
+        tag_matches(v, "ci-path", ci, None);
     }
     for dir in [
         &b"/registry/src/"[..],

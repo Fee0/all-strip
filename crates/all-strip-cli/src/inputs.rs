@@ -12,9 +12,9 @@ pub enum Input {
     File {
         /// The path as first given or found.
         path: PathBuf,
-        /// Whether it was named on the command line. A named file that is not ELF, PE or
-        /// Mach-O is an error unless `--skip-unsupported` is given; one only found in a
-        /// directory is skipped.
+        /// Whether it was named on the command line. A named file that is not ELF, PE, Mach-O
+        /// or WebAssembly is an error unless `--skip-unsupported` is given; one only found in
+        /// a directory is skipped.
         named: bool,
         /// The indices of the directory arguments it was found in.
         dirs: Vec<usize>,
@@ -121,7 +121,7 @@ fn child(dir: &Path, name: &OsStr) -> PathBuf {
     dir.join(name)
 }
 
-/// Reads the file at `path`. With `skip`, a file that is surely not ELF, PE or Mach-O, judged
+/// Reads the file at `path`. With `skip`, a file that is surely not ELF, PE, Mach-O or WebAssembly, judged
 /// from its first bytes, is passed over with the reason, so that a directory of large data
 /// files is not read in full.
 pub fn read(path: &Path, skip: bool) -> io::Result<Result<Vec<u8>, String>> {
@@ -137,7 +137,7 @@ pub fn read(path: &Path, skip: bool) -> io::Result<Result<Vec<u8>, String>> {
     Ok(Ok(data))
 }
 
-/// Why a file that starts with `head` is surely not ELF, PE or Mach-O. `None` where the whole
+/// Why a file that starts with `head` is surely not ELF, PE, Mach-O or WebAssembly. `None` where the whole
 /// file must be read to tell.
 fn not_binary(head: &[u8]) -> Option<String> {
     // The PE signature can be anywhere after the DOS header, so every MZ file is read.

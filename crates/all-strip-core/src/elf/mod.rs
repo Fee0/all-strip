@@ -19,7 +19,7 @@ use crate::ctx::Ctx;
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::go::GoPlaces;
-use crate::pass::PassId;
+use crate::pass::{PassId, Target};
 use crate::patcher::Patcher;
 use crate::pipeline::Container;
 use crate::toolchain::Toolchain;
@@ -56,6 +56,65 @@ fn run_time_reader(elf: &Elf, p: &Patcher) -> Option<Reader> {
     let qt =
         elf.shdrs.iter().any(|s| s.name == b".qtmetadata") || has(b"qt_plugin_query_metadata\0");
     qt.then_some(Reader::QtPlugin)
+}
+
+/// An AppImage: `AI` and the type (1 or 2) in the padding of `e_ident`. The runtime mounts the
+/// application's file system image, which follows the ELF file, from the end of the section
+/// header table or of the last section (type 2); `.digest_md5` records an MD5 of the file and
+/// `.sha256_sig` may hold a signature over it. The runtime is AppImage's own, so every pass is
+/// held: the file stays as it is unless a pass is forced.
+fn appimage(elf: &Elf, p: &Patcher, ctx: &mut Ctx) {
+    let d = p.bytes();
+    let Some(&[b'A', b'I', kind @ (1 | 2)]) = d.get(8..11) else {
+        return;
+    };
+    ctx.toolchain(Toolchain::Appimage);
+    ctx.hold_all(
+        Target::Elf,
+        "AppImage: its runtime finds the application's file system image at the end of the section header table or the last section, and .digest_md5 and .sha256_sig record a digest and signature of the whole file",
+    );
+    // Type 1 is an ISO 9660 image with the runtime in its system area; type 2's image follows
+    // the section header table or the last section, whichever ends later.
+    let image = match (kind, elf.shdrs.last()) {
+        (1, _) => "the application's ISO 9660 image (the whole file)".to_string(),
+        (_, Some(last)) => {
+            let table = elf.shoff + elf.shentsize * elf.shdrs.len() as u64;
+            let at = table
+                .max(last.offset.saturating_add(last.size))
+                .min(d.len() as u64);
+            format!("the application's file system image (from offset {at:#x})")
+        }
+        _ => "the application's file system image".to_string(),
+    };
+    ctx.residue(
+        format!("{image} and the AppImage runtime"),
+        "an AppImage keeps them as they are; strip the application's binaries before packaging them (force a pass to edit the runtime anyway)",
+    );
+}
+
+/// `elf.gdb-scripts`: rustc (and `.pushsection` in C) puts the scripts gdb should load into a
+/// loaded `.debug_gdb_scripts`, which the program reads one byte of and ignores; gdb finds it
+/// through the section headers. (Unloaded, it is one of `elf.debug`'s sections.)
+fn gdb_scripts(elf: &Elf, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> {
+    for s in &elf.shdrs {
+        if s.name != b".debug_gdb_scripts" || !s.alloc() || s.sh_type != SHT_PROGBITS {
+            continue;
+        }
+        if !p.bytes()[s.data.clone()].iter().any(|&b| b != 0) {
+            continue;
+        }
+        if !ctx.on(PassId::ElfGdbScripts) {
+            ctx.kept(
+                PassId::ElfGdbScripts,
+                "gdb script names (.debug_gdb_scripts)",
+                None,
+            );
+            continue;
+        }
+        let n = p.zero(s.data.clone())?;
+        ctx.change(PassId::ElfGdbScripts, "zeroed .debug_gdb_scripts", n);
+    }
+    Ok(())
 }
 
 /// An ELF executable or shared library being stripped.
@@ -99,6 +158,7 @@ impl Container for Image {
         self.env = env::detect(&self.elf, p);
         ctx.set_env(self.env);
         self.reader = run_time_reader(&self.elf, p);
+        appimage(&self.elf, p, ctx);
         // Forced section headers take every unloaded section with them.
         let headers_forced = ctx.forced(PassId::ElfSectionHeaders);
         if self.elf.shdrs.iter().any(|s| s.name == b".rustc") {
@@ -123,7 +183,7 @@ impl Container for Image {
         dynamic::run(&self.elf, self.env, p, ctx)?;
         let deferred = notes::run(&self.elf, p, ctx)?;
         self.build_id = (!deferred.is_empty()).then_some(deferred);
-        Ok(())
+        gdb_scripts(&self.elf, p, ctx)
     }
 
     fn readonly_ranges(&self, p: &Patcher) -> Vec<Range<usize>> {
@@ -205,7 +265,12 @@ impl Container for Image {
 
     /// Android's linker refuses files that fail its checks. Judge all-strip's edit, not the
     /// input: an input that already fails gets a warning, not a refusal.
-    fn check_output(env: Option<Env>, input: &[u8], output: &[u8]) -> Result<Option<String>> {
+    fn check_output(
+        env: Option<Env>,
+        input: &[u8],
+        output: &[u8],
+        _: &[Range<usize>],
+    ) -> Result<Option<String>> {
         if !env.is_some_and(Env::is_android) {
             return Ok(None);
         }

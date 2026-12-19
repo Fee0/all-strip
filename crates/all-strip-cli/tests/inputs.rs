@@ -78,7 +78,7 @@ fn directory_strips_every_binary_below_it() {
     assert!(out.status.success());
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(
-        text.contains("skipped 2 files: not ELF, PE or Mach-O"),
+        text.contains("skipped 2 files: not ELF, PE, Mach-O or WebAssembly"),
         "{text}"
     );
     // Several inputs end with the totals (exc.exe is stripped already).
@@ -165,7 +165,7 @@ fn directory_without_binaries_is_a_warning() {
     let empty = d.join("lib/empty");
     let out = all_strip(&["-n", s(&empty)]);
     assert!(out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("no ELF, PE or Mach-O"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no ELF, PE, Mach-O or WebAssembly"));
     let out = all_strip(&["-n", "--deny-warnings", s(&empty)]);
     assert_eq!(out.status.code(), Some(1));
 

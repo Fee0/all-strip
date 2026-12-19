@@ -30,6 +30,10 @@ pub enum Toolchain {
     Pyinstaller,
     /// An NSIS installer.
     Nsis,
+    /// An Inno Setup installer.
+    Inno,
+    /// An AppImage: an ELF runtime followed by the application's file system image.
+    Appimage,
 }
 
 impl Toolchain {
@@ -45,6 +49,8 @@ impl Toolchain {
             Toolchain::Objc => "objc",
             Toolchain::Pyinstaller => "pyinstaller",
             Toolchain::Nsis => "nsis",
+            Toolchain::Inno => "inno",
+            Toolchain::Appimage => "appimage",
         }
     }
 }

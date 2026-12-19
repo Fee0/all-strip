@@ -52,17 +52,20 @@ pub enum Target {
     /// Mach-O files, thin or fat.
     #[cfg_attr(feature = "serde", serde(rename = "macho"))]
     MachO,
+    /// WebAssembly modules.
+    Wasm,
     /// Runs on every format (string scrubbing, language payloads).
     Any,
 }
 
 impl Target {
-    /// The name used in pass lists: `elf`, `pe`, `macho` or `any`.
+    /// The name used in pass lists: `elf`, `pe`, `macho`, `wasm` or `any`.
     pub fn as_str(self) -> &'static str {
         match self {
             Target::Elf => "elf",
             Target::Pe => "pe",
             Target::MachO => "macho",
+            Target::Wasm => "wasm",
             Target::Any => "any",
         }
     }
@@ -208,6 +211,11 @@ impl PassId {
     pub fn from_id(id: &str) -> Option<PassId> {
         PassId::ALL.iter().copied().find(|p| p.as_str() == id)
     }
+
+    /// Whether the pass edits files of `target`: its own passes and the cross-format ones.
+    pub(crate) fn applies_to(self, target: Target) -> bool {
+        matches!(self.info().target, t if t == target || t == Target::Any)
+    }
 }
 
 impl std::fmt::Display for PassId {
@@ -300,6 +308,13 @@ passes! {
         Tooling,
         "distribution, package name and exact version (.note.package)",
         "blank the FDO package metadata note in place"
+    ),
+    ElfGdbScripts: (
+        "elf.gdb-scripts",
+        Elf,
+        Tooling,
+        "gdb script names, such as Rust's pretty-printer loader (.debug_gdb_scripts)",
+        "zero a loaded .debug_gdb_scripts in place (gdb then loads no pretty-printers for the program, and warns of an invalid entry while the section headers remain)"
     ),
     ElfSectionHeaders: (
         "elf.section-headers",
@@ -581,14 +596,57 @@ passes! {
         "item names, source file names and crate hashes of a Rust dylib (__DATA,.rustc)",
         "zero the crate metadata of Rust dylibs in place, which only rustc reads to compile against them (proc-macro libraries keep it: rustc loads them)"
     ),
+    // ---- WebAssembly ----
+    WasmDebug: (
+        "wasm.debug",
+        Wasm,
+        Safe,
+        "source paths, compiler flags, type and variable names",
+        "remove DWARF (.debug_* custom sections)"
+    ),
+    WasmDebuglink: (
+        "wasm.debuglink",
+        Wasm,
+        Tooling,
+        "where the separate debug information or source map is, and a build ID linking to it",
+        "remove the sourceMappingURL, external_debug_info and build_id custom sections (browser devtools then find no source map)"
+    ),
+    WasmNames: (
+        "wasm.names",
+        Wasm,
+        Tooling,
+        "function, local, global and module names",
+        "remove the name custom section (stack traces then show function indexes instead of names)"
+    ),
+    WasmProducers: (
+        "wasm.producers",
+        Wasm,
+        Safe,
+        "source language, compiler and tool names with exact versions",
+        "remove the producers custom section"
+    ),
+    WasmOtherCustom: (
+        "wasm.other-custom",
+        Wasm,
+        Tooling,
+        "toolchain metadata in other custom sections (target_features)",
+        "remove the remaining custom sections known as toolchain metadata (wasm-opt reads target_features: strip after optimizing; others, which a host or tool may read, such as wasm-bindgen's, stay unless forced; dylink.0 always stays)"
+    ),
     // ---- cross-format ----
     ScrubPaths: (
         "scrub.paths",
         Any,
         Diagnostic,
-        "user names and directory layout in embedded source paths (panic locations, __FILE__): home directories, private registry hosts, git dependency names and revisions, path dependency and OUT_DIR directories",
-        "overwrite home-directory prefixes, the build directories in front of Rust source paths (Cargo registry, git checkouts, OUT_DIR, rustup, path dependencies in a home directory; the crate directory and what follows stay) and --scrub-path strings in read-only data, same length (a program that opens files under a hard-coded home path stops finding them)",
+        "user names and directory layout in embedded source paths (panic locations, __FILE__): home directories, CI runners' home and checkout directories (with the repository name), private registry hosts, git dependency names and revisions, path dependency and OUT_DIR directories",
+        "overwrite home-directory prefixes and those of CI runners (GitHub Actions' homes and checkouts), the build directories in front of Rust source paths (Cargo registry, git checkouts, OUT_DIR, rustup, path dependencies in a home directory; the crate directory and what follows stay) and --scrub-path strings in read-only data, same length (a program that opens files under a hard-coded home path stops finding them)",
         ScrubPathsMode
+    ),
+    ScrubCrateDirs: (
+        "scrub.crate-dirs",
+        Any,
+        Diagnostic,
+        "every dependency with its exact version, in the crate directories of Rust source paths (`regex-1.10.2/src/lib.rs`), and the standard library's, which narrow down the toolchain",
+        "overwrite the crate directory of the Rust source paths scrub.paths finds and of the standard library's dependencies (/rust/deps/), same length, in read-only data (panic messages then name the file inside the crate only)"
     ),
     ScrubCompilerIdent: (
         "scrub.compiler-ident",
@@ -609,7 +667,7 @@ passes! {
         Any,
         Tooling,
         "every crate in the build with its exact version and source kind, private ones included (cargo-auditable's .dep-v0)",
-        "remove cargo-auditable's dependency list, or zero it in place where it is loaded (PE, Mach-O); only SBOM and vulnerability scanners read it"
+        "remove cargo-auditable's dependency list, or zero it in place where it is loaded (PE, Mach-O; WebAssembly keeps it in a custom section, which goes); only SBOM and vulnerability scanners read it"
     ),
     GoBuildid: (
         "go.buildid",
@@ -677,6 +735,7 @@ mod tests {
                 Target::Elf => prefix == "elf",
                 Target::Pe => prefix == "pe",
                 Target::MachO => prefix == "macho",
+                Target::Wasm => prefix == "wasm",
                 Target::Any => matches!(prefix, "scrub" | "go" | "rust"),
             };
             assert!(ok, "pass {} has the wrong prefix for its target", p.id);

@@ -1,4 +1,4 @@
-//! `astrip`: strip metadata from ELF, PE and Mach-O binaries.
+//! `astrip`: strip metadata from ELF, PE, Mach-O and WebAssembly binaries.
 
 mod args;
 mod config_file;
@@ -132,7 +132,7 @@ fn main() -> ExitCode {
     for (dir, found) in dirs.iter().zip(&dir_has_binary) {
         if !found {
             late.push(format!(
-                "{}: no ELF, PE or Mach-O executable or library found",
+                "{}: no ELF, PE, Mach-O or WebAssembly binary found",
                 dir.display()
             ));
         }

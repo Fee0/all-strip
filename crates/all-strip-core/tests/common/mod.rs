@@ -223,7 +223,7 @@ pub fn inputs() -> Vec<(String, Vec<u8>)> {
 pub fn fixture_files() -> Vec<(String, Vec<u8>)> {
     let root = fixtures_dir();
     let mut out = Vec::new();
-    for dir in ["elf", "macho", "pe"] {
+    for dir in ["elf", "macho", "pe", "wasm"] {
         let mut files: Vec<_> = std::fs::read_dir(root.join(dir))
             .unwrap()
             .map(|e| e.unwrap().path())

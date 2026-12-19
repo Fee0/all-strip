@@ -74,8 +74,14 @@ pub(crate) trait Container: Sized {
 
     /// The checks of the loader for `env` that an edit can make a file fail, on a changed
     /// output that passed validation. An error refuses the output; a message is a warning
-    /// (for a check the input failed already).
-    fn check_output(_env: Option<Env>, _input: &[u8], _output: &[u8]) -> Result<Option<String>> {
+    /// (for a check the input failed already). `edits` are the in-place edits the passes
+    /// recorded, at the input's offsets, for a format whose rebuilt tail holds edited data.
+    fn check_output(
+        _env: Option<Env>,
+        _input: &[u8],
+        _output: &[u8],
+        _edits: &[Range<usize>],
+    ) -> Result<Option<String>> {
         Ok(None)
     }
 }
@@ -94,7 +100,12 @@ pub(crate) trait Input {
     fn strip(data: Vec<u8>, ctx: &mut Ctx) -> Result<Stripped>;
 
     /// See [`Container::check_output`].
-    fn check_output(_env: Option<Env>, _input: &[u8], _output: &[u8]) -> Result<Option<String>> {
+    fn check_output(
+        _env: Option<Env>,
+        _input: &[u8],
+        _output: &[u8],
+        _edits: &[Range<usize>],
+    ) -> Result<Option<String>> {
         Ok(None)
     }
 }
@@ -104,8 +115,13 @@ impl<C: Container> Input for C {
         run::<C>(data, ctx)
     }
 
-    fn check_output(env: Option<Env>, input: &[u8], output: &[u8]) -> Result<Option<String>> {
-        <C as Container>::check_output(env, input, output)
+    fn check_output(
+        env: Option<Env>,
+        input: &[u8],
+        output: &[u8],
+        edits: &[Range<usize>],
+    ) -> Result<Option<String>> {
+        <C as Container>::check_output(env, input, output, edits)
     }
 }
 

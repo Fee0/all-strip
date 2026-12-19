@@ -371,6 +371,14 @@ fn nsis_installers_change_only_below_offset_512() {
         assert_ne!(out[..512], input[..512], "{p:?}");
         assert!(report.toolchains.iter().any(|t| t.as_str() == "nsis"));
         assert!(report.residue.iter().any(|r| r.why.contains("NSIS")));
+        assert!(
+            report
+                .residue
+                .iter()
+                .any(|r| r.what.starts_with("installer data") && !r.why.contains("pe.overlay")),
+            "{p:?}: {:?}",
+            report.residue
+        );
     }
     // A forced pass goes ahead, and says what it overrode.
     let mut cfg = preset(Preset::Default);
@@ -382,6 +390,103 @@ fn nsis_installers_change_only_below_offset_512() {
     let (input, at) = as_nsis(&fixture("pe/hello.exe"), 4);
     let (out, _) = strip_with(&input, &preset(Preset::Default));
     assert_ne!(out[512..at], input[512..at]);
+}
+
+/// The loader's offset table (revision `rev`, as Inno 5.1.5 and later write it), giving the size
+/// `size` of the file with the data appended.
+fn inno_table(rev: u32, size: u64) -> Vec<u8> {
+    let mut table = b"rDlPtS\xcd\xe6\xd7\x7b\x0b\x2a".to_vec();
+    table.extend_from_slice(&rev.to_le_bytes());
+    if rev == 1 {
+        table.extend_from_slice(&(size as u32).to_le_bytes());
+    } else {
+        table.extend_from_slice(&size.to_le_bytes());
+    }
+    table
+}
+
+const INNO_DATA: &[u8] = b"Inno Setup Setup Data (6.7.0)compressed";
+
+/// hello-ver.exe without its COFF symbol table, so that nothing follows the image.
+fn hello_ver_image() -> Vec<u8> {
+    strip_with(&fixture("pe/hello-ver.exe"), &only(&["pe.coff-symbols"])).0
+}
+
+/// [`hello_ver_image`] as an Inno Setup installer: its version resource becomes RCDATA 11111 and
+/// holds the loader's offset table, and the installer's data follows the image.
+fn as_inno(rev: u32) -> Vec<u8> {
+    let input = hello_ver_image();
+    let mut d = input.clone();
+    let f = PeFile64::parse(&*input).unwrap();
+    let sections = f.section_table();
+    let rva = f
+        .data_directories()
+        .get(object::pe::IMAGE_DIRECTORY_ENTRY_RESOURCE)
+        .unwrap()
+        .virtual_address
+        .get(object::LittleEndian);
+    let off = |rva: u32| sections.pe_file_range_at(rva).unwrap().0 as usize;
+    let root = off(rva);
+    // The first ID entry of the directory at `dir` (named ones come first) and the target of
+    // an entry, in the contiguous directory.
+    let ids = |d: &[u8], dir: usize| dir + 16 + u16le(d, dir + 12) as usize * 8;
+    let target = |d: &[u8], e: usize| root + (u32le(d, e + 4) & 0x7fff_ffff) as usize;
+    let ty = (0..u16le(&d, root + 14) as usize)
+        .map(|i| ids(&d, root) + i * 8)
+        .find(|&e| u32le(&d, e) == 16)
+        .unwrap();
+    d[ty..ty + 4].copy_from_slice(&10u32.to_le_bytes());
+    let name = ids(&d, target(&d, ty));
+    d[name..name + 4].copy_from_slice(&11111u32.to_le_bytes());
+    let leaf = target(&d, ids(&d, target(&d, name)));
+    let at = off(u32le(&d, leaf));
+    let table = inno_table(rev, (d.len() + INNO_DATA.len()) as u64);
+    d[at..at + table.len()].copy_from_slice(&table);
+    d.extend_from_slice(INNO_DATA);
+    d
+}
+
+/// Inno Setup's loader reads its data at offsets from the start of the file and refuses a file
+/// shorter than the size it records: the file stays as it is, even under max (before, max cut
+/// the installer's data off).
+#[test]
+fn inno_setup_installers_stay_as_they_are() {
+    // Before 5.1.5: "Inno" at 0x30, then the table's offset and its complement.
+    let mut legacy = fixture("pe/hello.exe");
+    let table = inno_table(1, (legacy.len() + INNO_DATA.len()) as u64);
+    legacy[0x30..0x3c].copy_from_slice(
+        &[
+            &b"Inno"[..],
+            &0x40u32.to_le_bytes(),
+            &(!0x40u32).to_le_bytes(),
+        ]
+        .concat(),
+    );
+    legacy[0x40..0x40 + table.len()].copy_from_slice(&table);
+    legacy.extend_from_slice(INNO_DATA);
+    for (rev, input) in [(1, as_inno(1)), (2, as_inno(2)), (1, legacy.clone())] {
+        for p in [Preset::Default, Preset::Max] {
+            let (out, report) = strip_with(&input, &preset(p));
+            assert_eq!(out, input, "{rev} {p:?}");
+            assert!(report.toolchains.iter().any(|t| t.as_str() == "inno"));
+            assert!(
+                report.residue.iter().all(|r| !r.why.contains("pe.overlay")),
+                "{rev} {p:?}: {:?}",
+                report.residue
+            );
+        }
+    }
+    // Without appended data there is nothing to protect.
+    let plain = hello_ver_image();
+    let (_, report) = strip_with(&as_inno(1)[..plain.len()], &preset(Preset::Default));
+    assert!(report.toolchains.iter().all(|t| t.as_str() != "inno"));
+    // The IDs where the loader does not look are data, such as a tool's that reads installers,
+    // even with data after the image.
+    let mut tool = legacy;
+    tool[0x30..0x34].copy_from_slice(b"Tool");
+    let (out, report) = strip_with(&tool, &preset(Preset::Max));
+    assert!(report.toolchains.iter().all(|t| t.as_str() != "inno"));
+    assert_ne!(out, tool);
 }
 
 /// A long section name (`/4`) names an offset in the COFF string table. Without the table it

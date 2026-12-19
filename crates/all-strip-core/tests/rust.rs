@@ -81,6 +81,95 @@ fn cargo_build_directories_are_scrubbed() {
     }
 }
 
+/// The `rci` fixtures: rdep's modules built as GitHub Actions builds them, in a Linux container
+/// job (/github/home, /__w/acme/acme), on Windows (C:\Users\runneradmin, D:\a\acme\acme) and on
+/// macOS (/Users/runner, /Users/runner/work/acme/acme), with the checkout compiled in.
+const RCI: [&str; 3] = ["elf/rci", "pe/rci.exe", "macho/rci-aarch64"];
+
+/// A CI runner's home and checkout name the build machine and the repository. They mark where
+/// a path starts, so they go whole: in front of Rust source paths, and in other paths too (the
+/// checkout's assets directory).
+#[test]
+fn ci_runner_paths_are_scrubbed() {
+    for f in RCI {
+        let input = fixture(f);
+        assert!(contains(&input, b"acme/assets"), "{f}");
+        let (out, report) = strip_with(&input, &only(&["scrub.paths"]));
+        assert_eq!(out.len(), input.len(), "{f}: size changed");
+        for gone in [
+            &b"/github/"[..],
+            b"/__w/",
+            b"acme/acme",
+            b"acme\\acme",
+            b"runneradmin",
+            b"runner/work",
+            b"crates.io-1949cf8c6b5b557f",
+            b"rdep-0123456789abcdef",
+        ] {
+            assert!(
+                !contains(&out, gone),
+                "{f}: {} left",
+                String::from_utf8_lossy(gone)
+            );
+        }
+        for kept in [&b"acme-util-0.3.1"[..], b"generated.rs", b"assets"] {
+            assert!(
+                contains(&out, kept),
+                "{f}: {}",
+                String::from_utf8_lossy(kept)
+            );
+        }
+        assert!(report.changes.iter().any(|c| c.pass == "scrub.paths"));
+        // Off by default, and reported.
+        let (_, report) = strip_with(&input, &preset(Preset::Default));
+        assert!(
+            report
+                .residue
+                .iter()
+                .any(|r| r.what.contains("CI runner path")),
+            "{f}: {:?}",
+            report.residue
+        );
+    }
+}
+
+/// The crate directory names a dependency with its exact version: scrub.crate-dirs fills it too,
+/// in the paths scrub.paths finds, so only the file inside the crate stays. On without
+/// scrub.paths as well. Off by default, and in max.
+#[test]
+fn crate_directories_are_scrubbed() {
+    for f in RDEP.iter().chain(&RCI) {
+        let input = fixture(f);
+        assert!(contains(&input, b"acme-util-0.3.1"), "{f}");
+        for passes in [
+            &["scrub.crate-dirs"][..],
+            &["scrub.crate-dirs", "scrub.paths"],
+        ] {
+            let (out, report) = strip_with(&input, &only(passes));
+            assert_eq!(out.len(), input.len(), "{f}: size changed");
+            assert!(!contains(&out, b"acme-util-0.3.1"), "{f} {passes:?}");
+            assert!(contains(&out, b"src/lib.rs"), "{f} {passes:?}");
+            assert!(
+                report.changes.iter().any(|c| c.pass == "scrub.crate-dirs"),
+                "{f} {passes:?}: {:?}",
+                report.changes
+            );
+        }
+        let (out, _) = strip_with(&input, &preset(Preset::Max));
+        assert!(!contains(&out, b"acme-util-0.3.1"), "{f}");
+        let (out, report) = strip_with(&input, &preset(Preset::Default));
+        assert!(contains(&out, b"acme-util-0.3.1"), "{f}");
+        assert!(
+            report
+                .residue
+                .iter()
+                .any(|r| r.why.starts_with("kept (enable scrub.crate-dirs")),
+            "{f}: {:?}",
+            report.residue
+        );
+    }
+}
+
 /// Only SBOM and vulnerability scanners read cargo-auditable's list. ELF keeps it unloaded and
 /// loses it with the section headers; PE and Mach-O load it, so it is zeroed in place.
 #[test]

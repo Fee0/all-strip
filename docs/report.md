@@ -77,10 +77,10 @@ Files that were passed over are counted at the end, and with `-v` listed with th
         "warnings": []
       }
     },
-    { "file": "notes.txt", "error": "unsupported input: not an ELF, PE or Mach-O file" }
+    { "file": "notes.txt", "error": "unsupported input: not an ELF, PE, Mach-O or WebAssembly file" }
   ],
   "skipped_files": [
-    { "file": "dist/README.md", "reason": "unsupported input: not an ELF, PE or Mach-O file" }
+    { "file": "dist/README.md", "reason": "unsupported input: not an ELF, PE, Mach-O or WebAssembly file" }
   ]
 }
 ```
@@ -121,10 +121,10 @@ Each entry has either a `report` or an `error`.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `format` | string | `elf`, `pe`, `macho` or `macho-fat`. |
+| `format` | string | `elf`, `pe`, `macho`, `macho-fat` or `wasm`. |
 | `kind` | string | Short human-readable description, such as `PE32+ x86_64 DLL` or `Mach-O universal (x86_64, arm64)`. |
 | `env` | string, optional | The environment the file is built for, detected from the file. ELF: `linux-glibc`, `linux-musl`, `android` or `android-<api>`, `freebsd`, `static` (no dynamic loader). PE, by subsystem: `windows` (GUI or console), `windows-native` (drivers), `windows-boot`, `efi`, `windows-ce`, `xbox`. Mach-O: the platform and minimum OS version, such as `macos-14.0`, `ios-17.4`, `ios-simulator-17.0`, `maccatalyst-14.0`, `tvos`, `watchos`, `visionos`, `driverkit`; a fat file whose slices name different platforms is `unknown`. Any format: `unknown` when the file does not tell. |
-| `toolchains` | array of strings | Toolchains and runtimes recognised in the input: `rust`, `go`, `msvc`, `mingw`, `dotnet`, `swift`, `objc`, `pyinstaller`. |
+| `toolchains` | array of strings | Toolchains and runtimes recognised in the input: `rust`, `go`, `msvc`, `mingw`, `dotnet`, `swift`, `objc`, `pyinstaller`, `nsis`, `inno`, `appimage`. |
 | `input_size` | integer | Bytes. |
 | `output_size` | integer | Bytes. Equals `input_size` when only in-place edits were made. |
 | `changes` | array | Each `{pass, what, bytes}`: a pass id, a description, and the number of bytes removed or, for an edit in place, the bytes that differ. Fat Mach-O entries start with `[arch] `. |

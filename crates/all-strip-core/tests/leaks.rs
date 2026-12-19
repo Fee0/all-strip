@@ -25,8 +25,11 @@ const SURVIVORS: &[(&str, &str, &str, &str)] = &[(
 const CLEAN_INPUTS: &[&str] = &[
     "elf/libinit.so",
     "elf/libinterp.so",
+    // Built the way GitHub Actions builds (tests/rust.rs checks its paths).
+    "elf/rci",
     // Built the way CI builds (/usr/local/cargo, /build).
     "elf/rdep",
+    "pe/rci.exe",
     "pe/standalone-stripped.exe",
 ];
 

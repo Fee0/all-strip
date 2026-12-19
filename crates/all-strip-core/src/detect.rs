@@ -15,6 +15,8 @@ pub enum Format {
     MachO,
     /// A universal (fat) Mach-O holding several thin slices.
     MachOFat,
+    /// A WebAssembly module.
+    Wasm,
 }
 
 #[cfg(feature = "serde")]
@@ -25,13 +27,14 @@ impl serde::Serialize for Format {
 }
 
 impl Format {
-    /// The name used in reports: `elf`, `pe`, `macho` or `macho-fat`.
+    /// The name used in reports: `elf`, `pe`, `macho`, `macho-fat` or `wasm`.
     pub fn name(self) -> &'static str {
         match self {
             Format::Elf => "elf",
             Format::Pe => "pe",
             Format::MachO => "macho",
             Format::MachOFat => "macho-fat",
+            Format::Wasm => "wasm",
         }
     }
 }
@@ -51,6 +54,17 @@ pub fn detect(data: &[u8]) -> Result<Format> {
             "MZ executable without a PE header (DOS or NE/LE)".into(),
         ));
     }
+    if data.len() >= 8 && data[..4] == *b"\0asm" {
+        return match data[4..8] {
+            [1, 0, 0, 0] => Ok(Format::Wasm),
+            [_, _, 1, 0] => Err(Error::Unsupported(
+                "WebAssembly component: only core modules are supported".into(),
+            )),
+            _ => Err(Error::Unsupported(
+                "WebAssembly module of an unknown version".into(),
+            )),
+        };
+    }
     if data.len() >= 8 {
         let le = u32::from_le_bytes(data[..4].try_into().unwrap());
         if matches!(le, MH_MAGIC | MH_MAGIC_64 | MH_CIGAM | MH_CIGAM_64) {
@@ -68,7 +82,9 @@ pub fn detect(data: &[u8]) -> Result<Format> {
             ));
         }
     }
-    Err(Error::Unsupported("not an ELF, PE or Mach-O file".into()))
+    Err(Error::Unsupported(
+        "not an ELF, PE, Mach-O or WebAssembly file".into(),
+    ))
 }
 
 #[cfg(test)]
@@ -93,6 +109,9 @@ mod tests {
         );
         assert!(detect(&[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 52]).is_err());
         assert!(detect(b"hello world").is_err());
+        assert_eq!(detect(b"\0asm\x01\0\0\0").unwrap(), Format::Wasm);
+        // A component (layer 1) is not a module.
+        assert!(detect(b"\0asm\x0d\0\x01\0").is_err());
     }
 
     /// `e_lfanew` near `u32::MAX` must not overflow on 32-bit hosts.

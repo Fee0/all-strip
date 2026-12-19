@@ -31,6 +31,7 @@ Passes also decline on their own when they would break the binary at hand. For e
 | `elf.rust-metadata` | tooling | on | Remove the crate metadata of Rust dylibs, which only rustc reads to compile against them (proc-macro libraries keep it: rustc loads them). | Item names, source file names and crate hashes of a Rust dylib (.rustc) |
 | `elf.build-id` | tooling | on | Overwrite the NT_GNU_BUILD_ID note in place (zero gives every build one ID, which caches keyed on it confuse). Modes: `hash`, `zero`, `random` (default `hash`). | A per-build ID that links the binary to its debug info and build |
 | `elf.package-note` | tooling | on | Blank the FDO package metadata note in place. | Distribution, package name and exact version (.note.package) |
+| `elf.gdb-scripts` | tooling | on | Zero a loaded .debug_gdb_scripts in place (gdb then loads no pretty-printers for the program, and warns of an invalid entry while the section headers remain). | Gdb script names, such as Rust's pretty-printer loader (.debug_gdb_scripts) |
 | `elf.section-headers` | tooling | on | Remove the section header table and .shstrtab (kept unless forced where something reads them at run time: Android, Qt 5 plugins, Rust proc-macros, and libraries for an unidentified C library). | Section inventory and section names |
 | `elf.dynstr-slack` | safe | on | Zero .dynstr bytes that no dynamic entry, symbol or version record references. | Stale strings in .dynstr, such as old RPATHs left by patchelf |
 | `elf.trailing-data` | risky | off | Truncate bytes that no segment or section covers (breaks self-extracting payloads). | Data appended after the last segment and section |
@@ -81,14 +82,25 @@ Passes also decline on their own when they would break the binary at hand. For e
 | `macho.exported-symbols` | risky | off | Remove external symbols from the symbol table of executables (dlsym, plugins that bind to the executable, and flat lookups may break). | Names of exported functions in executables |
 | `macho.rust-metadata` | tooling | on | Zero the crate metadata of Rust dylibs in place, which only rustc reads to compile against them (proc-macro libraries keep it: rustc loads them). | Item names, source file names and crate hashes of a Rust dylib (__DATA,.rustc) |
 
+### WebAssembly
+
+| Pass | Tier | Default | What it removes | What the data reveals |
+|---|---|---|---|---|
+| `wasm.debug` | safe | on | Remove DWARF (.debug_* custom sections). | Source paths, compiler flags, type and variable names |
+| `wasm.debuglink` | tooling | on | Remove the sourceMappingURL, external_debug_info and build_id custom sections (browser devtools then find no source map). | Where the separate debug information or source map is, and a build ID linking to it |
+| `wasm.names` | tooling | on | Remove the name custom section (stack traces then show function indexes instead of names). | Function, local, global and module names |
+| `wasm.producers` | safe | on | Remove the producers custom section. | Source language, compiler and tool names with exact versions |
+| `wasm.other-custom` | tooling | on | Remove the remaining custom sections known as toolchain metadata (wasm-opt reads target_features: strip after optimizing; others, which a host or tool may read, such as wasm-bindgen's, stay unless forced; dylink.0 always stays). | Toolchain metadata in other custom sections (target_features) |
+
 ### All formats
 
 | Pass | Tier | Default | What it removes | What the data reveals |
 |---|---|---|---|---|
-| `scrub.paths` | diagnostic | off | Overwrite home-directory prefixes, the build directories in front of Rust source paths (Cargo registry, git checkouts, OUT_DIR, rustup, path dependencies in a home directory; the crate directory and what follows stay) and --scrub-path strings in read-only data, same length (a program that opens files under a hard-coded home path stops finding them). Modes: `auto`, `explicit` (default `auto`). | User names and directory layout in embedded source paths (panic locations, __FILE__): home directories, private registry hosts, git dependency names and revisions, path dependency and OUT_DIR directories |
+| `scrub.paths` | diagnostic | off | Overwrite home-directory prefixes and those of CI runners (GitHub Actions' homes and checkouts), the build directories in front of Rust source paths (Cargo registry, git checkouts, OUT_DIR, rustup, path dependencies in a home directory; the crate directory and what follows stay) and --scrub-path strings in read-only data, same length (a program that opens files under a hard-coded home path stops finding them). Modes: `auto`, `explicit` (default `auto`). | User names and directory layout in embedded source paths (panic locations, __FILE__): home directories, CI runners' home and checkout directories (with the repository name), private registry hosts, git dependency names and revisions, path dependency and OUT_DIR directories |
+| `scrub.crate-dirs` | diagnostic | off | Overwrite the crate directory of the Rust source paths scrub.paths finds and of the standard library's dependencies (/rust/deps/), same length, in read-only data (panic messages then name the file inside the crate only). | Every dependency with its exact version, in the crate directories of Rust source paths (`regex-1.10.2/src/lib.rs`), and the standard library's, which narrow down the toolchain |
 | `scrub.compiler-ident` | tooling | on | Zero the unreferenced compiler ident strings in read-only data. | Exact GCC version (`GCC: (GNU) 13.2.0` ident strings MinGW links into .rdata) |
 | `scrub.rustc-commit` | diagnostic | off | Replace the commit hash in /rustc/ paths with zeros, in read-only data. | Exact Rust compiler commit in /rustc/<hash>/ paths |
-| `rust.audit-data` | tooling | on | Remove cargo-auditable's dependency list, or zero it in place where it is loaded (PE, Mach-O); only SBOM and vulnerability scanners read it. | Every crate in the build with its exact version and source kind, private ones included (cargo-auditable's .dep-v0) |
+| `rust.audit-data` | tooling | on | Remove cargo-auditable's dependency list, or zero it in place where it is loaded (PE, Mach-O; WebAssembly keeps it in a custom section, which goes); only SBOM and vulnerability scanners read it. | Every crate in the build with its exact version and source kind, private ones included (cargo-auditable's .dep-v0) |
 | `go.buildid` | tooling | on | Overwrite the Go build ID string and note in place. | Go build ID (action and content hashes of the build) |
 | `go.buildinfo` | diagnostic | off | Blank the module info in place (runtime/debug.ReadBuildInfo returns an empty result). | Go main module path, every dependency and version, VCS revision, build flags |
 <!-- passes:end -->

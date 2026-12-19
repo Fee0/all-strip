@@ -4,7 +4,8 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// The input is not an ELF, PE or Mach-O file, or uses a variant all-strip does not handle.
+    /// The input is not an ELF, PE, Mach-O or WebAssembly file, or uses a variant all-strip does
+    /// not handle.
     #[error("unsupported input: {0}")]
     Unsupported(String),
     /// The input claims to be a supported format but its structures are inconsistent.

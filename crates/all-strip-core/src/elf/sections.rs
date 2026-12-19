@@ -337,7 +337,8 @@ impl SectionPlan {
         // Appended data that stays must keep its offset: self-extracting programs and AppImages
         // find it from the end of the section header table or by absolute offsets.
         let keep_layout = (!trailing.is_empty() || gaps > 0) && !drop_trailing;
-        if keep_layout {
+        // A held pass's data is described where it was held (an AppImage's file system image).
+        if keep_layout && !ctx.held(PassId::ElfTrailingData) {
             ctx.kept(
                 PassId::ElfTrailingData,
                 "data appended after the image",

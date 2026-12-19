@@ -237,7 +237,8 @@ impl TailPlan {
 
     /// Carries out the plan. Returns the length of the prefix that kept its position.
     pub(super) fn apply(self, pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<usize> {
-        if self.kept_overlay {
+        // A held overlay is described where it was held (an installer's data).
+        if self.kept_overlay && !ctx.held(PassId::PeOverlay) {
             ctx.kept(PassId::PeOverlay, "overlay data after the image", None);
         }
         if let Some((_, false)) = self.cert_dir {

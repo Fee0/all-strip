@@ -70,12 +70,12 @@ Legend: **Y** supported. **–** no option for it in that tool's documentation o
 
 The survey listed seven capabilities no tool had. All seven are in all-strip:
 
-1. **One stripper for ELF, PE and Mach-O** whose rule is that the program runs the same. Every output is parsed again and checked before it's written, including a check that no byte of machine code changed. CI runs stripped programs next to the originals on Linux, Windows and macOS.
+1. **One stripper for ELF, PE, Mach-O and WebAssembly** whose rule is that the program runs the same. Every output is parsed again and checked before it's written, including a check that no byte of machine code changed. CI runs stripped programs next to the originals on Linux, Windows and macOS.
 2. **Metadata inside loaded ELF segments:** the build ID, package note and ABI note are overwritten in place, and unreferenced `.dynstr` bytes are zeroed.
 3. **A complete PE pass:** the Rich header, debug directory, every directory timestamp, versions, DOS stub, COFF symbols, the DLL image base, and optionally signature, overlay and version resource, with the checksum recomputed.
 4. **Mach-O metadata Apple's tools miss:** dylib timestamps, function starts, data in code and header padding, with ad-hoc signatures refreshed in the same step.
-5. **Finding path strings:** `scrub.paths` detects home-directory paths, and in Rust binaries the build directories Cargo and rustup put in front of source paths, in read-only data without being told the string.
-6. **Knowing the toolchain:** it detects Rust, Go, MSVC, MinGW, .NET, Swift, Objective-C, PyInstaller and NSIS. Passes decline where that toolchain reads the data at run time; for example, an NSIS installer checks a CRC over its own file, and a Rust proc-macro is loaded by rustc.
+5. **Finding path strings:** `scrub.paths` detects home-directory paths and CI runners' directories (GitHub Actions' homes and checkouts, which name the repository), and in Rust binaries the build directories Cargo and rustup put in front of source paths, in read-only data without being told the string.
+6. **Knowing the toolchain:** it detects Rust, Go, MSVC, MinGW, .NET, Swift, Objective-C, PyInstaller, NSIS, Inno Setup and AppImage. Passes decline where that toolchain reads the data at run time; for example, an NSIS installer checks a CRC over its own file, an AppImage's runtime finds its file system image at the end of the section headers, and a Rust proc-macro is loaded by rustc.
 7. **Reporting what stays:** every run lists the remaining metadata and why it stays.
 
 Beyond the survey's list:

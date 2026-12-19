@@ -33,7 +33,9 @@ impl Fixture {
         match self.path.split('/').next().unwrap() {
             "elf" => Target::Elf,
             "pe" => Target::Pe,
-            _ => Target::MachO,
+            "macho" => Target::MachO,
+            "wasm" => Target::Wasm,
+            dir => panic!("fixture directory {dir}"),
         }
     }
 }
@@ -95,7 +97,7 @@ fn manifest_lists_every_fixture() {
     let listed: std::collections::BTreeSet<String> =
         fixtures().into_iter().map(|f| f.path).collect();
     let mut on_disk = std::collections::BTreeSet::new();
-    for dir in ["elf", "pe", "macho"] {
+    for dir in ["elf", "pe", "macho", "wasm"] {
         for e in fs::read_dir(root().join("bin").join(dir)).unwrap() {
             let name = e.unwrap().file_name().to_string_lossy().into_owned();
             on_disk.insert(format!("{dir}/{name}"));

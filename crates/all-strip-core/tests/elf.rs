@@ -571,6 +571,70 @@ fn appended_data_keeps_its_offset() {
     assert!(cut.len() < at);
 }
 
+/// An AppImage's runtime mounts the file system image that follows it from the end of the
+/// section header table, and its sections record a digest and signature of the whole file: it
+/// stays as it is, even under max
+/// (before, max cut the application off and left a runtime that could not start).
+#[test]
+fn appimages_stay_as_they_are() {
+    let mut input = fixture("elf/hello");
+    input[8..11].copy_from_slice(b"AI\x02");
+    input.extend_from_slice(b"hsqs-APPLICATION-FILE-SYSTEM");
+    for p in [Preset::Default, Preset::Max] {
+        let (out, report) = strip_with(&input, &preset(p));
+        assert_eq!(out, input, "{p:?}");
+        assert!(report.toolchains.iter().any(|t| t.as_str() == "appimage"));
+        assert!(
+            report
+                .residue
+                .iter()
+                .any(|r| r.what.contains("file system image") && r.why.contains("before packaging")),
+            "{p:?}: {:?}",
+            report.residue
+        );
+        // No hint to enable the pass that would cut the application off.
+        assert!(
+            report
+                .residue
+                .iter()
+                .all(|r| !r.why.contains("elf.trailing-data")),
+            "{p:?}: {:?}",
+            report.residue
+        );
+    }
+    // A forced pass goes ahead, and says what it overrode; the image keeps its offset.
+    let mut cfg = preset(Preset::Default);
+    cfg.force("elf.comment").unwrap();
+    let (out, report) = strip_with(&input, &cfg);
+    assert!(!contains(&out, b"GCC: ("));
+    assert!(report.forced.iter().any(|f| f.pass == "elf.comment"));
+    assert_eq!(shoff_shnum(&out), shoff_shnum(&input));
+    assert!(out.ends_with(b"hsqs-APPLICATION-FILE-SYSTEM"));
+    assert_eq!(out.len(), input.len());
+}
+
+/// rustc puts the gdb script that loads Rust's pretty-printers into a loaded
+/// .debug_gdb_scripts, which --strip-debug keeps; it is zeroed in place.
+#[test]
+fn gdb_scripts_are_zeroed() {
+    let input = fixture("elf/rci");
+    let script = b"gdb_load_rust_pretty_printers.py";
+    assert!(contains(&input, script));
+    let (out, report) = strip_with(&input, &preset(Preset::Default));
+    assert!(!contains(&out, script));
+    assert!(report.changes.iter().any(|c| c.pass == "elf.gdb-scripts"));
+    let mut cfg = preset(Preset::Default);
+    cfg.disable("elf.gdb-scripts").unwrap();
+    let (out, report) = strip_with(&input, &cfg);
+    assert!(contains(&out, script));
+    assert!(
+        report
+            .residue
+            .iter()
+            .any(|r| r.why == "kept (enable elf.gdb-scripts)")
+    );
+}
+
 /// A file without section headers but with appended data used to panic when the appended data
 /// was removed.
 #[test]

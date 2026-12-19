@@ -1,4 +1,5 @@
-# Test fixtures. Built by tests/fixtures/build.sh (Docker) and tests/fixtures/build-msvc.ps1.
+# Test fixtures. Built by tests/fixtures/build.sh (Docker), tests/fixtures/build-msvc.ps1 and
+# tests/fixtures/build-wasm.sh.
 # Columns: path  host  [dependency...]
 #   host: the platform that can run the fixture (linux-x86_64, linux-x86_64-musl (needs musl's
 #         loader installed), windows-x86_64, macos-x86_64, macos-aarch64), or `lib` for libraries that are only loaded by other fixtures, or
@@ -13,6 +14,7 @@ elf/standalone-ppc64be     none
 elf/standalone-aarch64     none
 elf/rhello                 linux-x86_64
 elf/rdep                   linux-x86_64
+elf/rci                    linux-x86_64
 elf/gohello                linux-x86_64
 elf/libinterp.so           none
 elf/librdylib.so           none
@@ -33,6 +35,7 @@ pe/standalone-i686.exe     windows-x86_64
 pe/hello-ver.exe           windows-x86_64
 pe/rhello.exe              windows-x86_64
 pe/rdep.exe                windows-x86_64
+pe/rci.exe                 windows-x86_64
 pe/rdylib.dll              none
 pe/gohello.exe             windows-x86_64
 pe/standalone-signed.exe   windows-x86_64
@@ -50,4 +53,6 @@ macho/standalone-fat       macos-any
 macho/gohello-x86_64       macos-x86_64
 macho/gohello-arm64        macos-aarch64
 macho/rdep-aarch64         macos-aarch64
+macho/rci-aarch64          macos-aarch64
 macho/librdylib-x86_64.dylib none
+wasm/whello.wasm           none

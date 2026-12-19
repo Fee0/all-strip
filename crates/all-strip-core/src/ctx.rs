@@ -2,7 +2,7 @@
 
 use crate::config::Config;
 use crate::env::Env;
-use crate::pass::{Mode, PassId};
+use crate::pass::{Mode, PassId, Target};
 use crate::report::{Change, Report, Residue, ScrubMatch, Skip};
 use crate::toolchain::Toolchain;
 
@@ -54,21 +54,36 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn on(&self, pass: PassId) -> bool {
-        self.cfg.is_enabled(pass) && !self.scope.held.contains(&pass)
+        self.cfg.is_enabled(pass) && !self.held(pass)
     }
 
     /// Turns `pass` off for the rest of this image, because of something about the whole image
     /// (`reason`), which the caller reports once. A forced pass goes ahead, and the report
-    /// lists the reason it overrode.
+    /// lists the reason it overrode. A pass that is off is recorded as held too: only forcing
+    /// it would help.
     pub fn hold(&mut self, pass: PassId, reason: &str) {
-        if !self.on(pass) {
+        if self.held(pass) {
             return;
         }
-        if self.forced(pass) {
+        if self.on(pass) && self.forced(pass) {
             self.overridden(pass, reason);
         } else {
             self.scope.held.push(pass);
         }
+    }
+
+    /// Holds every pass for `target` and the cross-format ones (see [`Ctx::hold`]).
+    pub fn hold_all(&mut self, target: Target, reason: &str) {
+        for pass in PassId::ALL.iter().copied() {
+            if pass.applies_to(target) {
+                self.hold(pass, reason);
+            }
+        }
+    }
+
+    /// Whether `pass` is held for this image.
+    pub fn held(&self, pass: PassId) -> bool {
+        self.scope.held.contains(&pass)
     }
 
     pub fn forced(&self, pass: PassId) -> bool {
@@ -162,17 +177,28 @@ impl<'a> Ctx<'a> {
     /// such data the same way: as residue, `kept (enable <pass>)`, with an optional note on
     /// what enabling it costs.
     pub fn kept(&mut self, pass: PassId, what: impl Into<String>, note: Option<&str>) {
-        // A held pass is on already; only forcing it helps.
-        let verb = if self.cfg.is_enabled(pass) {
-            "force"
-        } else {
-            "enable"
-        };
+        // Only forcing a held pass helps.
+        let force = self.cfg.is_enabled(pass) || self.held(pass);
+        self.kept_as(pass, what.into(), note, force);
+    }
+
+    /// [`Ctx::kept`] for data that `pass` removes only when forced, enabled or not.
+    pub fn kept_unless_forced(
+        &mut self,
+        pass: PassId,
+        what: impl Into<String>,
+        note: Option<&str>,
+    ) {
+        self.kept_as(pass, what.into(), note, true);
+    }
+
+    fn kept_as(&mut self, pass: PassId, what: String, note: Option<&str>, force: bool) {
+        let verb = if force { "force" } else { "enable" };
         let why = match note {
             Some(n) => format!("kept ({verb} {pass}; {n})"),
             None => format!("kept ({verb} {pass})"),
         };
-        self.add_residue(what.into(), why, Some(pass), false);
+        self.add_residue(what, why, Some(pass), false);
     }
 
     /// Records the environment the file is built for; the slices of a fat file are merged.

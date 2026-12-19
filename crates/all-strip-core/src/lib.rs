@@ -1,4 +1,4 @@
-//! Remove metadata from ELF, PE and Mach-O binaries without changing how they run.
+//! Remove metadata from ELF, PE, Mach-O and WebAssembly binaries without changing how they run.
 //!
 //! Every removal is a *pass* with a stable id (see [`PASSES`]) that a [`Config`] enables or
 //! disables. [`strip`] runs the enabled passes and returns the new bytes with a [`Report`] of
@@ -55,6 +55,7 @@ mod rust;
 mod scrub;
 mod toolchain;
 mod validate;
+mod wasm;
 
 pub use config::{Config, Preset, ScrubPath};
 pub use detect::{Format, detect};
@@ -79,6 +80,7 @@ pub fn strip(input: &[u8], config: &Config) -> Result<(Vec<u8>, Report)> {
         Format::Pe => strip_as::<pe::Image>(input, format, config),
         Format::MachO => strip_as::<macho::Image>(input, format, config),
         Format::MachOFat => strip_as::<macho::Fat>(input, format, config),
+        Format::Wasm => strip_as::<wasm::Module>(input, format, config),
     }
 }
 
@@ -101,7 +103,7 @@ fn strip_as<I: Input>(input: &[u8], format: Format, config: &Config) -> Result<(
             )));
         }
         validate::check_parses(p.bytes(), format)?;
-        if let Some(warning) = I::check_output(report.env, input, p.bytes())? {
+        if let Some(warning) = I::check_output(report.env, input, p.bytes(), p.allowed())? {
             report.warnings.push(warning);
         }
     }
