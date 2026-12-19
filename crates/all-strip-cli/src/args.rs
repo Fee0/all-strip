@@ -80,7 +80,7 @@ pub struct Cli {
     #[arg(short = 'm', long = "mode", value_name = "ID=MODE")]
     pub mode: Vec<String>,
 
-    /// Overwrite FROM with TO (padded to the same length) in read-only data. Enables scrub.paths.
+    /// Overwrite FROM with TO (padded to the same length) where scrub.paths looks. Enables scrub.paths.
     #[arg(long = "scrub-path", value_name = "FROM[=TO]")]
     pub scrub_path: Vec<String>,
 

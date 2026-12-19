@@ -291,6 +291,29 @@ fn tag_matches(v: &mut View, tag: &str, needle: &[u8], len: Option<usize>) {
     }
 }
 
+/// Tags the UTF-16 string (printable ASCII units) around each match of `needle` widened.
+fn tag_wide_matches(v: &mut View, tag: &str, needle: &[u8]) {
+    let wide: Vec<u8> = needle.iter().flat_map(|&b| [b, 0]).collect();
+    let unit = |d: &[u8], at: usize| (0x20..0x7f).contains(&d[at]) && d[at + 1] == 0;
+    let mut found = Vec::new();
+    for &(start, data) in &v.image {
+        for at in memchr::memmem::find_iter(data, &wide) {
+            let mut s = at;
+            while s >= 2 && unit(data, s - 2) {
+                s -= 2;
+            }
+            let mut e = at;
+            while e + 2 <= data.len() && unit(data, e) {
+                e += 2;
+            }
+            found.push(start + s as u64..start + e as u64);
+        }
+    }
+    for r in found {
+        v.region(format!("string {tag}"), r);
+    }
+}
+
 /// Tags what the scrubbing passes overwrite: compiler ident strings, `/rustc/<commit>/` paths
 /// and strings holding a home directory, the standard library's dependencies, a CI runner's (GitHub Actions' container home and
 /// checkouts, a Windows runner's checkout) or one of Cargo's (registry, git checkouts, rustup's
@@ -300,6 +323,8 @@ fn string_regions(v: &mut View) {
     tag_matches(v, "rustc-commit", b"/rustc/", Some(48));
     for home in [&b"/home/"[..], b"/Users/", b"\\Users\\"] {
         tag_matches(v, "home-path", home, None);
+        // MSVC's wide `__FILE__` (`__FILEW__`).
+        tag_wide_matches(v, "home-path", home);
     }
     tag_matches(v, "std-deps", b"/rust/deps", None);
     for ci in [&b"/github/"[..], b"/__w/", b":\\a\\", b":/a/"] {

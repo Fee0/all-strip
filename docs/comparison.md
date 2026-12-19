@@ -63,7 +63,7 @@ Legend: **Y** supported. **–** no option for it in that tool's documentation o
 | codesign, rcodesign, ldid, zsign | sign, re-sign or remove Mach-O signatures | refreshes ad-hoc signatures in place after its edits; `macho.code-signature` (opt-in) removes one; never signs with an identity |
 | object-rewrite | delete or rename sections and symbols | no generic editing; a fixed set of passes |
 | garble, `-trimpath`, Cargo `trim-paths` | remove names and paths at build time | post-link: `scrub.paths` (including the Cargo registry, git checkout, OUT_DIR and rustup directories in Rust panic locations), `scrub.rustc-commit`, `go.buildinfo` (all opt-in), and by default `go.buildid` and `rust.audit-data` (cargo-auditable's dependency list); names the runtime reads (Go `pclntab`, type names) stay |
-| nuke-refs, refix | same-length overwrite of a known string | `scrub.paths` finds home-directory paths itself (`auto`) or takes `--scrub-path` strings, only in read-only data |
+| nuke-refs, refix | same-length overwrite of a known string | `scrub.paths` finds home-directory paths itself (`auto`) or takes `--scrub-path` strings, in read-only data and in strings of writable data no relocation touches |
 | mat2, ExifTool | metadata in documents and media | – (they treat executables as unsupported or read-only) |
 
 ## What only all-strip does
@@ -74,7 +74,7 @@ The survey listed seven capabilities no tool had. All seven are in all-strip:
 2. **Metadata inside loaded ELF segments:** the build ID, package note and ABI note are overwritten in place, and unreferenced `.dynstr` bytes are zeroed.
 3. **A complete PE pass:** the Rich header, debug directory, every directory timestamp, versions, DOS stub, COFF symbols, the DLL image base, and optionally signature, overlay and version resource, with the checksum recomputed.
 4. **Mach-O metadata Apple's tools miss:** dylib timestamps, function starts, data in code and header padding, with ad-hoc signatures refreshed in the same step.
-5. **Finding path strings:** `scrub.paths` detects home-directory paths and CI runners' directories (GitHub Actions' homes and checkouts, which name the repository), and in Rust binaries the build directories Cargo and rustup put in front of source paths, in read-only data without being told the string.
+5. **Finding path strings:** `scrub.paths` detects home-directory paths and CI runners' directories (GitHub Actions' homes and checkouts, which name the repository), and in Rust binaries the build directories Cargo and rustup put in front of source paths, without being told the string: in read-only data, and in the strings of writable data that no relocation touches (MSVC may put C string literals, `__FILE__` among them, in `.data`).
 6. **Knowing the toolchain:** it detects Rust, Go, MSVC, MinGW, .NET, Swift, Objective-C, PyInstaller, NSIS, Inno Setup and AppImage. Passes decline where that toolchain reads the data at run time; for example, an NSIS installer checks a CRC over its own file, an AppImage's runtime finds its file system image at the end of the section headers, and a Rust proc-macro is loaded by rustc.
 7. **Reporting what stays:** every run lists the remaining metadata and why it stays.
 

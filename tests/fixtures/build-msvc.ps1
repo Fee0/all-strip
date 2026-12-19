@@ -15,18 +15,19 @@ $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
 
 $work = Join-Path ([IO.Path]::GetTempPath()) "all-strip-msvc-$PID"
 New-Item -ItemType Directory -Force $work | Out-Null
-Copy-Item "$src\hello.c", "$src\lib.c", "$src\exc.cpp" $work
+Copy-Item "$src\hello.c", "$src\lib.c", "$src\exc.cpp", "$src\cdata.c" $work
 New-Item -ItemType Directory -Force $out | Out-Null
 
 $cmds = @(
     'cl /nologo /O1 /Zi /LD lib.c /Fe:msvc-fix.dll /link /DEBUG /PDBALTPATH:C:\Users\alice\work\msvc-fix.pdb',
     'cl /nologo /O1 /Zi hello.c msvc-fix.lib /Fe:msvc-hello.exe /link /DEBUG /PDBALTPATH:C:\Users\alice\work\msvc-hello.pdb',
-    'cl /nologo /O1 /Zi /EHsc /GR exc.cpp /Fe:msvc-exc.exe /link /DEBUG /PDBALTPATH:C:\Users\alice\work\msvc-exc.pdb'
+    'cl /nologo /O1 /Zi /EHsc /GR exc.cpp /Fe:msvc-exc.exe /link /DEBUG /PDBALTPATH:C:\Users\alice\work\msvc-exc.pdb',
+    'cl /nologo /O1 /Zi cdata.c /Fe:msvc-data.exe /link /DEBUG /PDBALTPATH:C:\Users\alice\work\msvc-data.pdb'
 ) -join ' && '
 cmd /c "`"$vcvars`" >nul && cd /d `"$work`" && $cmds"
 if ($LASTEXITCODE -ne 0) { throw "MSVC build failed ($LASTEXITCODE)" }
 
-foreach ($f in 'msvc-fix.dll', 'msvc-hello.exe', 'msvc-exc.exe') {
+foreach ($f in 'msvc-fix.dll', 'msvc-hello.exe', 'msvc-exc.exe', 'msvc-data.exe') {
     $bytes = [IO.File]::ReadAllBytes((Join-Path $work $f))
     $text = [Text.Encoding]::ASCII.GetString($bytes) + [Text.Encoding]::Unicode.GetString($bytes)
     if ($text.IndexOf($env:USERNAME, [StringComparison]::OrdinalIgnoreCase) -ge 0) {

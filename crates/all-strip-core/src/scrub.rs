@@ -1,9 +1,9 @@
 //! Same-length string scrubbing in read-only data: compiler idents, Rust compiler commit hashes,
 //! home-directory or user-given path prefixes, and the build directories in front of Rust source
-//! paths.
+//! paths. Paths are also scrubbed in the strings of writable data that no relocation touches.
 //!
-//! Only bytes inside the given ranges (read-only data sections) are touched, and every
-//! replacement has the length of what it replaces, so no offset anywhere changes.
+//! Only bytes inside the given ranges are touched, and every replacement has the length of what
+//! it replaces, so no offset anywhere changes.
 
 use std::ops::Range;
 
@@ -15,21 +15,65 @@ use crate::patcher::Patcher;
 use crate::report::count;
 use crate::toolchain::Toolchain;
 
-/// `ranges` come from the parsed models, which keep them inside the file. `idents` are the
-/// sections where a linker collects compiler ident strings into loaded data (MinGW's `.rdata`).
+/// `ranges` (read-only data) and `writable` (writable data no relocation touches) come from the
+/// parsed models, which keep them inside the file. `idents` are the sections where a linker
+/// collects compiler ident strings into loaded data (MinGW's `.rdata`).
 pub(crate) fn run(
     p: &mut Patcher,
     ctx: &mut Ctx,
     ranges: &[Range<usize>],
+    writable: &[Range<usize>],
     idents: &[Range<usize>],
 ) -> Result<()> {
     debug_assert!(ranges.iter().all(|r| r.end <= p.len()), "{ranges:?}");
+    debug_assert!(writable.iter().all(|r| r.end <= p.len()), "{writable:?}");
     debug_assert!(idents.iter().all(|r| r.end <= p.len()), "{idents:?}");
     let ranges: Vec<Range<usize>> = ranges.iter().filter(|r| r.start < r.end).cloned().collect();
     compiler_ident(p, ctx, idents)?;
     rustc_commit(p, ctx, &ranges)?;
-    paths(p, ctx, &ranges)?;
+    // Paths, in read-only data and in the strings of writable data.
+    let mut all = ranges;
+    all.extend(strings_in(p.bytes(), writable));
+    all.sort_by_key(|r| r.start);
+    paths(p, ctx, &all)?;
     Ok(())
+}
+
+/// The NUL-terminated strings in `ranges`, of at least 4 characters: 8-bit ones (printable
+/// ASCII, tabs and UTF-8) and UTF-16 ones of printable ASCII at even offsets, without the
+/// terminator. A string that `ranges` cut short (by a relocation) is not one.
+fn strings_in(d: &[u8], ranges: &[Range<usize>]) -> Vec<Range<usize>> {
+    const MIN: usize = 4;
+    let text = |b: u8| b == b'\t' || (0x20..0x7f).contains(&b) || b >= 0x80;
+    let mut out = Vec::new();
+    for r in ranges {
+        let s = &d[r.clone()];
+        // 8-bit.
+        let mut start = 0;
+        for (i, &b) in s.iter().enumerate() {
+            if text(b) {
+                continue;
+            }
+            if b == 0 && i - start >= MIN {
+                out.push(r.start + start..r.start + i);
+            }
+            start = i + 1;
+        }
+        // UTF-16, in units from the first even offset.
+        let mut at = r.start + r.start % 2;
+        let mut start = at;
+        while at + 2 <= r.end {
+            let u = u16::from_le_bytes([d[at], d[at + 1]]);
+            if !(0x20..0x7f).contains(&u) {
+                if u == 0 && at - start >= 2 * MIN {
+                    out.push(start..at);
+                }
+                start = at + 2;
+            }
+            at += 2;
+        }
+    }
+    out
 }
 
 /// All matches of `needle` inside the ranges, as absolute offsets.
@@ -763,16 +807,14 @@ fn kept_paths(ctx: &mut Ctx, homes: &[Home], paths: &[RustPath]) {
         .partition(|h| h.ci);
     let mut what = Vec::new();
     if !homes.is_empty() {
-        what.push(format!(
-            "{} in read-only data",
-            count(homes.len(), "home-directory path", "home-directory paths")
+        what.push(count(
+            homes.len(),
+            "home-directory path",
+            "home-directory paths",
         ));
     }
     if !ci.is_empty() {
-        what.push(format!(
-            "{} in read-only data",
-            count(ci.len(), "CI runner path", "CI runner paths")
-        ));
+        what.push(count(ci.len(), "CI runner path", "CI runner paths"));
     }
     if !dirs.is_empty() {
         what.push(format!(
@@ -874,6 +916,23 @@ mod tests {
             .into_iter()
             .map(|h| s[h.start..h.start + h.units * h.w].to_vec())
             .collect()
+    }
+
+    #[test]
+    fn strings_in_writable_data() {
+        let strings = |d: &[u8], r: Range<usize>| -> Vec<Range<usize>> { strings_in(d, &[r]) };
+        // NUL-terminated, at least 4 characters; a run the range cuts short is none.
+        let d = b"\x01abc\0path\0\xffC:\\x\0tail";
+        assert_eq!(strings(d, 0..d.len()), [5..9, 10..15]);
+        assert_eq!(strings(d, 0..13), [5..9]);
+        // UTF-16 at even offsets, ended by a 0 unit.
+        let mut w = vec![0xff, 0xff];
+        w.extend(widen(b"C:\\x\\y", 2));
+        w.extend([0, 0, b'a', 0]);
+        assert_eq!(strings(&w, 0..w.len()), [2..14]);
+        // An odd range start still reads units at even offsets.
+        assert_eq!(strings(&w, 1..w.len()), [2..14]);
+        assert_eq!(strings(&w, 3..w.len()), [4..14]);
     }
 
     #[test]

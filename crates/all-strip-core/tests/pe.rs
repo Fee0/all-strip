@@ -1002,3 +1002,89 @@ fn empty_certificate_entry_inside_the_overlay() {
     let (out, report) = strip_with(&d, &only(&["pe.authenticode"]));
     assert!(contains(&out, b"OVERLAY-PAYLOAD"), "{:?}", report.changes);
 }
+
+/// The `.data` section's file range and the file offsets of the base relocation targets in it.
+fn data_relocs(d: &[u8]) -> (std::ops::Range<usize>, Vec<usize>) {
+    let f = PeFile64::parse(d).unwrap();
+    let sections = f.section_table();
+    let data = f.section_by_name(".data").unwrap().file_range().unwrap();
+    let data = data.0 as usize..(data.0 + data.1) as usize;
+    let mut blocks = f
+        .data_directories()
+        .relocation_blocks(d, &sections)
+        .unwrap()
+        .unwrap();
+    let mut targets = Vec::new();
+    while let Some(block) = blocks.next().unwrap() {
+        for r in block {
+            if r.typ == object::pe::IMAGE_REL_BASED_DIR64 {
+                let off = sections.pe_file_range_at(r.virtual_address).unwrap().0 as usize;
+                if data.contains(&off) {
+                    targets.push(off);
+                }
+            }
+        }
+    }
+    (data, targets)
+}
+
+/// MSVC puts arrays initialized from string literals (`char f[] = __FILE__`) in writable
+/// `.data`: their paths are scrubbed like those in read-only data (the fixture runs the same).
+#[test]
+fn paths_in_writable_data_are_scrubbed() {
+    let input = fixture("pe/msvc-data.exe");
+    let (data, relocs) = data_relocs(&input);
+    let narrow = b"C:\\Users\\alice\\work\\src\\cdata.c\0";
+    let in_data = |d: &[u8], s: &[u8]| contains(&d[data.clone()], s);
+    assert!(in_data(&input, narrow));
+    assert!(in_data(
+        &input,
+        &utf16("C:\\Users\\alice\\work\\src\\cdata.c")
+    ));
+    assert!(!relocs.is_empty(), "names[] holds relocated pointers");
+    let (out, report) = strip_with(&input, &preset(Preset::Max));
+    assert!(!contains(&out, b"alice"));
+    assert!(!contains(&out, &utf16("alice")));
+    // The home directory goes, the drive letter and the rest of the path stay.
+    let filled = [&b"C:"[..], &[b'\\'; 13], b"work\\src\\cdata.c\0"].concat();
+    assert!(in_data(&out, &filled));
+    assert!(report.changes.iter().any(|c| c.pass == "scrub.paths"));
+    // The relocated pointers are as they were.
+    for &at in &relocs {
+        assert_eq!(out[at..at + 8], input[at..at + 8]);
+    }
+}
+
+/// A string that a base relocation's target cuts through is no string: the loader adds to the
+/// target, so the bytes may be a pointer. It stays as it is.
+#[test]
+fn relocation_targets_in_writable_data_stay() {
+    let mut input = fixture("pe/msvc-data.exe");
+    let (data, relocs) = data_relocs(&input);
+    let path = b"C:\\Users\\bob\\work\\src\\reloc.c\0";
+    let at = relocs
+        .iter()
+        .map(|&r| r - 12)
+        .find(|&at| data.contains(&at) && data.contains(&(at + path.len())))
+        .unwrap();
+    input[at..at + path.len()].copy_from_slice(path);
+    let (out, _) = strip_with(&input, &preset(Preset::Max));
+    assert_eq!(out[at..at + path.len()], input[at..at + path.len()]);
+    // The fixture's own path, away from any target, goes.
+    assert!(!contains(&out, b"alice"));
+}
+
+/// Without base relocations nothing tells a pointer in writable data from text: the strings
+/// there stay (those in read-only data still go).
+#[test]
+fn writable_data_without_relocations_stays() {
+    let mut input = fixture("pe/msvc-data.exe");
+    let (data, _) = data_relocs(&input);
+    let reloc_dir = dir_at(&input, 5);
+    input[reloc_dir..reloc_dir + 8].fill(0);
+    let narrow = b"C:\\Users\\alice\\work\\src\\cdata.c\0";
+    let (out, report) = strip_with(&input, &preset(Preset::Max));
+    assert!(contains(&out[data.clone()], narrow));
+    assert!(report.changes.iter().any(|c| c.pass == "scrub.paths"));
+    assert!(!contains(&out[..data.start], b"alice"));
+}

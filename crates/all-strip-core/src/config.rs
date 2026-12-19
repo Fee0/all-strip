@@ -28,7 +28,7 @@ impl Preset {
     }
 }
 
-/// An explicit `FROM[=TO]` string to overwrite in read-only data.
+/// An explicit `FROM[=TO]` string to overwrite in loaded data (see `scrub.paths`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScrubPath {
     /// The string to find, such as a build directory.
@@ -146,7 +146,7 @@ impl Config {
         Ok(())
     }
 
-    /// Adds a string for `scrub.paths` to overwrite in read-only data. `to` must not be
+    /// Adds a string for `scrub.paths` to overwrite in loaded data. `to` must not be
     /// longer than `from`; it is padded with the path separator used in `from`. This does not
     /// enable `scrub.paths`.
     pub fn add_scrub_path(&mut self, from: &str, to: &str) -> Result<()> {

@@ -43,6 +43,7 @@ pe/standalone-overlay.exe  windows-x86_64
 pe/msvc-hello.exe          windows-x86_64 pe/msvc-fix.dll
 pe/msvc-fix.dll            lib
 pe/msvc-exc.exe            windows-x86_64
+pe/msvc-data.exe           windows-x86_64
 macho/hello-x86_64         macos-x86_64   macho/libfix-x86_64.dylib=libfix.dylib
 macho/libfix-x86_64.dylib  lib
 macho/hello-aarch64        macos-aarch64  macho/libfix-aarch64.dylib=libfix.dylib

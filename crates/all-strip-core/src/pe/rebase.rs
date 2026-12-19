@@ -93,7 +93,7 @@ pub(super) fn image_base(pe: &Pe, p: &mut Patcher, ctx: &mut Ctx) -> Result<()> 
 
 /// File offsets and widths (4 for HIGHLOW, 8 for DIR64) of every base relocation target, or None
 /// if any entry is of another kind or points outside the file data.
-fn reloc_targets(pe: &Pe, p: &Patcher) -> Option<Vec<(usize, usize)>> {
+pub(super) fn reloc_targets(pe: &Pe, p: &Patcher) -> Option<Vec<(usize, usize)>> {
     let table = pe.dir_data(p.bytes(), DIR_BASERELOC)?;
     let mut out = Vec::new();
     let mut at = table.start;

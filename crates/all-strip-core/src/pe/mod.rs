@@ -260,6 +260,32 @@ impl Container for Image {
             .collect()
     }
 
+    /// Initialized, writable data sections (`.data`), without the data directories and the
+    /// targets of base relocations: the loader adds to each target, so a pointer may sit there.
+    /// Without relocations nothing is claimed, since then nothing tells pointers apart.
+    fn writable_ranges(&self, p: &Patcher) -> Vec<Range<usize>> {
+        let (pe, d) = (&self.pe, p.bytes());
+        let Some(relocs) = rebase::reloc_targets(pe, p) else {
+            return Vec::new();
+        };
+        let sections: Vec<Range<usize>> = pe
+            .sections
+            .iter()
+            .filter(|s| {
+                s.chars & (SCN_CNT_INITIALIZED_DATA | SCN_MEM_WRITE)
+                    == SCN_CNT_INITIALIZED_DATA | SCN_MEM_WRITE
+                    && s.chars & (SCN_MEM_EXECUTE | SCN_MEM_DISCARDABLE) == 0
+            })
+            .map(|s| s.mapped(s.data_size(), d.len()))
+            .collect();
+        let mut holes: Vec<Range<usize>> = pe
+            .rva_dirs(d)
+            .filter_map(|(rva, size)| pe.rva_to_off(rva, size).map(|o| o..o + size as usize))
+            .collect();
+        holes.extend(relocs.into_iter().map(|(at, width)| at..at + width));
+        crate::bytes::subtract(&sections, &holes)
+    }
+
     /// MinGW's linker puts GCC's idents at the end of `.rdata` (as the loader maps it).
     fn ident_ranges(&self, p: &Patcher) -> Vec<Range<usize>> {
         self.pe

@@ -4,7 +4,7 @@
 //! input through [`run`], which drives the phases; a file that wraps several binaries (a fat
 //! Mach-O) implements [`Input`] itself and runs its members as containers. The order matters: in-place passes run
 //! while the original headers still describe the file, string scrubbing runs on read-only data
-//! and the language passes on the places their toolchain uses (never on the whole file, which
+//! (and paths in the strings of writable data no relocation touches) and the language passes on the places their toolchain uses (never on the whole file, which
 //! may embed other binaries as data; what they look for in read-only data is found before string
 //! scrubbing rewrites it), the unloaded tail is rebuilt after that,
 //! and values derived from the output (hashes, checksums, signatures) are computed last, on the
@@ -41,6 +41,13 @@ pub(crate) trait Container: Sized {
     /// Loaded, read-only, non-code data: where string scrubbing looks, and where Go keeps
     /// `runtime.modinfo`.
     fn readonly_ranges(&self, p: &Patcher) -> Vec<Range<usize>>;
+
+    /// Loaded, writable, non-code data in which path strings may be scrubbed too: only bytes
+    /// that neither the loader nor a relocation touches (empty where that cannot be told). MSVC
+    /// may put C string literals, `__FILE__` among them, there.
+    fn writable_ranges(&self, _p: &Patcher) -> Vec<Range<usize>> {
+        Vec::new()
+    }
 
     /// Sections where the linker collects compiler ident strings into loaded data (MinGW's
     /// `.rdata`). Other formats keep idents in unloaded sections.
@@ -135,11 +142,17 @@ fn run<C: Container>(data: Vec<u8>, ctx: &mut Ctx) -> Result<Stripped> {
     p.protect_code(code);
     c.in_place(&mut p, ctx)?;
     let ranges = c.readonly_ranges(&p);
+    // Go's writable data is its runtime's.
+    let writable = if ctx.has_toolchain(crate::toolchain::Toolchain::Go) {
+        Vec::new()
+    } else {
+        c.writable_ranges(&p)
+    };
     let (idents, go, rust) = (c.ident_ranges(&p), c.go_places(&p), c.rust_sections(&p));
     rust.detect(ctx);
     // Before scrubbing, which may rewrite runtime.modinfo's copy in read-only data.
     let modinfo = crate::go::modinfo(&p, &go, &ranges);
-    crate::scrub::run(&mut p, ctx, &ranges, &idents)?;
+    crate::scrub::run(&mut p, ctx, &ranges, &writable, &idents)?;
     crate::go::run(&mut p, ctx, &go, &modinfo)?;
     crate::rust::run(&mut p, ctx, &rust)?;
     let preserved = c.rebuild(&mut p, ctx)?;
