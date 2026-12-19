@@ -54,7 +54,11 @@ CI runs these checks, plus the doc build and the publish dry-run below, on every
   CARGO_HOME="$(mktemp -d)" cargo publish --workspace --dry-run --allow-dirty --locked
   ```
   - **Why the fresh `CARGO_HOME`:** a plain dry run reuses the copy of `all-strip-core` that an earlier dry run unpacked under `~/.cargo/registry/src/`. It would then check `astrip` against old library code. With a fresh `CARGO_HOME`, the dependencies download again, which takes about a minute.
-  - **Never run `cargo publish` for real.**
+  - **Never run `cargo publish` for real.** Releases publish from CI (below).
+
+## Releases
+
+A tag `vX.Y.Z` on a commit whose crates carry version `X.Y.Z` starts the Release workflow (`.github/workflows/release.yml`). It checks the tag against the version, builds and strips the binaries for four targets, attaches them to a draft GitHub release, and then publishes both crates to crates.io through trusted publishing, in the `crates-io` environment. To prepare one, raise `version` in the root `Cargo.toml`, give the `## [Unreleased]` section of `CHANGELOG.md` the version and date, and let CI pass before tagging. Push the tag only when asked: a published version can never be replaced. Publishing the draft release is left to a person.
 
 ## Generated files
 
