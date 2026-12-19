@@ -4,7 +4,7 @@
 
 mod common;
 
-use all_strip_core::Preset;
+use all_strip_core::{PassId, Preset, Report};
 use common::*;
 
 /// What a .NET apphost keeps after its bundle's header offset: SHA-256 of ".net core bundle".
@@ -101,5 +101,46 @@ fn apphost_without_a_bundle_is_no_dotnet_app() {
         !report.toolchains.iter().any(|t| *t == "dotnet"),
         "{:?}",
         report.toolchains
+    );
+}
+
+/// Forcing the pass that cuts appended data cuts the bundle: the report then lists it as
+/// removed, not as kept. Forcing the other format's pass changes nothing and reports nothing.
+#[test]
+fn a_forced_cut_is_no_kept_bundle() {
+    let d = fixture("pe/dotnet-single.exe");
+    let kept = |r: &Report| {
+        r.residue
+            .iter()
+            .any(|r| r.why.starts_with("the program itself"))
+    };
+    let mut cfg = preset(Preset::Default);
+    cfg.force("pe.overlay").unwrap();
+    let (out, report) = strip_with(&d, &cfg);
+    assert!(out.len() < d.len(), "the forced pass cut nothing");
+    assert!(!kept(&report), "{:?}", report.residue);
+    assert!(report.forced.iter().any(|f| f.pass == PassId::PeOverlay));
+
+    let mut cfg = preset(Preset::Default);
+    cfg.force("elf.trailing-data").unwrap();
+    let (out, report) = strip_with(&d, &cfg);
+    assert_eq!(out[d.len() - 4096..], d[d.len() - 4096..]);
+    assert!(kept(&report), "{:?}", report.residue);
+    assert!(report.forced.is_empty(), "{:?}", report.forced);
+}
+
+/// Under `max`, `elf.trailing-data` is on but held for the bundle: the section headers'
+/// decline must not suggest enabling it.
+#[test]
+fn held_trailing_data_is_not_suggested() {
+    let d = fixture("elf/hello");
+    let input = [d.as_slice(), &pyinstaller_archive()].concat();
+    let (_, report) = strip_with(&input, &preset(Preset::Max));
+    let reasons: Vec<&str> = report.skipped.iter().map(|s| s.reason.as_str()).collect();
+    assert!(
+        !reasons
+            .iter()
+            .any(|r| r.contains("enable elf.trailing-data")),
+        "{reasons:?}"
     );
 }

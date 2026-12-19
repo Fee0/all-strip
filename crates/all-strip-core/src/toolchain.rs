@@ -2,6 +2,7 @@
 
 use crate::bytes::{Endian, contains, find_iter};
 use crate::ctx::Ctx;
+use crate::detect::Format;
 use crate::pass::PassId;
 
 /// A toolchain or runtime recognised in the input.
@@ -111,10 +112,16 @@ fn dotnet_bundle(data: &[u8]) -> bool {
     })
 }
 
-/// Holds the passes that cut data appended after the image: a bundled program's.
-fn hold_tail(ctx: &mut Ctx, why: &str) {
-    ctx.hold(PassId::PeOverlay, why);
-    ctx.hold(PassId::ElfTrailingData, why);
+/// Holds the pass that cuts data appended after the image (a bundled program's) in this
+/// file's format. Returns whether the data stays: false when a forced pass cuts it.
+fn hold_tail(ctx: &mut Ctx, why: &str) -> bool {
+    let pass = match ctx.report.format {
+        Format::Pe => PassId::PeOverlay,
+        Format::Elf => PassId::ElfTrailingData,
+        Format::MachO | Format::MachOFat | Format::Wasm => return true,
+    };
+    ctx.hold(pass, why);
+    ctx.held(pass)
 }
 
 /// Records toolchains and runtimes recognisable from the file contents.
@@ -132,24 +139,26 @@ pub(crate) fn detect(data: &[u8], ctx: &mut Ctx) {
     }
     if dotnet_bundle(data) {
         ctx.toolchain(Toolchain::Dotnet);
-        hold_tail(
+        if hold_tail(
             ctx,
             ".NET single-file app: the data after the image is the program, which the apphost reads at a file offset it stores",
-        );
-        ctx.residue(
-            "the bundled .NET program (its assemblies and their metadata)",
-            "the program itself; strip its parts before bundling",
-        );
+        ) {
+            ctx.residue(
+                "the bundled .NET program (its assemblies and their metadata)",
+                "the program itself; strip its parts before bundling",
+            );
+        }
     }
     if pyinstaller_cookie(data) {
         ctx.toolchain(Toolchain::Pyinstaller);
-        hold_tail(
+        if hold_tail(
             ctx,
             "PyInstaller bundle: the data after the image is the program, which the bootloader finds from the end of the file",
-        );
-        ctx.residue(
-            "PyInstaller archive (bundled Python modules and their paths)",
-            "the program itself; extract and clean it separately",
-        );
+        ) {
+            ctx.residue(
+                "PyInstaller archive (bundled Python modules and their paths)",
+                "the program itself; extract and clean it separately",
+            );
+        }
     }
 }

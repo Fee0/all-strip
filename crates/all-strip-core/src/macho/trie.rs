@@ -53,9 +53,11 @@ const NAME_BYTES_PER_BYTE: usize = 64;
 /// two edges to it: ld64 writes a tree, and following a cycle never ends. Also terminal
 /// payloads that add up to more than the trie (they overlap), and names adding up to more
 /// than a real trie of this size holds (a chain of terminal nodes, each name one byte longer).
-/// Either would make the copies quadratic in the trie size. And a name exported twice (an
-/// empty edge, or two edges that spell it): [`build`] keeps one, so a trie rebuilt from it
-/// would lose the other's address.
+/// Either would make the copies quadratic in the trie size. And an empty edge, or two edges
+/// from one node that start with the same byte: ld64 writes neither, dyld follows the first
+/// edge that matches and never comes back, so it may not find a name behind the second, which
+/// a trie rebuilt from the names would let it find. (They are also the only way to export a
+/// name twice.)
 pub fn parse(d: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
     let mut out = Vec::new();
     let mut seen = vec![false; d.len()];
@@ -77,8 +79,13 @@ pub fn parse(d: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
         pos = payload_end;
         let children = *d.get(pos)?;
         pos += 1;
+        let mut firsts = [false; 256];
         for _ in 0..children {
             let end = pos + d.get(pos..)?.iter().position(|&b| b == 0)?;
+            // Empty (first byte the terminating NUL) or not the only edge with its first byte.
+            if end == pos || std::mem::replace(&mut firsts[usize::from(d[pos])], true) {
+                return None;
+            }
             let mut name = prefix.clone();
             name.extend_from_slice(&d[pos..end]);
             budget = budget.checked_sub(name.len())?;
@@ -91,11 +98,6 @@ pub fn parse(d: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
             }
             stack.push((child, name));
         }
-    }
-    let mut names: Vec<&[u8]> = out.iter().map(|(n, _)| n.as_slice()).collect();
-    names.sort_unstable();
-    if names.windows(2).any(|w| w[0] == w[1]) {
-        return None;
     }
     Some(out)
 }
@@ -256,11 +258,16 @@ mod tests {
             0, 2, b'_', 0, 9, b'_', b'a', 0, 14, 0, 1, b'a', 0, 18, 2, 0, 1, 0, 2, 0, 2, 0,
         ];
         assert_eq!(parse(&t), None);
-        // The same trie with "_b" under node 9 is a sound one.
+        // The same trie with "_b" under node 9 names each once, but dyld follows "_" and never
+        // finds "_a": a rebuilt trie would export it.
         t[11] = b'b';
+        assert_eq!(parse(&t), None);
+        // With "a_" for "_a" the edges start apart, and it is sound.
+        t[5] = b'a';
+        t[6] = b'_';
         let mut names: Vec<Vec<u8>> = parse(&t).unwrap().into_iter().map(|e| e.0).collect();
         names.sort();
-        assert_eq!(names, [b"_a".to_vec(), b"_b".to_vec()]);
+        assert_eq!(names, [b"_b".to_vec(), b"a_".to_vec()]);
     }
 
     /// Two edges to one node make the names under it twice; a chain of such nodes doubles

@@ -2775,7 +2775,7 @@ pe/dotnet-hello.dll scrub-path 37d74509d8357816 d24b731035dd12c8
 pe/dotnet-single.exe minimal f0adea2a8e9ec3a3 354e936c36add283
 pe/dotnet-single.exe default 7b722f739f4089db d1126c593a46eee5
 pe/dotnet-single.exe max 2afcb7bf0fb4a1e9 ed3dc638a7c1082d
-pe/dotnet-single.exe all-forced 0c8a6d3675f49221 245665158fa8198d
+pe/dotnet-single.exe all-forced 0c8a6d3675f49221 042019799c00cd99
 pe/dotnet-single.exe elf.symtab 39b0c0775a9b956d da455c58066d35fd
 pe/dotnet-single.exe elf.debug 39b0c0775a9b956d da455c58066d35fd
 pe/dotnet-single.exe elf.comment 39b0c0775a9b956d da455c58066d35fd
@@ -2789,7 +2789,7 @@ pe/dotnet-single.exe elf.package-note 39b0c0775a9b956d da455c58066d35fd
 pe/dotnet-single.exe elf.gdb-scripts 39b0c0775a9b956d da455c58066d35fd
 pe/dotnet-single.exe elf.section-headers 39b0c0775a9b956d da455c58066d35fd
 pe/dotnet-single.exe elf.dynstr-slack 39b0c0775a9b956d da455c58066d35fd
-pe/dotnet-single.exe elf.trailing-data 39b0c0775a9b956d b48e0e4939dbae0b
+pe/dotnet-single.exe elf.trailing-data 39b0c0775a9b956d da455c58066d35fd
 pe/dotnet-single.exe elf.rpath 39b0c0775a9b956d da455c58066d35fd
 pe/dotnet-single.exe elf.rpath=remove 39b0c0775a9b956d da455c58066d35fd
 pe/dotnet-single.exe elf.abi-note 39b0c0775a9b956d da455c58066d35fd
@@ -2806,7 +2806,7 @@ pe/dotnet-single.exe pe.checksum 435e51f3b089f650 973e411749785ad7
 pe/dotnet-single.exe pe.image-base 39b0c0775a9b956d da455c58066d35fd
 pe/dotnet-single.exe pe.authenticode 39b0c0775a9b956d da455c58066d35fd
 pe/dotnet-single.exe pe.version-info 610122915f3a9fd5 5330c6ebc059575f
-pe/dotnet-single.exe pe.overlay 7442d011357030d0 9483bba19f0fdf3c
+pe/dotnet-single.exe pe.overlay 7442d011357030d0 c4867aa1dc2cc79b
 pe/dotnet-single.exe pe.image-version 39b0c0775a9b956d da455c58066d35fd
 pe/dotnet-single.exe pe.cet-debug-entry 39b0c0775a9b956d da455c58066d35fd
 pe/dotnet-single.exe pe.rust-metadata 39b0c0775a9b956d da455c58066d35fd

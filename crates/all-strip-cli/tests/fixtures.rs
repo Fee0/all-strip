@@ -211,12 +211,24 @@ fn stage(f: &Fixture, dir: &Path, binary: &[u8], cfg: Option<&Config>) -> (PathB
 }
 
 fn run(exe: &Path) -> (String, String, Option<i32>) {
-    let out = Command::new(exe)
-        .arg("arg-one")
-        .current_dir(exe.parent().unwrap())
-        .env("RUST_BACKTRACE", "0")
-        .output()
-        .unwrap_or_else(|e| panic!("cannot run {}: {e}", exe.display()));
+    let mut tries = 0;
+    let out = loop {
+        match Command::new(exe)
+            .arg("arg-one")
+            .current_dir(exe.parent().unwrap())
+            .env("RUST_BACKTRACE", "0")
+            .output()
+        {
+            // ETXTBSY ("text file busy"): the fixtures are written and run on several threads,
+            // and a child another thread is starting holds a copy of this file's write handle
+            // until it execs. That passes quickly.
+            Err(e) if cfg!(unix) && e.raw_os_error() == Some(26) && tries < 100 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            r => break r.unwrap_or_else(|e| panic!("cannot run {}: {e}", exe.display())),
+        }
+    };
     (
         String::from_utf8_lossy(&out.stdout).into_owned(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
@@ -326,7 +338,8 @@ fn runnable_fixtures_behave_identically() {
     if hosts.contains(&"windows-x86_64-dotnet") {
         assert!(
             dotnet_runtime(),
-            "no .NET runtime (8 or later) found: install one, or set              ALL_STRIP_SKIP_HOSTS=windows-x86_64-dotnet to skip its fixtures"
+            "no .NET runtime (8 or later) found: install one, or set \
+             ALL_STRIP_SKIP_HOSTS=windows-x86_64-dotnet to skip its fixtures"
         );
     }
     // The fixtures run side by side, each in its own scratch directories.
@@ -348,14 +361,7 @@ fn runnable_fixtures_behave_identically() {
         .iter()
         .filter_map(|r| r.as_ref().err().map(String::as_str))
         .collect();
-    assert!(
-        failures.is_empty(),
-        "{}",
-        failures.join(
-            "
-"
-        )
-    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
     let checked: usize = results.iter().flatten().sum();
     eprintln!("run-equivalence: {checked} stripped variants behaved identically");
 }
@@ -391,9 +397,7 @@ fn run_variants(f: &Fixture) -> Result<usize, String> {
         let _ = fs::remove_dir_all(&dir);
         let differs = |what: &str, a: &dyn std::fmt::Debug, b: &dyn std::fmt::Debug| {
             format!(
-                "{} [{name}]: {what} differs
-  original: {b:?}
-  stripped: {a:?}",
+                "{} [{name}]: {what} differs\n  original: {b:?}\n  stripped: {a:?}",
                 f.path
             )
         };

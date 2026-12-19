@@ -392,7 +392,12 @@ impl SectionPlan {
                     _ => format!("shared library for {env}, whose loader may need them"),
                 })
             } else if keep_layout {
-                hint = " (enable elf.trailing-data to remove it, or force this pass)";
+                // Held only for a bundled program, which enabling the pass would not cut.
+                hint = if ctx.held(PassId::ElfTrailingData) {
+                    " (a bundled program, which its runtime may read at a file offset: forcing this pass moves it)"
+                } else {
+                    " (enable elf.trailing-data to remove it, or force this pass)"
+                };
                 Some("data no section covers (appended or between sections) would move".into())
             } else {
                 None

@@ -445,7 +445,7 @@ fn home_prefixes(p: &Patcher, ranges: &[Range<usize>]) -> Vec<Home> {
     // The longest of those that start together, and none inside another (`/home/.cargo/` in
     // `/github/home/.cargo/`). One that starts at another's last separator continues the path
     // (`/home/alice/github/home/`) and joins it: filling only the first would leave the second
-    // for the next run to find.
+    // for the next run to find. It is a CI runner's only if both parts are.
     out.sort_by_key(|h| (h.start, std::cmp::Reverse(h.units)));
     let mut merged: Vec<Home> = Vec::with_capacity(out.len());
     for h in out {
@@ -454,7 +454,7 @@ fn home_prefixes(p: &Patcher, ranges: &[Range<usize>]) -> Vec<Home> {
                 let last_end = last.start + last.units * last.w;
                 if h.w == last.w && h.start + h.w == last_end && h.units > 1 {
                     last.units += h.units - 1;
-                    last.ci |= h.ci;
+                    last.ci &= h.ci;
                 }
             }
             _ => merged.push(h),
@@ -1447,6 +1447,16 @@ mod tests {
             matches(b"/github/home/.cargo/x"),
             vec![b"/github/home/".to_vec()]
         );
+        // The joined path is still a person's, and the report must say so.
+        let ci = |s: &[u8]| -> Vec<bool> {
+            let p = Patcher::new(s.to_vec(), Endian::Little);
+            home_prefixes(&p, &[0..s.len()])
+                .iter()
+                .map(|h| h.ci)
+                .collect()
+        };
+        assert_eq!(ci(b"/home/alice/github/home/x.txt"), [false]);
+        assert_eq!(ci(b"/github/home/github/workspace/x.txt"), [true]);
         // A path behind any `.rs` starts after it: one from the drive letter in front would end
         // at that `.rs`, before the Cargo directory, and leave it to a second run.
         let front = r"D:\x\src\lib.rsfoo/usr/local/cargo";
