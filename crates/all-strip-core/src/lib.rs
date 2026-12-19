@@ -1,4 +1,4 @@
-//! Remove metadata from ELF, PE, Mach-O and WebAssembly binaries without changing how they run.
+//! Remove metadata from ELF, PE, Mach-O and WebAssembly binaries.
 //!
 //! Every removal is a *pass* with a stable id (see [`PASSES`]) that a [`Config`] enables or
 //! disables. [`strip`] runs the enabled passes and returns the new bytes with a [`Report`] of

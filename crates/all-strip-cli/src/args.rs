@@ -12,8 +12,8 @@ use crate::config_file::ConfigFile;
 #[command(
     name = "astrip",
     version,
-    about = "Strip metadata from ELF, PE, Mach-O and WebAssembly binaries without changing how they run",
-    long_about = "Strip metadata from ELF, PE, Mach-O and WebAssembly binaries without changing how they run.\n\n\
+    about = "Strip metadata from ELF, PE, Mach-O and WebAssembly binaries",
+    long_about = "Strip metadata from ELF, PE, Mach-O and WebAssembly binaries.\n\n\
 Every removal is a pass with its own switch (see --list-passes). Passes are grouped in tiers:\n  \
 safe        nothing reads the data\n  \
 tooling     only debuggers, crash reporters, profilers or linkers notice\n  \

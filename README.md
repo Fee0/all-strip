@@ -4,7 +4,7 @@
 [![CI](https://github.com/Fee0/all-strip/actions/workflows/ci.yml/badge.svg)](https://github.com/Fee0/all-strip/actions/workflows/ci.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
-**Remove metadata from ELF, PE, Mach-O and WebAssembly binaries without changing how they run.**
+**Remove metadata from ELF, PE, Mach-O and WebAssembly binaries.**
 
 `strip` removes symbols and debug information. Binaries still carry build paths, user names, toolchain versions, timestamps and unique build IDs. all-strip removes those too, verifies every output before writing it, and reports what is left and why. The command is `astrip`.
 
