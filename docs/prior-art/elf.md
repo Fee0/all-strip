@@ -91,7 +91,7 @@ Sources read before implementing (December 2026):
 
 **How sstrip does it:** it drops anything after the image implicitly.
 
-**What all-strip does:** this is a separate, risky pass. It removes only bytes that no segment, section or section header table covers, after the image or between the sections that follow it.
+**What all-strip does:** this is a separate, risky pass. It removes only bytes that no segment, section or section header table covers, after the image or between the sections that follow it. It is held for AppImages, .NET single-file apps and PyInstaller bundles whose program is that data, which their runtimes find at its file offset or from the end of the file; a forced pass goes ahead.
 
 ## Target environments (Android, musl)
 

@@ -203,6 +203,15 @@ impl Container for Image {
 
     /// The `Go` build ID notes the loader maps, and `.go.buildinfo` (or, without section
     /// headers, the first writable segment, where the linker puts it).
+    fn appended(&self, at: usize) -> bool {
+        let elf = &self.elf;
+        at as u64 >= elf.image_end()
+            && !elf
+                .shdrs
+                .iter()
+                .any(|s| s.sh_type != parse::SHT_NOBITS && s.data.contains(&at))
+    }
+
     fn go_places(&self, p: &Patcher) -> GoPlaces {
         let elf = &self.elf;
         let data = match elf.shdrs.iter().find(|s| s.name == b".go.buildinfo") {

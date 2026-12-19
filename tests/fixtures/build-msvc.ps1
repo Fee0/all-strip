@@ -29,9 +29,11 @@ if ($LASTEXITCODE -ne 0) { throw "MSVC build failed ($LASTEXITCODE)" }
 
 foreach ($f in 'msvc-fix.dll', 'msvc-hello.exe', 'msvc-exc.exe', 'msvc-data.exe') {
     $bytes = [IO.File]::ReadAllBytes((Join-Path $work $f))
-    $text = [Text.Encoding]::ASCII.GetString($bytes) + [Text.Encoding]::Unicode.GetString($bytes)
+    # UTF-8 (a non-ASCII name in a PDB path) and UTF-16 at either alignment.
+    $text = [Text.Encoding]::UTF8.GetString($bytes) + [Text.Encoding]::Unicode.GetString($bytes) +
+        [Text.Encoding]::Unicode.GetString($bytes, 1, $bytes.Length - 1)
     if ($text.IndexOf($env:USERNAME, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-        throw "$f contains the builder's user name; refusing to write it as a fixture"
+        throw "$f contains the builder's user name; refusing to write it as a fixture (the build stays in $work)"
     }
     Copy-Item (Join-Path $work $f) $out
 }

@@ -33,6 +33,9 @@ use crate::pipeline::Container;
 use crate::rust::RustSections;
 use crate::toolchain::Toolchain;
 
+/// What the export trie keeps, as the report names it.
+const EXPORTS: &str = "exported symbol names (export trie)";
+
 pub(crate) use fat::Fat;
 
 /// A thin Mach-O executable, dylib or bundle being stripped (alone or as a slice of a fat file).
@@ -155,7 +158,6 @@ impl Container for Image {
         let trie = m.find(LC_DYLD_EXPORTS_TRIE).is_some()
             || m.find(LC_DYLD_INFO_ONLY).is_some()
             || m.find(LC_DYLD_INFO).is_some();
-        const EXPORTS: &str = "exported symbol names (export trie)";
         // In an executable they are `macho.exported-symbols`' to remove; once it ran, what it
         // left is what the program still exports.
         if trie && m.filetype != MH_EXECUTE {

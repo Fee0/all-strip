@@ -103,6 +103,8 @@ Sources read before implementing (December 2026):
 
 **NSIS installers** (Source/exehead/fileform.c `loadHeaders`, exec.c `EW_WRITEUNINSTALLER`, build.cpp, NSIS master, December 2026) find their first header (flags, `0xDEADBEEF`, `NullsoftInst`) at a 512-byte boundary and, unless built with `CRCCheck off`, check a CRC-32 over the file from offset 512 to the end of their data. The uninstaller an installer writes is its own file up to that header, with the uninstaller icons patched in, followed by data whose CRC the compiler took over that code as it was built. Refreshing the installer's CRC would therefore not be enough: every uninstaller it writes would fail its check. So on such an installer every pass that edits past offset 512 is held (a forced one goes ahead), the header passes run when the section table starts before offset 512, and `pe.overlay` is held too. Checked with an installer built by makensis 3: the default preset broke it before (exit code 2, the integrity check); now it installs, and its uninstaller uninstalls.
 
+**Inno Setup installers, .NET single-file apps and PyInstaller bundles** read their data or their program from the overlay too, so `pe.overlay` is held for them (on Inno Setup installers every pass is held). A forced pass goes ahead.
+
 **Version resource**
 
 - rcedit can only set version resources; no surveyed tool deletes them.

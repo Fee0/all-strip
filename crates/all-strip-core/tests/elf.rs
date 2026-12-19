@@ -315,11 +315,59 @@ fn unknown_unloaded_sections_stay_with_the_headers() {
         // Everything all-strip knows still goes.
         assert!(report.changes.iter().any(|c| c.pass == "elf.symtab"));
     }
+    // With the pass that would remove it off, it stays too, and so do the headers.
+    let mut cfg = preset(Preset::Max);
+    cfg.disable("elf.other-nonalloc").unwrap();
+    let (out, _) = strip_with(&input, &cfg);
+    assert_eq!(payload(&out), Some(want.clone()));
     let mut cfg = preset(Preset::Default);
     cfg.force("elf.other-nonalloc").unwrap();
     let (out, _) = strip_with(&input, &cfg);
     assert_eq!(shoff_shnum(&out).1, 0);
     assert!(!contains(&out, &want));
+}
+
+/// PyInstaller on Linux keeps its archive in the section pydata, not after the image: the
+/// archive stays with the section, the report says so whatever cuts appended data, and data
+/// appended after it is no bundled program.
+#[test]
+fn pyinstaller_archive_in_a_section() {
+    let mut input = rename_symbol(&fixture("elf/hello"), b".debug_info ", b"pydata ");
+    // A cookie that ends the section: magic, archive length, TOC offset and length, Python
+    // version, library name.
+    let mut cookie = b"MEI
+"
+    .to_vec();
+    for v in [88u32, 0, 0, 312] {
+        cookie.extend(v.to_be_bytes());
+    }
+    cookie.resize(88, 0);
+    let pydata = section_range(&input, "pydata");
+    input[pydata.end - 88..pydata.end].copy_from_slice(&cookie);
+    let kept = |r: &all_strip_core::Report| {
+        r.residue
+            .iter()
+            .any(|r| r.what.starts_with("PyInstaller archive"))
+    };
+    for force in [None, Some("elf.trailing-data")] {
+        let mut cfg = preset(Preset::Max);
+        if let Some(pass) = force {
+            cfg.force(pass).unwrap();
+        }
+        let (out, report) = strip_with(&input, &cfg);
+        assert!(report.toolchains.iter().any(|t| *t == "pyinstaller"));
+        assert!(contains(&out, &cookie), "{force:?}");
+        assert!(kept(&report), "{force:?}: {:?}", report.residue);
+        assert!(report.forced.is_empty(), "{force:?}: {:?}", report.forced);
+    }
+    // Bytes appended after it are no archive: enabled, the pass cuts them.
+    let extra = b"appended, and no archive".to_vec();
+    let appended = [input.as_slice(), &extra].concat();
+    let mut cfg = preset(Preset::Default);
+    cfg.enable("elf.trailing-data").unwrap();
+    let (out, report) = strip_with(&appended, &cfg);
+    assert!(!contains(&out, &extra), "{:?}", report.skipped);
+    assert!(contains(&out, &cookie));
 }
 
 /// A section that lies before the end of the image but in no segment (between the segments of

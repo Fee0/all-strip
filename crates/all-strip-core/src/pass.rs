@@ -335,7 +335,7 @@ passes! {
         Elf,
         Risky,
         "data appended after the last segment and section",
-        "truncate bytes that no segment or section covers (breaks self-extracting payloads; held for .NET single-file apps and PyInstaller bundles)"
+        "truncate bytes that no segment or section covers (breaks self-extracting payloads; held for AppImages, .NET single-file apps and PyInstaller bundles)"
     ),
     ElfRpath: (
         "elf.rpath",

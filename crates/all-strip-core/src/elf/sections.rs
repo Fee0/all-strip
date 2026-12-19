@@ -228,10 +228,17 @@ impl SectionPlan {
                 continue;
             }
             let pass = classify(&s.name, s.sh_type);
+            let name = String::from_utf8_lossy(&s.name).into_owned();
+            // A section the program itself may read (PyInstaller's pydata) stays when the pass
+            // that would remove it is off, and so must the section headers it is found by.
+            let payload =
+                pass == PassId::ElfOtherNonalloc && !is_toolchain_metadata(&s.name, s.sh_type);
             if !ctx.on(pass) {
+                if payload {
+                    payloads.push(name);
+                }
                 continue;
             }
-            let name = String::from_utf8_lossy(&s.name).into_owned();
             // Without its section headers rustc cannot read it anyway.
             if pass == PassId::ElfRustMetadata
                 && reader == Some(Reader::ProcMacro)
@@ -240,7 +247,7 @@ impl SectionPlan {
                 ctx.skip(pass, format!("{} reads it", Reader::ProcMacro));
                 continue;
             }
-            if pass == PassId::ElfOtherNonalloc && !is_toolchain_metadata(&s.name, s.sh_type) {
+            if payload {
                 let why = format!(
                     "{name} is no toolchain section, and a program can read its own sections through the section headers (PyInstaller's pydata, staticx's .staticx.archive)"
                 );

@@ -144,3 +144,22 @@ fn held_trailing_data_is_not_suggested() {
         "{reasons:?}"
     );
 }
+
+/// A bundle header is appended data: an offset into the image (a marker kept as data, as in
+/// a tool that writes apphosts) is no bundle, even where it reads as a plausible version.
+#[test]
+fn a_header_inside_the_image_is_no_bundle() {
+    let mut d = fixture("pe/dotnet-single.exe");
+    let sig = d.windows(32).position(|w| w == DOTNET_SIGNATURE).unwrap();
+    let inside = (0..0x400)
+        .step_by(4)
+        .find(|&o| (1..=32).contains(&u32le(&d, o)))
+        .expect("a small value in the headers");
+    d[sig - 8..sig].copy_from_slice(&(inside as u64).to_le_bytes());
+    let (_, report) = strip_with(&d, &preset(Preset::Max));
+    assert!(
+        !report.toolchains.iter().any(|t| *t == "dotnet"),
+        "{:?}",
+        report.toolchains
+    );
+}

@@ -76,17 +76,26 @@ impl PartialEq<&str> for Toolchain {
 }
 const PYINSTALLER_COOKIE: &[u8] = b"MEI\x0c\x0b\x0a\x0b\x0e";
 
-/// A PyInstaller archive cookie with plausible fields (magic, archive length, TOC offset and
-/// length, Python version), all big-endian.
-fn pyinstaller_cookie(data: &[u8]) -> bool {
-    find_iter(data, PYINSTALLER_COOKIE).any(|at| {
+/// Where a PyInstaller archive is, found by its cookie with plausible fields (magic, archive
+/// length, TOC offset and length, Python version, all big-endian): `Some(true)` in data
+/// appended after the image (Windows), `Some(false)` inside it (Linux keeps it in the section
+/// `pydata`), `None` without one.
+fn pyinstaller_cookie(data: &[u8], appended: &dyn Fn(usize) -> bool) -> Option<bool> {
+    let mut found = None;
+    for at in find_iter(data, PYINSTALLER_COOKIE) {
         let f = |k: usize| Endian::Big.u32(data, at + 8 + 4 * k).ok();
         let (Some(len), Some(toc), Some(toc_len), Some(pyver)) = (f(0), f(1), f(2), f(3)) else {
-            return false;
+            continue;
         };
         // The archive ends with the cookie (24 bytes, plus a 64-byte library name since 2.1).
-        (len as usize) <= at + 88 && toc < len && toc_len <= len && (20..1000).contains(&pyver)
-    })
+        if (len as usize) <= at + 88 && toc < len && toc_len <= len && (20..1000).contains(&pyver) {
+            if appended(at) {
+                return Some(true);
+            }
+            found = Some(false);
+        }
+    }
+    found
 }
 
 /// The signature a .NET apphost keeps after its bundle's header offset: SHA-256 of ".net core
@@ -97,15 +106,16 @@ const DOTNET_BUNDLE_SIGNATURE: [u8; 32] = [
 ];
 
 /// Whether `data` is a .NET apphost with a single-file bundle: the offset before the signature
-/// is the bundle header's (0 in an apphost without one), and the header starts with a
-/// plausible major version. The apphost reads the bundle at that file offset.
-fn dotnet_bundle(data: &[u8]) -> bool {
+/// is the bundle header's (0 in an apphost without one), which lies in the data appended after
+/// the image, and the header starts with a plausible major version. The apphost reads the
+/// bundle at that file offset.
+fn dotnet_bundle(data: &[u8], appended: &dyn Fn(usize) -> bool) -> bool {
     find_iter(data, &DOTNET_BUNDLE_SIGNATURE).any(|at| {
         let header = at
             .checked_sub(8)
             .and_then(|o| Endian::Little.u64(data, o).ok())
             .and_then(|h| usize::try_from(h).ok())
-            .filter(|&h| h != 0);
+            .filter(|&h| h != 0 && appended(h));
         header
             .and_then(|h| Endian::Little.u32(data, h).ok())
             .is_some_and(|major| (1..=32).contains(&major))
@@ -124,8 +134,9 @@ fn hold_tail(ctx: &mut Ctx, why: &str) -> bool {
     ctx.held(pass)
 }
 
-/// Records toolchains and runtimes recognisable from the file contents.
-pub(crate) fn detect(data: &[u8], ctx: &mut Ctx) {
+/// Records toolchains and runtimes recognisable from the file contents. `appended` tells
+/// whether an offset lies in data appended after the image.
+pub(crate) fn detect(data: &[u8], appended: &dyn Fn(usize) -> bool, ctx: &mut Ctx) {
     let has = |needle: &[u8]| contains(data, needle);
     if has(b"/rustc/") || has(b"rustc version") || has(b"RUST_BACKTRACE") {
         ctx.toolchain(Toolchain::Rust);
@@ -137,7 +148,7 @@ pub(crate) fn detect(data: &[u8], ctx: &mut Ctx) {
             "the Go runtime reads them for stack traces and garbage collection",
         );
     }
-    if dotnet_bundle(data) {
+    if dotnet_bundle(data, appended) {
         ctx.toolchain(Toolchain::Dotnet);
         if hold_tail(
             ctx,
@@ -149,12 +160,15 @@ pub(crate) fn detect(data: &[u8], ctx: &mut Ctx) {
             );
         }
     }
-    if pyinstaller_cookie(data) {
+    if let Some(appended) = pyinstaller_cookie(data, appended) {
         ctx.toolchain(Toolchain::Pyinstaller);
-        if hold_tail(
-            ctx,
-            "PyInstaller bundle: the data after the image is the program, which the bootloader finds from the end of the file",
-        ) {
+        // In a section, the archive stays with it (elf.other-nonalloc keeps it as a payload).
+        if !appended
+            || hold_tail(
+                ctx,
+                "PyInstaller bundle: the data after the image is the program, which the bootloader finds from the end of the file",
+            )
+        {
             ctx.residue(
                 "PyInstaller archive (bundled Python modules and their paths)",
                 "the program itself; extract and clean it separately",

@@ -326,6 +326,10 @@ impl Container for Image {
     /// The build ID string at the start of the first code section, and the build info in the
     /// first writable data section (cmd/go and debug/buildinfo look there). From
     /// PointerToRawData, as those tools read the file, not from where the loader maps it.
+    fn appended(&self, at: usize) -> bool {
+        at >= self.pe.image_end()
+    }
+
     fn go_places(&self, p: &Patcher) -> GoPlaces {
         const DATA: u32 = SCN_CNT_INITIALIZED_DATA | SCN_MEM_READ | SCN_MEM_WRITE;
         const ALIGN_32: u32 = 0x0060_0000;

@@ -59,6 +59,11 @@ pub(super) fn trim_exports(
             PassId::MachoExportedSymbols,
             "export trie could not be parsed",
         );
+        // The symbol table lost them, but dyld still finds them all here.
+        ctx.residue(
+            super::EXPORTS,
+            "export trie could not be parsed, so it stays as it is",
+        );
         return Ok(());
     };
     let kept: Vec<_> = entries
@@ -74,6 +79,11 @@ pub(super) fn trim_exports(
         ctx.skip(
             PassId::MachoExportedSymbols,
             "rebuilt export trie would not fit",
+        );
+        // The symbol table lost them, but dyld still finds them all here.
+        ctx.residue(
+            super::EXPORTS,
+            "rebuilt export trie would not fit, so it stays as it is",
         );
         return Ok(());
     }

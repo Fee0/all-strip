@@ -6,7 +6,8 @@
 //! - Fixtures for the current host (chosen by its OS and architecture) are executed before and
 //!   after stripping; stdout and the exit code must be identical, and stderr too unless a
 //!   diagnostic or risky pass ran. Every such fixture must be run at least once, and a missing
-//!   loader (musl's) fails the test; `ALL_STRIP_SKIP_HOSTS=linux-x86_64-musl` opts out.
+//!   loader or runtime (musl's loader, or a .NET runtime 8 or later) fails the test;
+//!   `ALL_STRIP_SKIP_HOSTS=linux-x86_64-musl` or `windows-x86_64-dotnet` opts out.
 //! - The manifest lists exactly the fixture files, and all of them must be present.
 //! - The CLI is exercised end to end on one fixture.
 

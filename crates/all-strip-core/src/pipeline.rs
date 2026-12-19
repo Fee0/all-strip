@@ -62,6 +62,13 @@ pub(crate) trait Container: Sized {
     /// Where the Go toolchain keeps this binary's own build ID and build info.
     fn go_places(&self, p: &Patcher) -> GoPlaces;
 
+    /// Whether the byte at `at` lies in data appended after the image, outside every section:
+    /// where a bundled program (.NET, PyInstaller) lives if the pass that cuts such data would
+    /// cut it. True where that cannot be told, so such a bundle is kept.
+    fn appended(&self, _at: usize) -> bool {
+        true
+    }
+
     /// The Rust sections the loader maps (`.rustc`, `.dep-v0`), which are zeroed in place.
     /// ELF keeps both unloaded and removes them in [`Container::rebuild`].
     fn rust_sections(&self, _p: &Patcher) -> RustSections {
@@ -137,7 +144,7 @@ fn run<C: Container>(data: Vec<u8>, ctx: &mut Ctx) -> Result<Stripped> {
     let mut c = C::parse(&data, ctx)?;
     let mut p = Patcher::new(data, c.endian());
     c.inspect(&p, ctx);
-    crate::toolchain::detect(p.bytes(), ctx);
+    crate::toolchain::detect(p.bytes(), &|at| c.appended(at), ctx);
     let code = c.code_ranges(&p);
     p.protect_code(code);
     c.in_place(&mut p, ctx)?;

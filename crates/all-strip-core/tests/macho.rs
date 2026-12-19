@@ -608,6 +608,15 @@ fn cyclic_export_trie_is_skipped() {
         report.skipped
     );
     assert_eq!(&out[off..off + size], &d[off..off + size]);
+    // The names left the symbol table but are still exported: the report says so.
+    assert!(
+        report
+            .residue
+            .iter()
+            .any(|r| r.what == "exported symbol names (export trie)"),
+        "{:?}",
+        report.residue
+    );
 }
 
 #[test]

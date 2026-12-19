@@ -28,10 +28,12 @@ $files = @{
 }
 foreach ($name in $files.Keys) {
     $bytes = [IO.File]::ReadAllBytes($files[$name])
-    $text = [Text.Encoding]::ASCII.GetString($bytes) + [Text.Encoding]::Unicode.GetString($bytes)
+    # UTF-8 (a non-ASCII name in a PDB path) and UTF-16 at either alignment.
+    $text = [Text.Encoding]::UTF8.GetString($bytes) + [Text.Encoding]::Unicode.GetString($bytes) +
+        [Text.Encoding]::Unicode.GetString($bytes, 1, $bytes.Length - 1)
     foreach ($leak in @($env:USERNAME, $work)) {
         if ($text.IndexOf($leak, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-            throw "$name contains '$leak'; refusing to write it as a fixture"
+            throw "$name contains '$leak'; refusing to write it as a fixture (the build stays in $work)"
         }
     }
     Copy-Item $files[$name] (Join-Path $out $name)
