@@ -27,6 +27,7 @@ serde = ["dep:serde"]
 
 [dev-dependencies]
 serde_json.workspace = true
+proptest.workspace = true
 
 # Pins each report as JSON.
 [[test]]

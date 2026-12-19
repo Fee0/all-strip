@@ -442,17 +442,25 @@ fn home_prefixes(p: &Patcher, ranges: &[Range<usize>]) -> Vec<Home> {
             }
         }
     }
-    // The longest of those that start together, and none inside another.
+    // The longest of those that start together, and none inside another (`/home/.cargo/` in
+    // `/github/home/.cargo/`). One that starts at another's last separator continues the path
+    // (`/home/alice/github/home/`) and joins it: filling only the first would leave the second
+    // for the next run to find.
     out.sort_by_key(|h| (h.start, std::cmp::Reverse(h.units)));
-    let mut end = 0;
-    out.retain(|h| {
-        let keep = h.start >= end;
-        if keep {
-            end = h.start + h.units * h.w;
+    let mut merged: Vec<Home> = Vec::with_capacity(out.len());
+    for h in out {
+        match merged.last_mut() {
+            Some(last) if h.start < last.start + last.units * last.w => {
+                let last_end = last.start + last.units * last.w;
+                if h.w == last.w && h.start + h.w == last_end && h.units > 1 {
+                    last.units += h.units - 1;
+                    last.ci |= h.ci;
+                }
+            }
+            _ => merged.push(h),
         }
-        keep
-    });
-    out
+    }
+    merged
 }
 
 /// A byte of a path component or separator, as Cargo and rustc write source paths (no spaces:
@@ -574,10 +582,12 @@ fn anchor_start(d: &[u8], r: &Range<usize>, sep: usize, homes: &[&Home]) -> Opti
         && d[k - 2].is_ascii_alphabetic()
         && is_sep(d[k])
         && !d[k..].starts_with(b"//");
-    // Behind an earlier path that ends in `.rs`, the text in front is not this path's.
+    // Behind an earlier path that ends in `.rs`, the text in front is not this path's. Any
+    // `.rs` ends one, as in `source_end`: a path from in front of it would end there, before
+    // this anchor (`lib.rs-/home/…`, `lib.rsfoo/usr/local/cargo/…`).
     let behind = d[k..sep]
-        .windows(4)
-        .rposition(|w| w[..3] == *b".rs" && is_sep(w[3]))
+        .windows(3)
+        .rposition(|w| w == b".rs")
         .map(|i| k + i + 3);
     let from = behind.unwrap_or(if drive { k - 2 } else { k });
     if homes
@@ -686,19 +696,22 @@ fn rust_build_dirs(p: &Patcher, ranges: &[Range<usize>], homes: &[Home]) -> Vec<
     let d = p.bytes();
     // Sorted, as `home_prefixes` returns them.
     let homes: Vec<&Home> = homes.iter().filter(|h| h.w == 1).collect();
-    let mut starts: Vec<(usize, bool)> = homes.iter().map(|h| (h.start, h.drive)).collect();
+    // (start, drive letter, started by one of Cargo's directories rather than a home)
+    let mut starts: Vec<(usize, bool, bool)> =
+        homes.iter().map(|h| (h.start, h.drive, false)).collect();
     for r in ranges {
         starts.extend(
             cargo_anchors(d, r)
                 .into_iter()
-                .filter_map(|sep| anchor_start(d, r, sep, &homes)),
+                .filter_map(|sep| anchor_start(d, r, sep, &homes))
+                .map(|(start, drive)| (start, drive, true)),
         );
     }
     starts.sort();
     starts.dedup();
     let mut out: Vec<RustPath> = Vec::new();
     let mut done = 0;
-    for (start, drive) in starts {
+    for (start, drive, anchored) in starts {
         let Some(r) = ranges.iter().find(|r| r.contains(&start)) else {
             continue;
         };
@@ -723,6 +736,12 @@ fn rust_build_dirs(p: &Patcher, ranges: &[Range<usize>], homes: &[Home]) -> Vec<
                 comps.partition_point(|&(at, _)| at < end)
             });
         let (floor, exact) = crate_floor(&names, root);
+        // A path found by one of Cargo's directories must hold it: the directory is checked on
+        // what follows it, and a path that ends in a `.rs` before that (a file `.rs` right in
+        // `checkouts/`) is no Cargo path, to be read by rules it does not meet.
+        if anchored && floor == root {
+            continue;
+        }
         // A C or C++ file below one of Cargo's directories belongs to the crate right there
         // (`aws-lc-sys-0.30.0/`, `libgit2-sys/` in a checkout); a `src` further down is a
         // vendored library's (`libgit2/src/`).
@@ -1416,6 +1435,37 @@ mod tests {
         assert_eq!(p.bytes()[..at], d[..at]);
     }
 
+    /// Found by the property tests: each run must leave nothing for the next to find.
+    #[test]
+    fn scrubbing_is_done_in_one_run() {
+        // A CI home that continues a home directory joins it; one inside another stays out.
+        assert_eq!(
+            matches(b"/home/alice/github/home/x.txt"),
+            vec![b"/home/alice/github/home/".to_vec()]
+        );
+        assert_eq!(
+            matches(b"/github/home/.cargo/x"),
+            vec![b"/github/home/".to_vec()]
+        );
+        // A path behind any `.rs` starts after it: one from the drive letter in front would end
+        // at that `.rs`, before the Cargo directory, and leave it to a second run.
+        let front = r"D:\x\src\lib.rsfoo/usr/local/cargo";
+        let gone = "/registry/src/idx-0123456789abcdef/";
+        let rest = "x-1.0.0/src/lib.rs";
+        let s = format!("{front}{gone}{rest}");
+        let once = rust_scrub(&s);
+        assert_eq!(once, format!("{front}{}{rest}", "/".repeat(gone.len())));
+        assert_eq!(rust_scrub(&once), once);
+        let krate = crate_scrub(&s);
+        assert_eq!(krate, format!("{front}{gone}{}src/lib.rs", "/".repeat(8)));
+        // A path found by one of Cargo's directories must hold it. Here the path ends at the
+        // `.rs` right after `checkouts\`, in front of the hashed directory that made it one, and
+        // read by the rules for other paths it lost `Users\`, then the rest on a second run.
+        let s = r"C:\Users\src/\.cargo\git\checkouts\.rsindex.crates.io-0123456789abcdef/";
+        assert_eq!(rust_scrub(s), s);
+        assert_eq!(crate_scrub(s), s);
+    }
+
     /// `s` with the crate directories of its Rust source paths filled.
     fn crate_scrub(s: &str) -> String {
         scrub_with(s, |d| d.krate)
@@ -1489,3 +1539,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "scrub_props.rs"]
+mod props;

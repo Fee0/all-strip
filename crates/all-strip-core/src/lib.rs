@@ -50,6 +50,8 @@ mod pass;
 mod patcher;
 mod pe;
 mod pipeline;
+#[cfg(test)]
+mod props;
 mod report;
 mod rust;
 mod scrub;

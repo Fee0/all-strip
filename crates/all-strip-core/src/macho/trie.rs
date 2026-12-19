@@ -53,7 +53,9 @@ const NAME_BYTES_PER_BYTE: usize = 64;
 /// two edges to it: ld64 writes a tree, and following a cycle never ends. Also terminal
 /// payloads that add up to more than the trie (they overlap), and names adding up to more
 /// than a real trie of this size holds (a chain of terminal nodes, each name one byte longer).
-/// Either would make the copies quadratic in the trie size.
+/// Either would make the copies quadratic in the trie size. And a name exported twice (an
+/// empty edge, or two edges that spell it): [`build`] keeps one, so a trie rebuilt from it
+/// would lose the other's address.
 pub fn parse(d: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
     let mut out = Vec::new();
     let mut seen = vec![false; d.len()];
@@ -89,6 +91,11 @@ pub fn parse(d: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
             }
             stack.push((child, name));
         }
+    }
+    let mut names: Vec<&[u8]> = out.iter().map(|(n, _)| n.as_slice()).collect();
+    names.sort_unstable();
+    if names.windows(2).any(|w| w[0] == w[1]) {
+        return None;
     }
     Some(out)
 }
@@ -231,6 +238,29 @@ mod tests {
         // Back to an ancestor that is not the node itself.
         let t = [0, 1, b'_', 0, 5, 2, 0, 0, 1, b'a', 0, 12, 0, 1, b'b', 0, 5];
         assert_eq!(parse(&t), None);
+    }
+
+    /// Found by the property tests: a name exported twice, here through an empty edge and
+    /// through two edges that spell it, would lose one of its addresses in a rebuilt trie.
+    #[test]
+    fn names_exported_twice_are_malformed() {
+        // Root: edges "_a" -> 8 and "" -> 12. Node 8: terminal [0, 1]. Node 12: edge "_a" ->
+        // 18. Node 18: terminal [0, 2].
+        let t = [
+            0, 2, b'_', b'a', 0, 8, 0, 12, 2, 0, 1, 0, 0, 1, b'_', b'a', 0, 18, 2, 0, 2, 0,
+        ];
+        assert_eq!(parse(&t), None);
+        // Root: edges "_" -> 9 and "_a" -> 14. Node 9: edge "a" -> 18. Nodes 14 and 18:
+        // terminals [0, 1] and [0, 2].
+        let mut t = [
+            0, 2, b'_', 0, 9, b'_', b'a', 0, 14, 0, 1, b'a', 0, 18, 2, 0, 1, 0, 2, 0, 2, 0,
+        ];
+        assert_eq!(parse(&t), None);
+        // The same trie with "_b" under node 9 is a sound one.
+        t[11] = b'b';
+        let mut names: Vec<Vec<u8>> = parse(&t).unwrap().into_iter().map(|e| e.0).collect();
+        names.sort();
+        assert_eq!(names, [b"_a".to_vec(), b"_b".to_vec()]);
     }
 
     /// Two edges to one node make the names under it twice; a chain of such nodes doubles

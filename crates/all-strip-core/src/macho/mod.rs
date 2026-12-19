@@ -12,7 +12,7 @@ pub(crate) mod parse;
 mod sections;
 mod sig;
 mod symtab;
-mod trie;
+pub(crate) mod trie;
 mod uuid;
 
 use std::ops::Range;

@@ -35,6 +35,8 @@ toml = { version = "1", default-features = false, features = ["std", "serde", "p
 xattr = { version = "1", default-features = false, features = ["unsupported"] }
 # Lists a file's alternate data streams on Windows; clap already depends on this version there.
 windows-sys = { version = "0.101", default-features = false, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+# Property tests (dev only). `std` brings the strategies for strings and collections.
+proptest = { version = "1", default-features = false, features = ["std"] }
 
 # Hashing dominates the test suite's run time in unoptimised builds.
 [profile.dev.package.sha2]
