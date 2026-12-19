@@ -16,14 +16,17 @@ Run these from the repository root, in this order. Each one must pass before you
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy -p all-strip-core --all-targets -- -D warnings
-cargo test --workspace
+cargo nextest run --workspace
+cargo test --workspace --doc
 cargo +1.85.0 check --workspace --all-targets --locked
 ```
 
-CI runs these, plus the doc build and the publish dry-run below, on every push. Several CI jobs build with `--locked`.
+CI runs these checks, plus the doc build and the publish dry-run below, on every push (it runs the tests with `cargo test`). Several CI jobs build with `--locked`.
+
+- **Run the tests with [cargo-nextest](https://nexte.st/).** Install it with `cargo install cargo-nextest --locked`. Nextest does not run doctests, so `cargo test --doc` runs those.
 
 - **Lint the library twice.** The workspace always turns on core's `serde` feature through the CLI. Built on its own with `-p`, core has no features, so the second clippy run is the only check of the library without `serde`.
-- **Some tests skip themselves.** A test that needs root, extended attributes or a fixture this host can run prints a note and passes (add `-- --nocapture` to see the note). A missing loader is different: on Linux x86_64 the musl fixtures fail without musl's loader. Install `musl`, or set `ALL_STRIP_SKIP_HOSTS=linux-x86_64-musl`.
+- **Some tests skip themselves.** A test that needs root, extended attributes or a fixture this host can run prints a note and passes (add `--no-capture` to see the note). A missing loader is different: on Linux x86_64 the musl fixtures fail without musl's loader. Install `musl`, or set `ALL_STRIP_SKIP_HOSTS=linux-x86_64-musl`.
 - **Check against Rust 1.85, the oldest version the project supports.** Don't use language features or library APIs newer than 1.85. For example, `if let ... && ...` chains need 1.88: write a tuple pattern or nested `if`s instead. If the toolchain is missing, run `rustup toolchain install 1.85.0` first.
 - **Commit `Cargo.lock`** whenever a `Cargo.toml` changes.
 - **Update stable if CI disagrees.** CI lints with the newest stable Rust. If clippy passes locally but fails in CI, run `rustup update stable`.
@@ -40,7 +43,7 @@ CI runs these, plus the doc build and the publish dry-run below, on every push. 
   On Windows, with Docker running, `MSYS_NO_PATHCONV=1 sh tests/docker/test-linux.sh` runs the whole test suite on Linux.
 - **Code under `cfg(feature = "serde")`:** also run the library's tests without the feature. This skips `golden`, which needs `serde`:
   ```sh
-  cargo test -p all-strip-core
+  cargo nextest run -p all-strip-core
   ```
 - **Doc comments or the public API** (CI also runs this on every push):
   ```sh
@@ -59,12 +62,12 @@ CI runs these, plus the doc build and the publish dry-run below, on every push. 
   - **If it fails after a refactor,** the refactor changed behaviour. Fix the code; don't regenerate the file.
   - **If you meant to change behaviour,** regenerate the file, then check that only the expected lines changed:
     ```sh
-    ALL_STRIP_BLESS=1 cargo test -p all-strip-core --features serde --test golden
+    ALL_STRIP_BLESS=1 cargo nextest run -p all-strip-core --features serde --test golden
     git diff crates/all-strip-core/tests/golden.txt
     ```
 - **The pass tables in `docs/passes.md`** are generated from the pass registry in `crates/all-strip-core/src/pass.rs`. `crates/all-strip-cli/tests/pass_docs.rs` fails when they are out of date. Regenerate them after editing a pass's entry in the registry:
   ```sh
-  ALL_STRIP_BLESS=1 cargo test -p astrip --test pass_docs
+  ALL_STRIP_BLESS=1 cargo nextest run -p astrip --test pass_docs
   ```
 
 ## Rules the code relies on
