@@ -638,15 +638,15 @@ passes! {
         Any,
         Diagnostic,
         "user names and directory layout in embedded source paths (panic locations, __FILE__): home directories, CI runners' home and checkout directories (with the repository name), private registry hosts, git dependency names and revisions, path dependency and OUT_DIR directories",
-        "overwrite home-directory prefixes and those of CI runners (GitHub Actions' homes and checkouts), the build directories in front of Rust source paths (Cargo registry, git checkouts, OUT_DIR, rustup, path dependencies in a home directory; the crate directory and what follows stay) and --scrub-path strings in read-only data and in the strings of writable data that no relocation touches (PE `.data`, where MSVC may put C string literals), same length (a program that opens files under a hard-coded home path stops finding them)",
+        "overwrite home-directory prefixes and those of CI runners (GitHub Actions' homes and checkouts), the build directories in front of source paths in Rust binaries (Rust files, and the C and C++ files of -sys crates in NUL-terminated 8-bit or UTF-16 strings: Cargo registry, git checkouts, OUT_DIR, rustup, path dependencies in a home directory; the crate directory and what follows stay) and --scrub-path strings in read-only data and in the strings of writable data that no relocation touches (PE `.data`, where MSVC may put C string literals), same length (a program that opens files under a hard-coded home or build directory stops finding them, which only works on the build machine anyway)",
         ScrubPathsMode
     ),
     ScrubCrateDirs: (
         "scrub.crate-dirs",
         Any,
         Diagnostic,
-        "every dependency with its exact version, in the crate directories of Rust source paths (`regex-1.10.2/src/lib.rs`), and the standard library's, which narrow down the toolchain",
-        "overwrite the crate directory of the Rust source paths scrub.paths finds and of the standard library's dependencies (/rust/deps/), same length, where scrub.paths looks (panic messages then name the file inside the crate only)"
+        "every dependency with its exact version, in the crate directories of source paths (`regex-1.10.2/src/lib.rs`, `aws-lc-sys-0.30.0/aws-lc/crypto/bn/add.c`), and the standard library's, which narrow down the toolchain",
+        "overwrite the crate directory of the source paths scrub.paths finds and of the standard library's dependencies (/rust/deps/), same length, where scrub.paths looks (panic messages then name the file inside the crate only)"
     ),
     ScrubCompilerIdent: (
         "scrub.compiler-ident",

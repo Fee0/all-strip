@@ -38,7 +38,7 @@ fn cargo_build_directories_are_scrubbed() {
         assert_eq!(out.len(), input.len(), "{f}: size changed");
         assert!(
             report.changes.iter().any(|c| c.pass == "scrub.paths"
-                && c.what.contains("build directories of 3 Rust source paths")),
+                && c.what.contains("build directories of 3 source paths")),
             "{f}: {:?}",
             report.changes
         );
@@ -72,9 +72,10 @@ fn cargo_build_directories_are_scrubbed() {
         // Off by default, and reported.
         let (_, report) = strip_with(&input, &preset(Preset::Default));
         assert!(
-            report.residue.iter().any(|r| r
-                .what
-                .contains("the build directories of 3 Rust source paths")),
+            report
+                .residue
+                .iter()
+                .any(|r| r.what.contains("the build directories of 3 source paths")),
             "{f}: {:?}",
             report.residue
         );
@@ -251,5 +252,74 @@ fn rust_dylib_crate_metadata_is_zeroed() {
                 .any(|s| s.pass == pass && s.reason.contains("proc-macro")),
             "{f}"
         );
+    }
+}
+
+/// The C sources that `-sys` crates build (aws-lc, ring, libgit2) name their files with
+/// `__FILE__` in NUL-terminated strings: their build and crate directories go like those of
+/// Rust sources, in every format.
+#[test]
+fn c_source_paths_of_sys_crates_are_scrubbed() {
+    let gone = r"\Users\bob\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\";
+    let krate = r"aws-lc-sys-0.30.0\";
+    let rest = "aws-lc\\crypto\\fipsmodule\\bn\\add.c\0";
+    let path = format!("C:{gone}{krate}{rest}");
+    for name in ["pe/rhello.exe", "elf/rhello", "macho/rdep-aarch64"] {
+        let mut input = fixture(name);
+        // Over text in read-only data.
+        let f = object::File::parse(&*input).unwrap();
+        let ro = [".rdata", ".rodata", "__const"]
+            .iter()
+            .find_map(|n| f.section_by_name(n))
+            .and_then(|s| s.file_range())
+            .unwrap();
+        let ro = ro.0 as usize..(ro.0 + ro.1) as usize;
+        let at = ro.start
+            + input[ro.clone()]
+                .windows(path.len())
+                .position(|w| w.iter().all(|&b| (0x20..0x7f).contains(&b)))
+                .unwrap_or_else(|| panic!("{name}: no text long enough"));
+        drop(f);
+        input[at..at + path.len()].copy_from_slice(path.as_bytes());
+        let (out, report) = strip_with(&input, &preset(Preset::Max));
+        let want = format!(
+            "C:{}{}{rest}",
+            "\\".repeat(gone.len()),
+            "\\".repeat(krate.len())
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out[at..at + path.len()]),
+            want,
+            "{name}"
+        );
+        for pass in ["scrub.paths", "scrub.crate-dirs"] {
+            assert!(
+                report.changes.iter().any(|c| c.pass == pass),
+                "{name}: {pass}"
+            );
+        }
+        // MSVC's `assert` names its file in a UTF-16 string, NUL-terminated.
+        if name.starts_with("pe/") {
+            let utf16 = |s: &str| -> Vec<u8> {
+                format!("\0{}", s)
+                    .encode_utf16()
+                    .flat_map(u16::to_le_bytes)
+                    .collect()
+            };
+            let wide = utf16(&path);
+            // Over text in read-only data again, long enough for it and at an even offset.
+            let at = ro.start
+                + (0..ro.len() - wide.len())
+                    .step_by(2)
+                    .find(|&i| {
+                        input[ro.start + i..ro.start + i + wide.len()]
+                            .iter()
+                            .all(|&b| (0x20..0x7f).contains(&b))
+                    })
+                    .unwrap_or_else(|| panic!("{name}: no text long enough for UTF-16"));
+            input[at..at + wide.len()].copy_from_slice(&wide);
+            let (out, _) = strip_with(&input, &preset(Preset::Max));
+            assert_eq!(out[at..at + wide.len()], utf16(&want), "{name}: UTF-16");
+        }
     }
 }

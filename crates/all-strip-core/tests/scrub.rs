@@ -33,8 +33,7 @@ fn home_paths_are_scrubbed_in_place() {
             report
                 .residue
                 .iter()
-                .any(|r| r.what.contains("home-directory path")
-                    || r.what.contains("Rust source path")),
+                .any(|r| r.what.contains("home-directory path") || r.what.contains("source path")),
             "{f}: no residue entry"
         );
     }

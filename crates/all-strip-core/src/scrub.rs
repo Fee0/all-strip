@@ -31,35 +31,50 @@ pub(crate) fn run(
     let ranges: Vec<Range<usize>> = ranges.iter().filter(|r| r.start < r.end).cloned().collect();
     compiler_ident(p, ctx, idents)?;
     rustc_commit(p, ctx, &ranges)?;
-    // Paths, in read-only data and in the strings of writable data.
+    // Paths, in read-only data and in the strings of writable data; and the UTF-16 strings of
+    // both, whose source paths are found apart (MSVC's `assert` names its file in one).
+    let d = p.bytes();
+    let mut wide = utf16_strings(d, &ranges);
+    wide.extend(utf16_strings(d, writable));
     let mut all = ranges;
-    all.extend(strings_in(p.bytes(), writable));
+    all.extend(strings_in(d, writable));
     all.sort_by_key(|r| r.start);
-    paths(p, ctx, &all)?;
+    paths(p, ctx, &all, &wide)?;
     Ok(())
 }
 
+/// The shortest string [`strings_in`] takes, in characters.
+const MIN_STRING: usize = 4;
+
 /// The NUL-terminated strings in `ranges`, of at least 4 characters: 8-bit ones (printable
-/// ASCII, tabs and UTF-8) and UTF-16 ones of printable ASCII at even offsets, without the
-/// terminator. A string that `ranges` cut short (by a relocation) is not one.
+/// ASCII, tabs and UTF-8) and UTF-16 ones ([`utf16_strings`]), without the terminator. A string
+/// that `ranges` cut short (by a relocation) is not one.
 fn strings_in(d: &[u8], ranges: &[Range<usize>]) -> Vec<Range<usize>> {
-    const MIN: usize = 4;
     let text = |b: u8| b == b'\t' || (0x20..0x7f).contains(&b) || b >= 0x80;
     let mut out = Vec::new();
     for r in ranges {
         let s = &d[r.clone()];
-        // 8-bit.
         let mut start = 0;
         for (i, &b) in s.iter().enumerate() {
             if text(b) {
                 continue;
             }
-            if b == 0 && i - start >= MIN {
+            if b == 0 && i - start >= MIN_STRING {
                 out.push(r.start + start..r.start + i);
             }
             start = i + 1;
         }
-        // UTF-16, in units from the first even offset.
+    }
+    out.extend(utf16_strings(d, ranges));
+    out
+}
+
+/// The NUL-terminated UTF-16 strings of printable ASCII in `ranges`, at even offsets, of at
+/// least 4 characters, without the terminator.
+fn utf16_strings(d: &[u8], ranges: &[Range<usize>]) -> Vec<Range<usize>> {
+    const MIN: usize = MIN_STRING;
+    let mut out = Vec::new();
+    for r in ranges {
         let mut at = r.start + r.start % 2;
         let mut start = at;
         while at + 2 <= r.end {
@@ -593,6 +608,41 @@ fn rs_end(d: &[u8], r: &Range<usize>, start: usize) -> Option<usize> {
     None
 }
 
+/// The extensions of C and C++ (and CUDA) sources and headers, whose paths the C libraries that
+/// `-sys` crates build put in the data (`__FILE__`, in assertion and error messages).
+const C_SOURCES: [&[u8]; 16] = [
+    b"c", b"h", b"cc", b"cp", b"cpp", b"cxx", b"c++", b"hh", b"hpp", b"hxx", b"h++", b"inl",
+    b"ipp", b"tcc", b"cu", b"cuh",
+];
+
+/// The end of the source path that starts at `start`: just after the first `.rs`, which the
+/// packed string after it may follow directly, or after a C or C++ file ([`C_SOURCES`]) that a
+/// NUL ends (C strings are terminated). None for any other file.
+fn source_end(d: &[u8], r: &Range<usize>, start: usize) -> Option<usize> {
+    let mut at = start;
+    while at < r.end
+        && at - start < 4096
+        && (path_char(d[at]) || (at == start + 1 && d[at] == b':'))
+    {
+        if d[at] == b'.' && at > start {
+            if d[at..].starts_with(b".rs") {
+                return Some(at + 3);
+            }
+            let ext = C_SOURCES.iter().find(|ext| {
+                let end = at + 1 + ext.len();
+                d.get(at + 1..end)
+                    .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+                    && d.get(end) == Some(&0)
+            });
+            if let Some(ext) = ext {
+                return Some(at + 1 + ext.len());
+            }
+        }
+        at += 1;
+    }
+    None
+}
+
 /// A git revision as Cargo names its checkout directories (a short or full commit hash).
 fn is_rev(s: &[u8]) -> bool {
     (7..=40).contains(&s.len()) && is_hex(s)
@@ -623,7 +673,8 @@ fn crate_floor(c: &[&[u8]], root: usize) -> (usize, bool) {
     (floor, exact)
 }
 
-/// The build directories in front of Rust source paths, as (range to overwrite, separator):
+/// The build directories in front of source paths ([`source_end`]: Rust files, and C and C++
+/// ones in C strings), as (range to overwrite, separator):
 /// everything before the crate directory (the one that holds `src`, or the file itself
 /// without one), and at least the user's and Cargo's directories ([`crate_floor`]). A git
 /// revision in front of `src` goes too, and a drive letter stays.
@@ -654,7 +705,7 @@ fn rust_build_dirs(p: &Patcher, ranges: &[Range<usize>], homes: &[Home]) -> Vec<
         if d[start..].starts_with(b"/rustc/") || start < done {
             continue;
         }
-        let Some(end) = rs_end(d, r, start) else {
+        let Some(end) = source_end(d, r, start) else {
             continue;
         };
         done = end;
@@ -672,6 +723,10 @@ fn rust_build_dirs(p: &Patcher, ranges: &[Range<usize>], homes: &[Home]) -> Vec<
                 comps.partition_point(|&(at, _)| at < end)
             });
         let (floor, exact) = crate_floor(&names, root);
+        // A C or C++ file below one of Cargo's directories belongs to the crate right there
+        // (`aws-lc-sys-0.30.0/`, `libgit2-sys/` in a checkout); a `src` further down is a
+        // vendored library's (`libgit2/src/`).
+        let exact = exact || (!d[..end].ends_with(b".rs") && floor > root);
         let floor = floor.min(last);
         // The crate directory holds `src`; only a `src` after the floor is a crate's.
         let keep = match names[floor..last].iter().rposition(|c| *c == b"src") {
@@ -701,13 +756,18 @@ fn rust_build_dirs(p: &Patcher, ranges: &[Range<usize>], homes: &[Home]) -> Vec<
             (comps[keep].0..end, d[end - 1])
         });
         if !build.is_empty() || krate.is_some() {
-            out.push(RustPath { build, sep, krate });
+            out.push(RustPath {
+                build,
+                sep,
+                krate,
+                w: 1,
+            });
         }
     }
     out
 }
 
-/// A Rust source path, as [`rust_build_dirs`] divides it.
+/// A source path, as [`rust_build_dirs`] divides it.
 struct RustPath {
     /// The build directories in front of the crate directory (empty when there are none left),
     /// which `scrub.paths` fills with `sep`.
@@ -716,6 +776,52 @@ struct RustPath {
     /// The crate directory (`regex-1.0.0/`, a path dependency's name), with its separator, which
     /// `scrub.crate-dirs` fills.
     krate: Option<(Range<usize>, u8)>,
+    /// The width of the string's code units: 2 in a UTF-16 string, whose ranges cover both bytes
+    /// of each unit.
+    w: usize,
+}
+
+/// Fills the code units of width `w` in `r` with `sep`.
+fn fill_units(p: &mut Patcher, r: Range<usize>, sep: u8, w: usize) -> Result<usize> {
+    if w == 1 {
+        p.fill(r, sep)
+    } else {
+        p.overwrite(r.start, &widen(&vec![sep; r.len() / w], w))
+    }
+}
+
+/// The source paths in the UTF-16 strings `wide` (MSVC's `assert` names its file in one),
+/// found as in 8-bit strings, in a copy of the strings narrowed to 8 bits.
+fn utf16_source_paths(p: &Patcher, wide: &[Range<usize>]) -> Vec<RustPath> {
+    let d = p.bytes();
+    // Each string with a NUL on either side, and where it starts in both.
+    let mut narrow = vec![0];
+    let mut starts = Vec::new();
+    for r in wide {
+        starts.push((narrow.len(), r.start));
+        narrow.extend(d[r.clone()].iter().step_by(2));
+        narrow.push(0);
+    }
+    if starts.is_empty() {
+        return Vec::new();
+    }
+    let n = Patcher::new(narrow, crate::bytes::Endian::Little);
+    #[allow(clippy::single_range_in_vec_init)]
+    let whole = [0..n.len()];
+    let to_wide = |at: usize| {
+        let (from, to) = starts[starts.partition_point(|&(s, _)| s <= at) - 1];
+        to + 2 * (at - from)
+    };
+    let widened = |r: Range<usize>| to_wide(r.start)..to_wide(r.start) + 2 * r.len();
+    rust_build_dirs(&n, &whole, &home_prefixes(&n, &whole))
+        .into_iter()
+        .map(|sp| RustPath {
+            build: widened(sp.build),
+            sep: sp.sep,
+            krate: sp.krate.map(|(r, sep)| (widened(r), sep)),
+            w: 2,
+        })
+        .collect()
 }
 
 /// The crate directories of the standard library's own dependencies, which the Rust project
@@ -744,7 +850,7 @@ fn std_deps(p: &Patcher, ranges: &[Range<usize>]) -> Vec<(Range<usize>, u8)> {
     out
 }
 
-/// `scrub.crate-dirs`: the crate directories of the Rust source paths in `dirs` and of the
+/// `scrub.crate-dirs`: the crate directories of the source paths in `dirs` and of the
 /// standard library's dependencies, which name every dependency with its exact version. For
 /// Rust binaries only.
 fn crate_dirs(
@@ -753,20 +859,24 @@ fn crate_dirs(
     ranges: &[Range<usize>],
     dirs: &[RustPath],
 ) -> Result<()> {
-    let mut crates: Vec<(Range<usize>, u8)> = dirs.iter().filter_map(|d| d.krate.clone()).collect();
-    let std: Vec<(Range<usize>, u8)> = std_deps(p, ranges)
+    let mut crates: Vec<(Range<usize>, u8, usize)> = dirs
+        .iter()
+        .filter_map(|d| d.krate.clone().map(|(r, sep)| (r, sep, d.w)))
+        .collect();
+    let std: Vec<(Range<usize>, u8, usize)> = std_deps(p, ranges)
         .into_iter()
         .filter(|(r, _)| {
             !crates
                 .iter()
-                .any(|(c, _)| c.start < r.end && r.start < c.end)
+                .any(|(c, _, _)| c.start < r.end && r.start < c.end)
         })
+        .map(|(r, sep)| (r, sep, 1))
         .collect();
     crates.extend(std);
     if crates.is_empty() {
         return Ok(());
     }
-    let what = count(crates.len(), "Rust source path", "Rust source paths");
+    let what = count(crates.len(), "source path", "source paths");
     if !ctx.on(PassId::ScrubCrateDirs) {
         ctx.kept(
             PassId::ScrubCrateDirs,
@@ -776,8 +886,8 @@ fn crate_dirs(
         return Ok(());
     }
     let mut n = 0;
-    for (r, sep) in crates {
-        n += p.fill(r, sep)?;
+    for (r, sep, w) in crates {
+        n += fill_units(p, r, sep, w)?;
     }
     ctx.change(
         PassId::ScrubCrateDirs,
@@ -788,21 +898,21 @@ fn crate_dirs(
 }
 
 /// What `scrub.paths`, off, would have overwritten: the home-directory and CI paths `homes`,
-/// and the build directories of the Rust source paths `paths`.
+/// and the build directories of the source paths `paths`.
 fn kept_paths(ctx: &mut Ctx, homes: &[Home], paths: &[RustPath]) {
     let dirs: Vec<&Range<usize>> = paths
         .iter()
         .map(|d| &d.build)
         .filter(|r| !r.is_empty())
         .collect();
-    // Counted once: as a Rust source path when one starts with it (after a drive letter).
+    // Counted once: as a source path when one starts with it (after a drive letter).
     // Of the sorted, disjoint `dirs`, only the first that ends after `h.start` can hold it.
     let (ci, homes): (Vec<&Home>, Vec<&Home>) = homes
         .iter()
         .filter(|h| {
             !dirs
                 .get(dirs.partition_point(|r| r.end <= h.start))
-                .is_some_and(|r| r.start <= h.start + 2)
+                .is_some_and(|r| r.start <= h.start + 2 * h.w)
         })
         .partition(|h| h.ci);
     let mut what = Vec::new();
@@ -819,7 +929,7 @@ fn kept_paths(ctx: &mut Ctx, homes: &[Home], paths: &[RustPath]) {
     if !dirs.is_empty() {
         what.push(format!(
             "the build directories of {}",
-            count(dirs.len(), "Rust source path", "Rust source paths")
+            count(dirs.len(), "source path", "source paths")
         ));
     }
     if !what.is_empty() {
@@ -831,7 +941,14 @@ fn kept_paths(ctx: &mut Ctx, homes: &[Home], paths: &[RustPath]) {
     }
 }
 
-fn paths(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> {
+/// `scrub.paths` (and `scrub.crate-dirs`) in `ranges`; `wide` are the UTF-16 strings among
+/// them, whose source paths are found apart.
+fn paths(
+    p: &mut Patcher,
+    ctx: &mut Ctx,
+    ranges: &[Range<usize>],
+    wide: &[Range<usize>],
+) -> Result<()> {
     let rust = ctx.has_toolchain(Toolchain::Rust);
     let on = ctx.on(PassId::ScrubPaths);
     let (mut n, mut n_prefixes) = (0, 0);
@@ -861,14 +978,17 @@ fn paths(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> 
         ctx.scrub_matched(&sp.from, matched);
     }
     // Found after the explicit replacements, which may have covered some (and the home prefixes
-    // only where they are needed: for Rust source paths, or for the report).
+    // only where they are needed: for source paths, or for the report).
     let homes = if rust || !on {
         home_prefixes(p, ranges)
     } else {
         Vec::new()
     };
     let paths = if rust {
-        rust_build_dirs(p, ranges, &homes)
+        let mut paths = rust_build_dirs(p, ranges, &homes);
+        paths.extend(utf16_source_paths(p, wide));
+        paths.sort_by_key(|d| (d.build.start, d.krate.as_ref().map(|k| k.0.start)));
+        paths
     } else {
         Vec::new()
     };
@@ -882,7 +1002,7 @@ fn paths(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> 
     let mut dirs = 0;
     if ctx.mode::<ScrubPathsMode>() == ScrubPathsMode::Auto {
         for path in paths.into_iter().filter(|d| !d.build.is_empty()) {
-            n += p.fill(path.build, path.sep)?;
+            n += fill_units(p, path.build, path.sep, path.w)?;
             dirs += 1;
         }
         // Found again, after the build directories: the drive letter stays.
@@ -894,7 +1014,7 @@ fn paths(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> 
         }
     }
     let prefixes = count(n_prefixes, "path prefix", "path prefixes");
-    let sources = count(dirs, "Rust source path", "Rust source paths");
+    let sources = count(dirs, "source path", "source paths");
     let what = match (n_prefixes, dirs) {
         (_, 0) => format!("scrubbed {prefixes}"),
         (0, _) => format!("scrubbed the build directories of {sources}"),
@@ -1204,6 +1324,96 @@ mod tests {
         ] {
             assert_eq!(rust_scrub(s), s);
         }
+    }
+
+    /// The C and C++ sources of `-sys` crates (`__FILE__`), as NUL-terminated strings: their
+    /// build and crate directories go like those of Rust sources.
+    #[test]
+    fn c_source_paths() {
+        // (kept in front, filled with `sep`, crate directory, kept behind)
+        for (front, gone, krate, rest, sep) in [
+            (
+                "\0C:",
+                r"\Users\fee\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\",
+                r"aws-lc-sys-0.30.0\",
+                "aws-lc\\crypto\\fipsmodule\\bn/add.c\0",
+                r"\",
+            ),
+            (
+                "\0D:",
+                r"\code\app\target\release\build\whisper-rs-sys-f063d7477b9fa056\out\",
+                r"whisper.cpp\",
+                "ggml\\src\\ggml-cuda\\common.cuh\0",
+                r"\",
+            ),
+            // A library a -sys crate vendors: the crate is what follows the checkout.
+            (
+                "\0",
+                "/home/u/.cargo/git/checkouts/git2-rs-0123456789abcdef/abcdef1/",
+                "libgit2-sys/",
+                "libgit2/src/util/alloc.c\0",
+                "/",
+            ),
+            (
+                "\0",
+                "/home/alice/.cargo/git/checkouts/libgit2-0123456789abcdef/abcdef1/",
+                "libgit2/",
+                "src/util/alloc.H\0",
+                "/",
+            ),
+            (
+                "\0",
+                "/home/alice/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/",
+                "ring-0.17.8/",
+                "crypto/curve25519/curve25519.c\0",
+                "/",
+            ),
+        ] {
+            let from = format!("{front}{gone}{krate}{rest}");
+            let to = format!("{front}{}{krate}{rest}", sep.repeat(gone.len()));
+            assert_eq!(rust_scrub(&from), to, "{from}");
+            let to = format!("{front}{gone}{}{rest}", sep.repeat(krate.len()));
+            assert_eq!(crate_scrub(&from), to, "{from}");
+        }
+        // Other files, C sources that no NUL ends (text, not a C string) and paths outside a
+        // home directory or Cargo's stay.
+        for s in [
+            "\0/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/x-1.0.0/data/a.txt\0",
+            "\0/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/x-1.0.0/src/a.c is\0",
+            "\0/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/x-1.0.0/src/a.cs\0",
+            "\0/opt/app/src/main.c\0",
+        ] {
+            assert_eq!(rust_scrub(s), s);
+        }
+    }
+
+    /// MSVC's `assert` names its file in a UTF-16 string: its build and crate directories go
+    /// too, unit by unit.
+    #[test]
+    fn utf16_source_paths_are_found() {
+        let gone = r"\Users\fee\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\";
+        let krate = r"aws-lc-sys-0.30.0\";
+        let rest = r"aws-lc\crypto\fipsmodule\bn\add.c";
+        let path = format!("C:{gone}{krate}{rest}");
+        let mut d = widen(b"(n == 5)\0", 2);
+        let at = d.len();
+        d.extend(widen(path.as_bytes(), 2));
+        d.extend([0, 0, 0x41, 0x41]);
+        let mut p = Patcher::new(d.clone(), Endian::Little);
+        let wide = utf16_strings(&d, &[0..d.len()]);
+        let paths = utf16_source_paths(&p, &wide);
+        assert_eq!(paths.len(), 1);
+        for sp in paths {
+            fill_units(&mut p, sp.build, sp.sep, sp.w).unwrap();
+            let (r, sep) = sp.krate.unwrap();
+            fill_units(&mut p, r, sep, sp.w).unwrap();
+        }
+        let want = format!("C:{}{rest}", "\\".repeat(gone.len() + krate.len()));
+        assert_eq!(
+            p.bytes()[at..at + 2 * path.len()],
+            widen(want.as_bytes(), 2)
+        );
+        assert_eq!(p.bytes()[..at], d[..at]);
     }
 
     /// `s` with the crate directories of its Rust source paths filled.

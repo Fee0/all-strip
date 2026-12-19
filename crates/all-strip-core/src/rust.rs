@@ -32,7 +32,7 @@ pub(crate) const AUDIT: &str =
     "cargo-auditable dependency list (.dep-v0: every crate with its version and source kind)";
 
 impl RustSections {
-    /// Records the Rust toolchain. Before `scrub`, which scrubs Rust source paths only in
+    /// Records the Rust toolchain. Before `scrub`, which scrubs source paths only in
     /// Rust binaries: a dylib may hold no other trace of Rust.
     pub fn detect(&self, ctx: &mut Ctx) {
         if self.metadata.is_some() || self.audit.is_some() {
