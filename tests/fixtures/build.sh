@@ -1,16 +1,17 @@
 #!/bin/sh
 # Builds the all-strip test fixtures. Runs inside the all-strip-fixtures image as user alice:
 #   docker run --rm -u alice -v "$PWD/tests/fixtures:/fixtures" all-strip-fixtures sh /fixtures/build.sh [section...]
-# Sections: elf pe macho android musl rust ci (default: all). Outputs go to tests/fixtures/bin/{elf,pe,macho}.
+# Sections: elf pe macho android musl rust ci lld riscv (default: all). Outputs go to
+# tests/fixtures/bin/{elf,pe,macho,wasm}.
 set -eu
-SECTIONS=${*:-elf pe macho android musl rust ci}
+SECTIONS=${*:-elf pe macho android musl rust ci lld riscv}
 want() { case " $SECTIONS " in *" $1 "*) return 0;; *) return 1;; esac; }
 
 W=/home/alice/work
 M=/Users/alice/work          # same directory, macOS-style path for Mach-O builds
 O=/fixtures/bin
 rm -rf "$W" && mkdir -p "$W" && cp -r /fixtures/src "$W/src"
-mkdir -p "$O/elf" "$O/pe" "$O/macho" "$W/lib"
+mkdir -p "$O/elf" "$O/pe" "$O/macho" "$O/wasm" "$W/lib"
 export HOME=/home/alice GOFLAGS=-buildvcs=false GOCACHE=/home/alice/.cache/go GOTOOLCHAIN=local
 S="$W/src"
 
@@ -182,6 +183,34 @@ WORKSPACE_DIR=/Users/runner/work/acme/acme $R \
     $(cargo_paths /Users/runner/.cargo /Users/runner/work/acme/acme /) \
     --target aarch64-apple-darwin -C linker="$W/zig-aarch64" -o "$O/macho/rci-aarch64" "$S/rci.rs"
 S="$W/src"
+fi
+
+if want lld; then
+echo "== clang and lld"
+cd "$S"
+# x86_64 PE as clang and lld link it for MinGW: a CodeView PDB at an absolute path, no Rich
+# header. clang does not find MinGW's libgcc on its own.
+G=$(ls -d /usr/lib/gcc/x86_64-w64-mingw32/*-win32 | head -n1)
+C="clang --target=x86_64-w64-windows-gnu -fuse-ld=lld -O1 -g -gcodeview -L$G"
+$C -shared -o "$O/pe/lld-fix.dll" lib.c -Wl,--out-implib,"$W/lib/libfix-lld.dll.a" \
+    -Wl,--pdb="$W/fix.pdb"
+$C -o "$O/pe/lld-hello.exe" hello.c -L"$W/lib" -lfix-lld -Wl,--pdb="$W/hello.pdb"
+# ARM64 PE through zig (clang and lld with its own MinGW runtime). zig writes only the PDB's
+# file name, and names an import library after the source file (lib.lib for lib.c).
+zig cc -target aarch64-windows-gnu -O1 -g -shared -o fix.dll lib.c
+zig cc -target aarch64-windows-gnu -O1 -g -o hello.exe hello.c lib.lib
+cp fix.dll "$O/pe/arm64-fix.dll"
+cp hello.exe "$O/pe/arm64-hello.exe"
+rm -f fix.dll hello.exe lib.lib ./*.pdb
+# Wasm from C against WASI's libc, whose debug information names zig's cache in alice's home.
+zig cc -target wasm32-wasi -O1 -g -c -o "$W/chello.o" standalone.c
+zig cc -target wasm32-wasi -O1 -o "$O/wasm/chello.wasm" "$W/chello.o"
+cd /
+fi
+
+if want riscv; then
+echo "== RISC-V"
+riscv64-linux-gnu-gcc -O1 -g -o "$O/elf/standalone-riscv64" "$S/standalone.c"
 fi
 
 rm -rf "$W"

@@ -34,3 +34,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends musl-tools unzi
 
 # Rust for macOS, linked by zig (build.sh, section rust).
 RUN rustup target add x86_64-apple-darwin aarch64-apple-darwin && chmod -R a+rX /opt/rustup
+
+# RISC-V (build.sh, section riscv), and clang with lld (section lld). Added last so the layers
+# above stay cached.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        gcc-riscv64-linux-gnu libc6-dev-riscv64-cross clang lld \
+    && rm -rf /var/lib/apt/lists/*

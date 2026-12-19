@@ -2,6 +2,7 @@
 
 use crate::bytes::{Endian, contains, find_iter};
 use crate::ctx::Ctx;
+use crate::pass::PassId;
 
 /// A toolchain or runtime recognised in the input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -20,7 +21,7 @@ pub enum Toolchain {
     Msvc,
     /// MinGW: a PE file with a `.CRT` section and GCC's version string.
     Mingw,
-    /// .NET: a PE file with a CLR header.
+    /// .NET: a PE file with a CLR header, or an apphost with a single-file bundle.
     Dotnet,
     /// Swift: a Mach-O file with Swift metadata sections.
     Swift,
@@ -87,6 +88,35 @@ fn pyinstaller_cookie(data: &[u8]) -> bool {
     })
 }
 
+/// The signature a .NET apphost keeps after its bundle's header offset: SHA-256 of ".net core
+/// bundle" (`bundle_marker.cpp` in dotnet/runtime).
+const DOTNET_BUNDLE_SIGNATURE: [u8; 32] = [
+    0x8b, 0x12, 0x02, 0xb9, 0x6a, 0x61, 0x20, 0x38, 0x72, 0x7b, 0x93, 0x02, 0x14, 0xd7, 0xa0, 0x32,
+    0x13, 0xf5, 0xb9, 0xe6, 0xef, 0xae, 0x33, 0x18, 0xee, 0x3b, 0x2d, 0xce, 0x24, 0xb3, 0x6a, 0xae,
+];
+
+/// Whether `data` is a .NET apphost with a single-file bundle: the offset before the signature
+/// is the bundle header's (0 in an apphost without one), and the header starts with a
+/// plausible major version. The apphost reads the bundle at that file offset.
+fn dotnet_bundle(data: &[u8]) -> bool {
+    find_iter(data, &DOTNET_BUNDLE_SIGNATURE).any(|at| {
+        let header = at
+            .checked_sub(8)
+            .and_then(|o| Endian::Little.u64(data, o).ok())
+            .and_then(|h| usize::try_from(h).ok())
+            .filter(|&h| h != 0);
+        header
+            .and_then(|h| Endian::Little.u32(data, h).ok())
+            .is_some_and(|major| (1..=32).contains(&major))
+    })
+}
+
+/// Holds the passes that cut data appended after the image: a bundled program's.
+fn hold_tail(ctx: &mut Ctx, why: &str) {
+    ctx.hold(PassId::PeOverlay, why);
+    ctx.hold(PassId::ElfTrailingData, why);
+}
+
 /// Records toolchains and runtimes recognisable from the file contents.
 pub(crate) fn detect(data: &[u8], ctx: &mut Ctx) {
     let has = |needle: &[u8]| contains(data, needle);
@@ -100,8 +130,23 @@ pub(crate) fn detect(data: &[u8], ctx: &mut Ctx) {
             "the Go runtime reads them for stack traces and garbage collection",
         );
     }
+    if dotnet_bundle(data) {
+        ctx.toolchain(Toolchain::Dotnet);
+        hold_tail(
+            ctx,
+            ".NET single-file app: the data after the image is the program, which the apphost reads at a file offset it stores",
+        );
+        ctx.residue(
+            "the bundled .NET program (its assemblies and their metadata)",
+            "the program itself; strip its parts before bundling",
+        );
+    }
     if pyinstaller_cookie(data) {
         ctx.toolchain(Toolchain::Pyinstaller);
+        hold_tail(
+            ctx,
+            "PyInstaller bundle: the data after the image is the program, which the bootloader finds from the end of the file",
+        );
         ctx.residue(
             "PyInstaller archive (bundled Python modules and their paths)",
             "the program itself; extract and clean it separately",

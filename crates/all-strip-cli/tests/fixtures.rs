@@ -11,8 +11,10 @@
 //! - The CLI is exercised end to end on one fixture.
 
 use std::fs;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod common;
 
@@ -80,7 +82,7 @@ const MUSL_LOADER: &str = "/lib/ld-musl-x86_64.so.1";
 fn hosts_here() -> Vec<&'static str> {
     let mut hosts = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("linux", "x86_64") => vec!["linux-x86_64", "linux-x86_64-musl"],
-        ("windows", "x86_64") => vec!["windows-x86_64"],
+        ("windows", "x86_64") => vec!["windows-x86_64", "windows-x86_64-dotnet"],
         // x86_64 code runs on Apple silicon through Rosetta.
         ("macos", "x86_64") => vec!["macos-x86_64", "macos-any"],
         ("macos", "aarch64") => vec!["macos-aarch64", "macos-x86_64", "macos-any"],
@@ -90,6 +92,18 @@ fn hosts_here() -> Vec<&'static str> {
         hosts.retain(|h| !skip.split(',').any(|s| s.trim() == *h));
     }
     hosts
+}
+
+/// Whether `dotnet --list-runtimes` lists a .NET runtime the .NET fixtures run on (8 or later).
+fn dotnet_runtime() -> bool {
+    let Ok(out) = Command::new("dotnet").arg("--list-runtimes").output() else {
+        return false;
+    };
+    String::from_utf8_lossy(&out.stdout).lines().any(|l| {
+        l.strip_prefix("Microsoft.NETCore.App ")
+            .and_then(|v| v.split('.').next()?.parse::<u32>().ok())
+            .is_some_and(|major| major >= 8)
+    })
 }
 
 #[test]
@@ -160,9 +174,11 @@ fn is_random(variant: &str) -> bool {
 /// Pass/fixture combinations that are expected to stop the program from running.
 fn expected_to_break(pass: &str, f: &Fixture) -> bool {
     // Apple silicon refuses unsigned code (a fat file runs its arm64 slice there).
-    pass == "macho.code-signature"
+    (pass == "macho.code-signature"
         && (f.host == "macos-aarch64"
-            || (f.host == "macos-any" && std::env::consts::ARCH == "aarch64"))
+            || (f.host == "macos-any" && std::env::consts::ARCH == "aarch64")))
+        // Forced, the overlay pass overrides its hold and cuts the bundled program.
+        || (pass == "pe.overlay" && f.path == "pe/dotnet-single.exe")
 }
 
 fn write_executable(p: &Path, data: &[u8]) {
@@ -208,27 +224,84 @@ fn run(exe: &Path) -> (String, String, Option<i32>) {
     )
 }
 
+/// Strips `input` with `cfg` twice: the second run must change nothing.
+fn check_idempotent(path: &str, name: &str, input: &[u8], cfg: &Config) -> Result<(), String> {
+    let (out, report) =
+        all_strip_core::strip(input, cfg).map_err(|e| format!("{path} [{name}] failed: {e}"))?;
+    if is_random(name) {
+        return Ok(());
+    }
+    let (again, report2) = all_strip_core::strip(&out, cfg)
+        .map_err(|e| format!("{path} [{name}] second run failed: {e}"))?;
+    if report2.changed() || again != out {
+        return Err(format!(
+            "{path} [{name}] is not idempotent; first run: {:?}\nsecond run: {:?}",
+            report.changes, report2.changes
+        ));
+    }
+    Ok(())
+}
+
 #[test]
 fn every_fixture_strips_and_is_idempotent() {
-    for f in fixtures() {
-        let input = f.bytes();
-        for (name, cfg, _) in variants(f.target()) {
-            let (out, report) = all_strip_core::strip(&input, &cfg)
-                .unwrap_or_else(|e| panic!("{} [{name}] failed: {e}", f.path));
-            if is_random(&name) {
-                continue;
-            }
-            let (again, report2) = all_strip_core::strip(&out, &cfg)
-                .unwrap_or_else(|e| panic!("{} [{name}] second run failed: {e}", f.path));
-            assert!(
-                !report2.changed() && again == out,
-                "{} [{name}] is not idempotent; first run: {:?}\nsecond run: {:?}",
-                f.path,
-                report.changes,
-                report2.changes
-            );
-        }
-    }
+    let fixtures: Vec<(Fixture, Vec<u8>)> = fixtures()
+        .into_iter()
+        .map(|f| {
+            let d = f.bytes();
+            (f, d)
+        })
+        .collect();
+    // Every (fixture, variant) on its own, shared out to all CPUs.
+    let jobs: Vec<(usize, String, Config)> = fixtures
+        .iter()
+        .enumerate()
+        .flat_map(|(i, (f, _))| {
+            variants(f.target())
+                .into_iter()
+                .map(move |(name, cfg, _)| (i, name, cfg))
+        })
+        .collect();
+    let next = AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let mut failures: Vec<(usize, String)> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut out = Vec::new();
+                    loop {
+                        let j = next.fetch_add(1, Ordering::Relaxed);
+                        let Some((i, name, cfg)) = jobs.get(j) else {
+                            return out;
+                        };
+                        let (f, input) = &fixtures[*i];
+                        let r = catch_unwind(AssertUnwindSafe(|| {
+                            check_idempotent(&f.path, name, input, cfg)
+                        }))
+                        .unwrap_or_else(|_| Err(format!("{} [{name}] panicked", f.path)));
+                        if let Err(e) = r {
+                            out.push((j, e));
+                        }
+                    }
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap())
+            .collect()
+    });
+    failures.sort_by_key(|(j, _)| *j);
+    assert!(
+        failures.is_empty(),
+        "{} of {} runs failed:\n{}",
+        failures.len(),
+        jobs.len(),
+        failures
+            .iter()
+            .map(|(_, e)| e.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
 }
 
 #[test]
@@ -250,36 +323,96 @@ fn runnable_fixtures_behave_identically() {
              ALL_STRIP_SKIP_HOSTS=linux-x86_64-musl to skip its fixtures"
         );
     }
-    let mut checked = 0;
-    for f in runnable {
-        let before = checked;
-        let input = f.bytes();
-        let base_dir = scratch("orig");
-        let base = run(&stage(f, &base_dir, &input, None).0);
-        for (name, cfg, compare_stderr) in variants(f.target()) {
-            let (out, report) = all_strip_core::strip(&input, &cfg).unwrap();
-            if expected_to_break(&name, f) || LOAD_PATH_MODES.contains(&name.as_str()) {
-                continue;
-            }
-            let dir = scratch("run");
-            let (exe, deps_changed) = stage(f, &dir, &out, Some(&cfg));
-            if !report.changed() && !deps_changed {
-                let _ = fs::remove_dir_all(&dir);
-                continue;
-            }
-            let got = run(&exe);
-            assert_eq!(got.0, base.0, "{} [{name}]: stdout differs", f.path);
-            assert_eq!(got.2, base.2, "{} [{name}]: exit code differs", f.path);
-            if compare_stderr {
-                assert_eq!(got.1, base.1, "{} [{name}]: stderr differs", f.path);
-            }
-            checked += 1;
-            let _ = fs::remove_dir_all(&dir);
-        }
-        let _ = fs::remove_dir_all(&base_dir);
-        assert!(checked > before, "{}: no stripped variant was run", f.path);
+    if hosts.contains(&"windows-x86_64-dotnet") {
+        assert!(
+            dotnet_runtime(),
+            "no .NET runtime (8 or later) found: install one, or set              ALL_STRIP_SKIP_HOSTS=windows-x86_64-dotnet to skip its fixtures"
+        );
     }
+    // The fixtures run side by side, each in its own scratch directories.
+    let results: Vec<Result<usize, String>> = std::thread::scope(|s| {
+        let handles: Vec<_> = runnable
+            .iter()
+            .map(|f| s.spawn(move || run_variants(f)))
+            .collect();
+        handles
+            .into_iter()
+            .zip(&runnable)
+            .map(|(h, f)| {
+                h.join()
+                    .unwrap_or_else(|_| Err(format!("{}: panicked", f.path)))
+            })
+            .collect()
+    });
+    let failures: Vec<&str> = results
+        .iter()
+        .filter_map(|r| r.as_ref().err().map(String::as_str))
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "{}",
+        failures.join(
+            "
+"
+        )
+    );
+    let checked: usize = results.iter().flatten().sum();
     eprintln!("run-equivalence: {checked} stripped variants behaved identically");
+}
+
+/// Runs `f` and each stripped variant of it that changed something, and compares what they
+/// print. Returns how many variants ran.
+fn run_variants(f: &Fixture) -> Result<usize, String> {
+    let mut checked = 0;
+    let input = f.bytes();
+    let base_dir = scratch("orig");
+    let base = run(&stage(f, &base_dir, &input, None).0);
+    // Every fixture prints: an original that printed nothing did not start, and its stripped
+    // copies would compare equal for nothing.
+    if base.0.is_empty() {
+        return Err(format!(
+            "{}: the original printed nothing (exit code {:?}); stderr: {}",
+            f.path, base.2, base.1
+        ));
+    }
+    for (name, cfg, compare_stderr) in variants(f.target()) {
+        let (out, report) = all_strip_core::strip(&input, &cfg)
+            .map_err(|e| format!("{} [{name}] failed: {e}", f.path))?;
+        if expected_to_break(&name, f) || LOAD_PATH_MODES.contains(&name.as_str()) {
+            continue;
+        }
+        let dir = scratch("run");
+        let (exe, deps_changed) = stage(f, &dir, &out, Some(&cfg));
+        if !report.changed() && !deps_changed {
+            let _ = fs::remove_dir_all(&dir);
+            continue;
+        }
+        let got = run(&exe);
+        let _ = fs::remove_dir_all(&dir);
+        let differs = |what: &str, a: &dyn std::fmt::Debug, b: &dyn std::fmt::Debug| {
+            format!(
+                "{} [{name}]: {what} differs
+  original: {b:?}
+  stripped: {a:?}",
+                f.path
+            )
+        };
+        if got.0 != base.0 {
+            return Err(differs("stdout", &got.0, &base.0));
+        }
+        if got.2 != base.2 {
+            return Err(differs("exit code", &got.2, &base.2));
+        }
+        if compare_stderr && got.1 != base.1 {
+            return Err(differs("stderr", &got.1, &base.1));
+        }
+        checked += 1;
+    }
+    let _ = fs::remove_dir_all(&base_dir);
+    if checked == 0 {
+        return Err(format!("{}: no stripped variant was run", f.path));
+    }
+    Ok(checked)
 }
 
 #[test]

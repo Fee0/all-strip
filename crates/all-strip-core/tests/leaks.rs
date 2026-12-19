@@ -29,6 +29,11 @@ const CLEAN_INPUTS: &[&str] = &[
     "elf/rci",
     // Built the way CI builds (/usr/local/cargo, /build).
     "elf/rdep",
+    // zig writes only the PDB's file name.
+    "pe/arm64-fix.dll",
+    "pe/arm64-hello.exe",
+    // The apphost names only Microsoft's build machine, the program only its PDB's file name.
+    "pe/dotnet-single.exe",
     "pe/rci.exe",
     "pe/standalone-stripped.exe",
 ];

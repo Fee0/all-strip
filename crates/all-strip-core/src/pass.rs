@@ -335,7 +335,7 @@ passes! {
         Elf,
         Risky,
         "data appended after the last segment and section",
-        "truncate bytes that no segment or section covers (breaks self-extracting payloads)"
+        "truncate bytes that no segment or section covers (breaks self-extracting payloads; held for .NET single-file apps and PyInstaller bundles)"
     ),
     ElfRpath: (
         "elf.rpath",
@@ -443,7 +443,7 @@ passes! {
         Pe,
         Risky,
         "data appended after the image (installer payloads, debug data)",
-        "truncate the overlay (breaks self-extracting installers)"
+        "truncate the overlay (breaks self-extracting installers; held for NSIS and Inno Setup installers, .NET single-file apps and PyInstaller bundles)"
     ),
     PeImageVersion: (
         "pe.image-version",

@@ -5,6 +5,9 @@
 
 mod common;
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use all_strip_core::Preset;
 use common::*;
 
@@ -45,32 +48,71 @@ fn fixtures() -> Vec<std::path::PathBuf> {
 #[test]
 fn corrupted_inputs_give_an_output_or_an_error() {
     let cfg = preset(Preset::Max);
+    let paths = fixtures();
+    let inputs: Vec<Vec<u8>> = paths.iter().map(|p| std::fs::read(p).unwrap()).collect();
+    // The corruptions, drawn in order from one generator so that each stays the same: (input,
+    // number, the bytes set). A byte changed twice is changed from its new value.
+    type Edits = Vec<(usize, u8)>;
     let mut rng = Rng(7);
-    let (mut stripped, mut refused) = (0, 0);
-    for path in fixtures() {
-        let input = std::fs::read(&path).unwrap();
+    let mut jobs: Vec<(usize, usize, Edits)> = Vec::new();
+    for (i, input) in inputs.iter().enumerate() {
         for k in 0..24 {
-            let mut d = input.clone();
+            let mut edits: Edits = Vec::new();
             for _ in 0..1 + rng.below(4) {
                 let at = if rng.below(5) < 4 {
-                    rng.below(d.len().min(4096))
+                    rng.below(input.len().min(4096))
                 } else {
-                    rng.below(d.len())
+                    rng.below(input.len())
                 };
-                d[at] = match rng.below(4) {
+                let old = edits
+                    .iter()
+                    .rev()
+                    .find(|e| e.0 == at)
+                    .map_or(input[at], |e| e.1);
+                let new = match rng.below(4) {
                     0 => 0,
                     1 => 0xff,
                     2 => rng.below(256) as u8,
-                    _ => d[at] ^ (1 << rng.below(8)),
+                    _ => old ^ (1 << rng.below(8)),
                 };
+                edits.push((at, new));
             }
-            let r = std::panic::catch_unwind(|| all_strip_core::strip(&d, &cfg));
-            match r {
-                Ok(Ok(_)) => stripped += 1,
-                Ok(Err(_)) => refused += 1,
-                Err(_) => panic!("{} mutation {k} panicked", path.display()),
-            }
+            jobs.push((i, k, edits));
         }
     }
+    // Stripped on all CPUs.
+    let next = AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let results: Vec<(usize, usize, Vec<String>)> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                s.spawn(|| {
+                    let (mut stripped, mut refused, mut panics) = (0, 0, Vec::new());
+                    while let Some((i, k, edits)) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let mut d = inputs[*i].clone();
+                        for &(at, b) in edits {
+                            d[at] = b;
+                        }
+                        match catch_unwind(AssertUnwindSafe(|| all_strip_core::strip(&d, &cfg))) {
+                            Ok(Ok(_)) => stripped += 1,
+                            Ok(Err(_)) => refused += 1,
+                            Err(_) => panics.push(format!("{} mutation {k}", paths[*i].display())),
+                        }
+                    }
+                    (stripped, refused, panics)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let stripped: usize = results.iter().map(|r| r.0).sum();
+    let refused: usize = results.iter().map(|r| r.1).sum();
+    let mut panics: Vec<&String> = results.iter().flat_map(|r| &r.2).collect();
+    panics.sort();
+    assert!(
+        panics.is_empty(),
+        "panicked:
+{panics:#?}"
+    );
     assert!(stripped > refused, "{stripped} stripped, {refused} refused");
 }

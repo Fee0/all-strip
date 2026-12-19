@@ -34,7 +34,7 @@ Passes also decline on their own when they would break the binary at hand. For e
 | `elf.gdb-scripts` | tooling | on | Zero a loaded .debug_gdb_scripts in place (gdb then loads no pretty-printers for the program, and warns of an invalid entry while the section headers remain). | Gdb script names, such as Rust's pretty-printer loader (.debug_gdb_scripts) |
 | `elf.section-headers` | tooling | on | Remove the section header table and .shstrtab (kept unless forced where something reads them at run time: Android, Qt 5 plugins, Rust proc-macros, and libraries for an unidentified C library). | Section inventory and section names |
 | `elf.dynstr-slack` | safe | on | Zero .dynstr bytes that no dynamic entry, symbol or version record references. | Stale strings in .dynstr, such as old RPATHs left by patchelf |
-| `elf.trailing-data` | risky | off | Truncate bytes that no segment or section covers (breaks self-extracting payloads). | Data appended after the last segment and section |
+| `elf.trailing-data` | risky | off | Truncate bytes that no segment or section covers (breaks self-extracting payloads; held for .NET single-file apps and PyInstaller bundles). | Data appended after the last segment and section |
 | `elf.rpath` | risky | off | Drop absolute RPATH/RUNPATH components, or the whole entry, and zero the string (relative and empty components stay: glibc reads an empty one as the current directory; an RPATH next to RUNPATH, which the loader ignores, goes whole). Modes: `drop-absolute`, `remove` (default `drop-absolute`). | Build directories and user names in RPATH/RUNPATH |
 | `elf.abi-note` | tooling | on | Zero the kernel version in the ABI tag note. | Minimum kernel version from the toolchain (.note.ABI-tag) |
 | `elf.gnu-property` | risky | off | Neutralise .note.gnu.property and PT_GNU_PROPERTY (disables shadow stack, BTI and GCS; where GCS is enforced, glibc refuses unmarked objects). | CET/BTI marking and ISA level (compiler flags) |
@@ -54,7 +54,7 @@ Passes also decline on their own when they would break the binary at hand. For e
 | `pe.image-base` | tooling | on | Move ASLR DLLs to the standard base (0x180000000, or 0x10000000 below 4 GB) by applying their base relocations. | DLL image base chosen by GNU ld from a hash of the output path (which names the build directory) |
 | `pe.authenticode` | risky | off | Remove the Authenticode certificate table (the file becomes unsigned). | Signer identity, certificate chain and signing time |
 | `pe.version-info` | diagnostic | off | Remove the VS_VERSIONINFO resource. | Company, product, original file name and version strings |
-| `pe.overlay` | risky | off | Truncate the overlay (breaks self-extracting installers). | Data appended after the image (installer payloads, debug data) |
+| `pe.overlay` | risky | off | Truncate the overlay (breaks self-extracting installers; held for NSIS and Inno Setup installers, .NET single-file apps and PyInstaller bundles). | Data appended after the image (installer payloads, debug data) |
 | `pe.image-version` | safe | on | Zero the image version in the optional header. | User-set image version |
 | `pe.cet-debug-entry` | risky | off | Remove the EX_DLLCHARACTERISTICS debug entry (drops the CET shadow-stack opt-in). | CET compatibility flag |
 | `pe.rust-metadata` | tooling | on | Zero the crate metadata of Rust dylibs in place, which only rustc reads to compile against them (proc-macro libraries keep it: rustc loads them). | Item names, source file names and crate hashes of a Rust dylib (.rustc) |

@@ -1,9 +1,10 @@
-# Test fixtures. Built by tests/fixtures/build.sh (Docker), tests/fixtures/build-msvc.ps1 and
-# tests/fixtures/build-wasm.sh.
+# Test fixtures. Built by tests/fixtures/build.sh (Docker), tests/fixtures/build-msvc.ps1,
+# tests/fixtures/build-dotnet.ps1 and tests/fixtures/build-wasm.sh.
 # Columns: path  host  [dependency...]
 #   host: the platform that can run the fixture (linux-x86_64, linux-x86_64-musl (needs musl's
-#         loader installed), windows-x86_64, macos-x86_64, macos-aarch64), or `lib` for libraries that are only loaded by other fixtures, or
-#         `none` for fixtures that are only checked structurally.
+#         loader installed), windows-x86_64, windows-x86_64-dotnet (needs a .NET runtime, 8 or
+#         later), macos-x86_64, macos-aarch64), or `lib` for libraries that are only loaded by
+#         other fixtures, or `none` for fixtures that are only checked structurally.
 #   dependencies are stripped with the same settings and copied next to the fixture before it runs.
 elf/hello                  linux-x86_64   elf/libfix.so
 elf/libfix.so              lib
@@ -12,6 +13,7 @@ elf/standalone-static      linux-x86_64
 elf/standalone-i686        none
 elf/standalone-ppc64be     none
 elf/standalone-aarch64     none
+elf/standalone-riscv64     none
 elf/rhello                 linux-x86_64
 elf/rdep                   linux-x86_64
 elf/rci                    linux-x86_64
@@ -44,6 +46,12 @@ pe/msvc-hello.exe          windows-x86_64 pe/msvc-fix.dll
 pe/msvc-fix.dll            lib
 pe/msvc-exc.exe            windows-x86_64
 pe/msvc-data.exe           windows-x86_64
+pe/lld-hello.exe           windows-x86_64 pe/lld-fix.dll
+pe/lld-fix.dll             lib
+pe/arm64-hello.exe         none
+pe/arm64-fix.dll           none
+pe/dotnet-single.exe       windows-x86_64-dotnet
+pe/dotnet-hello.dll        none
 macho/hello-x86_64         macos-x86_64   macho/libfix-x86_64.dylib=libfix.dylib
 macho/libfix-x86_64.dylib  lib
 macho/hello-aarch64        macos-aarch64  macho/libfix-aarch64.dylib=libfix.dylib
@@ -57,3 +65,5 @@ macho/rdep-aarch64         macos-aarch64
 macho/rci-aarch64          macos-aarch64
 macho/librdylib-x86_64.dylib none
 wasm/whello.wasm           none
+wasm/chello.wasm           none
+wasm/whello-wasi.wasm      none

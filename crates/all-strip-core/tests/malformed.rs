@@ -10,6 +10,7 @@
 use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod common;
 
@@ -181,16 +182,40 @@ fn big_endian(d: &[u8]) -> bool {
     }
 }
 
-/// (name, input) of every corrupted variant of `d`.
-fn cases(d: &[u8]) -> Vec<(String, Vec<u8>)> {
-    let len = d.len();
-    let mut v = Vec::new();
-    for k in 1..8 {
-        let at = len * k / 8;
-        v.push((format!("cut@{at:#x}"), d[..at].to_vec()));
+/// One corruption of a fixture.
+enum Case {
+    /// The file cut to this length.
+    Cut(usize),
+    /// A header field set to a value.
+    Set(&'static str, Field, u64),
+}
+
+impl Case {
+    fn name(&self) -> String {
+        match self {
+            Case::Cut(at) => format!("cut@{at:#x}"),
+            Case::Set(tag, f, _) => format!("{tag}@{:#x}", f.0),
+        }
     }
-    v.push((format!("cut@{:#x}", len - 1), d[..len - 1].to_vec()));
-    let be = big_endian(d);
+
+    fn apply(&self, d: &[u8]) -> Vec<u8> {
+        match *self {
+            Case::Cut(at) => d[..at].to_vec(),
+            Case::Set(_, f, v) => {
+                let mut c = d.to_vec();
+                set(&mut c, f, v, big_endian(d));
+                c
+            }
+        }
+    }
+}
+
+/// Every corruption of `d`; [`Case::apply`] makes the input, so that only the cases being
+/// stripped are in memory.
+fn cases(d: &[u8]) -> Vec<Case> {
+    let len = d.len();
+    let mut v: Vec<Case> = (1..8).map(|k| Case::Cut(len * k / 8)).collect();
+    v.push(Case::Cut(len - 1));
     for f in fields(d) {
         let max = if f.1 == 8 {
             u64::MAX
@@ -198,9 +223,7 @@ fn cases(d: &[u8]) -> Vec<(String, Vec<u8>)> {
             u64::from(u32::MAX)
         };
         for (tag, val) in [("past", len as u64 + 0x100), ("max", max)] {
-            let mut c = d.to_vec();
-            set(&mut c, f, val, be);
-            v.push((format!("{tag}@{:#x}", f.0), c));
+            v.push(Case::Set(tag, f, val));
         }
     }
     v
@@ -248,25 +271,44 @@ fn malformed_offsets_and_sizes_never_panic() {
         ("max", Config::preset(Preset::Max)),
     ];
     let fixtures = fixture_files();
-    let text: String = std::thread::scope(|s| {
-        let handles: Vec<_> = fixtures
-            .iter()
-            .map(|(name, d)| {
-                let configs = &configs;
-                s.spawn(move || {
-                    let mut out = String::new();
-                    for (case, input) in cases(d) {
-                        for (cname, cfg) in configs {
+    // Every (fixture, case) on its own, shared out to all CPUs: a fixture with many fields
+    // would otherwise keep one thread busy long after the others are done.
+    let jobs: Vec<(usize, Case)> = fixtures
+        .iter()
+        .enumerate()
+        .flat_map(|(i, (_, d))| cases(d).into_iter().map(move |c| (i, c)))
+        .collect();
+    let next = AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let mut done: Vec<(usize, String)> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut out = Vec::new();
+                    loop {
+                        let j = next.fetch_add(1, Ordering::Relaxed);
+                        let Some((i, case)) = jobs.get(j) else {
+                            return out;
+                        };
+                        let (name, d) = &fixtures[*i];
+                        let input = case.apply(d);
+                        let mut lines = String::new();
+                        for (cname, cfg) in &configs {
                             let r = outcome(&input, cfg);
-                            writeln!(out, "{name} {case} {cname} {r}").unwrap();
+                            writeln!(lines, "{name} {} {cname} {r}", case.name()).unwrap();
                         }
+                        out.push((j, lines));
                     }
-                    out
                 })
             })
             .collect();
-        handles.into_iter().map(|h| h.join().unwrap()).collect()
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap())
+            .collect()
     });
+    done.sort_by_key(|(j, _)| *j);
+    let text: String = done.into_iter().map(|(_, l)| l).collect();
     let _ = std::panic::take_hook();
     if let Some(path) = std::env::var_os("ALL_STRIP_MALFORMED_DUMP") {
         std::fs::write(path, &text).unwrap();
