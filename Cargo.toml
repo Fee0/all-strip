@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/all-strip-core", "crates/all-strip-cli"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.85"
@@ -13,7 +13,7 @@ repository = "https://github.com/Fee0/all-strip"
 # Every dependency of the workspace is declared here, with its default features off: the
 # features listed are the ones the code uses. Members only say `<name>.workspace = true`.
 # `serde` is for the members: the CLI prints reports as JSON, and core's tests compare them.
-all-strip-core = { path = "crates/all-strip-core", version = "0.1.0", default-features = false, features = ["serde"] }
+all-strip-core = { path = "crates/all-strip-core", version = "0.1.1", default-features = false, features = ["serde"] }
 object = { version = "0.41", default-features = false, features = ["read", "std"] }
 serde = { version = "1", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1", default-features = false, features = ["std"] }

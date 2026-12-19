@@ -37,7 +37,7 @@ Files that were passed over are counted at the end, and with `-v` listed with th
 ```json
 {
   "schema": 1,
-  "astrip": "0.1.0",
+  "astrip": "0.1.1",
   "config": {
     "file": "astrip.toml",
     "sha256": "5f1c…",

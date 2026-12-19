@@ -4,6 +4,13 @@ All notable changes to `astrip` and `all-strip-core` are recorded here. The form
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-19
+
+### Changed
+
+- Shorter crate descriptions and `--help` text: "Remove (or strip) metadata from ELF, PE, Mach-O and WebAssembly binaries".
+- Releases are published to crates.io from the release workflow.
+
 ## [0.1.0] - 2026-12-19
 
 The first release.
@@ -30,5 +37,6 @@ The first release.
 - Shell completions for bash, zsh, fish, PowerShell and elvish (`--completions`) and a man page (`--man`), also included in the release archives.
 - `all-strip-core`, the library: `strip` works on bytes and returns the output with a `Report`. The `serde` feature implements `Serialize` for the report and the pass registry.
 
-[Unreleased]: https://github.com/Fee0/all-strip/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Fee0/all-strip/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/Fee0/all-strip/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/Fee0/all-strip/releases/tag/v0.1.0
