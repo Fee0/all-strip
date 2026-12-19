@@ -372,7 +372,7 @@ passes! {
         Pe,
         Safe,
         "build time in export, resource, debug, load-config and delay-import structures",
-        "zero the timestamps in those directories"
+        "zero the timestamps in the export, resource, debug, load-config and delay-import directories"
     ),
     PeDebugDirectory: (
         "pe.debug-directory",
@@ -407,7 +407,7 @@ passes! {
         Pe,
         Tooling,
         "DLL image base chosen by GNU ld from a hash of the output path (which names the build directory)",
-        "rebase ASLR DLLs off the standard base to it (0x180000000, or 0x10000000 below 4 GB) by applying their base relocations"
+        "move ASLR DLLs to the standard base (0x180000000, or 0x10000000 below 4 GB) by applying their base relocations"
     ),
     PeAuthenticode: (
         "pe.authenticode",
@@ -541,7 +541,7 @@ passes! {
         "macho.adhoc-signature",
         MachO,
         Safe,
-        "nothing; keeps edited arm64 binaries launchable",
+        "nothing (it keeps edited arm64 binaries launchable)",
         "recompute the page hashes of an ad-hoc (linker) signature after other edits; other signatures are left invalid with a warning"
     ),
     MachoRpath: (
@@ -602,7 +602,7 @@ passes! {
         Any,
         Diagnostic,
         "exact Rust compiler commit in /rustc/<hash>/ paths",
-        "replace the commit hash with zeros in read-only data"
+        "replace the commit hash in /rustc/ paths with zeros, in read-only data"
     ),
     RustAuditData: (
         "rust.audit-data",

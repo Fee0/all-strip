@@ -361,7 +361,11 @@ impl SectionPlan {
             let pass = PassId::ElfSectionHeaders;
             let mut hint = " (force the pass to remove them)";
             let decline: Option<String> = if env.is_android() {
-                Some("Android: bionic's linker refuses libraries without section headers, and reads them when it starts a program itself".into())
+                Some(if elf.is_library() {
+                    "Android: bionic's linker refuses libraries without section headers".into()
+                } else {
+                    "Android: bionic's linker reads them when it starts a program itself".into()
+                })
             } else if let Some(reader) = reader {
                 Some(format!("{reader} reads the sections through them"))
             } else if !ctx.on(PassId::ElfRustMetadata)
@@ -380,9 +384,12 @@ impl SectionPlan {
                     "{name} stays, and the program would find it through them"
                 ))
             } else if elf.is_library() && !matches!(env, Env::Glibc | Env::Musl) {
-                Some(format!(
-                    "shared library for {env}: whether its loader needs the section headers is not known"
-                ))
+                Some(match env {
+                    Env::Unknown => {
+                        "shared library whose loader is unknown and may need them".to_string()
+                    }
+                    _ => format!("shared library for {env}, whose loader may need them"),
+                })
             } else if keep_layout {
                 hint = " (enable elf.trailing-data to remove it, or force this pass)";
                 Some("data no section covers (appended or between sections) would move".into())

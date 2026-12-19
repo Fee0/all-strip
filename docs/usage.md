@@ -17,6 +17,8 @@ astrip --only 'pe.*' -d pe.checksum app.exe  # only PE passes, except the checks
 astrip -m elf.build-id=zero app              # zero the build ID instead of hashing it
 astrip --force elf.section-headers lib.so    # remove them where all-strip is unsure
 astrip --report json -n app                  # machine-readable report (see report.md)
+astrip -n -v app                             # every change on its own line, and what stays for the loader
+astrip --color never app > log.txt           # no colour (also NO_COLOR=1); --color always keeps it in a pipe
 ```
 
 ## Directories and other files

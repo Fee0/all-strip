@@ -15,11 +15,15 @@ use all_strip_core::{Config, PassId};
 use args::{Built, Cli, ReportFormat, build_config};
 use clap::CommandFactory;
 use inputs::Input;
-use render::{ConfigSummary, FileEntry, JsonDocument, SkippedFile, list_passes, print_text};
+use render::{
+    ConfigSummary, FileEntry, JsonDocument, SkippedFile, list_passes, print_error,
+    print_file_error, print_text, print_totals, print_warning, print_written,
+};
 use write::write_atomic;
 
 fn main() -> ExitCode {
     let cli = Cli::parse_ordered();
+    anstream::ColorChoice::from(cli.color).write_global();
     if let Some(shell) = cli.completions {
         clap_complete::generate(shell, &mut Cli::command(), "astrip", &mut std::io::stdout());
         return ExitCode::SUCCESS;
@@ -30,7 +34,7 @@ fn main() -> ExitCode {
             .render(&mut out)
             .and_then(|()| out.flush());
         if let Err(e) = printed {
-            eprintln!("astrip: {e}");
+            print_error(e);
             return ExitCode::FAILURE;
         }
         return ExitCode::SUCCESS;
@@ -46,19 +50,19 @@ fn main() -> ExitCode {
     } = match build_config(&cli) {
         Ok(b) => b,
         Err(e) => {
-            eprintln!("astrip: {e}");
+            print_error(e);
             return ExitCode::from(2);
         }
     };
     if cli.deny_warnings && !warnings.is_empty() {
         for w in &warnings {
-            eprintln!("astrip: {w} (--deny-warnings)");
+            print_error(format!("{w} (--deny-warnings)"));
         }
         return ExitCode::from(2);
     }
     let warn = |w: &str| {
         if !cli.quiet {
-            eprintln!("astrip: warning: {w}");
+            print_warning(w);
         }
     };
     warnings.iter().for_each(|w| warn(w));
@@ -67,11 +71,11 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if cli.output.is_some() && cli.files.len() != 1 {
-        eprintln!("astrip: --output needs exactly one input file");
+        print_error("--output needs exactly one input file");
         return ExitCode::from(2);
     }
     if cli.output.is_some() && cli.files[0].is_dir() {
-        eprintln!("astrip: --output needs a file to strip, not a directory");
+        print_error("--output needs a file to strip, not a directory");
         return ExitCode::from(2);
     }
     let file = cli.config.as_ref().map(|p| p.display().to_string());
@@ -111,7 +115,7 @@ fn main() -> ExitCode {
                 reason,
             }),
             Input::Error { path, error } => {
-                eprintln!("astrip: {}: {error}", path.display());
+                print_file_error(format!("{}: {error}", path.display()), cli.text_output());
                 entries.push(FileEntry::Failed {
                     file: path.display().to_string(),
                     error,
@@ -120,18 +124,9 @@ fn main() -> ExitCode {
         }
     }
     if cli.text_output() {
-        // The JSON report lists each skipped file with its reason; the text report counts them.
-        let other = skipped.len() - unsupported;
-        match unsupported {
-            0 => {}
-            1 => println!("skipped 1 file: not an ELF, PE or Mach-O executable or library"),
-            n => println!("skipped {n} files: not ELF, PE or Mach-O executables or libraries"),
-        }
-        match other {
-            0 => {}
-            1 => println!("skipped 1 symbolic link or special file in a directory"),
-            n => println!("skipped {n} symbolic links or special files in directories"),
-        }
+        // The JSON report lists each skipped file with its reason; the text report counts them,
+        // and lists them with -v.
+        print_totals(&entries, &skipped, unsupported, cli.dry_run, cli.verbose);
     }
     let mut late = unmatched_scrub_paths(&cfg, &entries);
     for (dir, found) in dirs.iter().zip(&dir_has_binary) {
@@ -144,7 +139,7 @@ fn main() -> ExitCode {
     }
     for w in &late {
         if cli.deny_warnings {
-            eprintln!("astrip: {w} (--deny-warnings)");
+            print_error(format!("{w} (--deny-warnings)"));
         } else {
             warn(w);
         }
@@ -215,7 +210,7 @@ fn process(cli: &Cli, cfg: &Config, path: &Path, skip: bool) -> Result<FileEntry
         reason,
     };
     let fail = |stderr: String, error: String| {
-        eprintln!("astrip: {stderr}");
+        print_file_error(stderr, cli.text_output());
         Ok(FileEntry::Failed {
             file: path.display().to_string(),
             error,
@@ -244,7 +239,7 @@ fn process(cli: &Cli, cfg: &Config, path: &Path, skip: bool) -> Result<FileEntry
     };
     if cli.deny_warnings && !report.warnings.is_empty() {
         if cli.text_output() {
-            print_text(path, &report, true);
+            print_text(path, &report, true, cli.verbose);
         }
         let warnings = report.warnings.join("; ");
         return fail(
@@ -254,6 +249,12 @@ fn process(cli: &Cli, cfg: &Config, path: &Path, skip: bool) -> Result<FileEntry
             ),
             format!("not written (--deny-warnings): {warnings}"),
         );
+    }
+    // Without the text report, the file's warnings still reach the user, as errors do.
+    if !cli.text_output() {
+        for w in &report.warnings {
+            print_warning(format!("{}: {w}", path.display()));
+        }
     }
     let mut written = None;
     let dest = cli.output.as_deref().unwrap_or(path);
@@ -266,7 +267,7 @@ fn process(cli: &Cli, cfg: &Config, path: &Path, skip: bool) -> Result<FileEntry
             Ok(warnings) => {
                 // Shown even with --quiet: the file lost metadata.
                 for w in &warnings {
-                    eprintln!("astrip: {}: warning: {w}", dest.display());
+                    print_warning(format!("{}: {w}", dest.display()));
                 }
                 report.warnings.extend(warnings);
             }
@@ -280,7 +281,10 @@ fn process(cli: &Cli, cfg: &Config, path: &Path, skip: bool) -> Result<FileEntry
         written = Some(dest.display().to_string());
     }
     if cli.text_output() {
-        print_text(path, &report, cli.dry_run);
+        print_text(path, &report, cli.dry_run, cli.verbose);
+        if written.is_some() && !in_place {
+            print_written(dest);
+        }
     }
     Ok(FileEntry::Done {
         file: path.display().to_string(),

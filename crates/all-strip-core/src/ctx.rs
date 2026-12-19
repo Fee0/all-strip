@@ -136,10 +136,22 @@ impl<'a> Ctx<'a> {
         });
     }
 
+    /// Metadata this file keeps, and why.
     pub fn residue(&mut self, what: impl Into<String>, why: impl Into<String>) {
+        self.add_residue(what.into(), why.into(), None, false);
+    }
+
+    /// Metadata every file of its format keeps, because the loader or the program needs it.
+    pub fn required(&mut self, what: impl Into<String>, why: impl Into<String>) {
+        self.add_residue(what.into(), why.into(), None, true);
+    }
+
+    fn add_residue(&mut self, what: String, why: String, pass: Option<PassId>, required: bool) {
         let r = Residue {
-            what: format!("{}{}", self.scope.label, what.into()),
-            why: why.into(),
+            what: format!("{}{what}", self.scope.label),
+            why,
+            pass,
+            required,
         };
         if !self.report.residue.contains(&r) {
             self.report.residue.push(r);
@@ -160,7 +172,7 @@ impl<'a> Ctx<'a> {
             Some(n) => format!("kept ({verb} {pass}; {n})"),
             None => format!("kept ({verb} {pass})"),
         };
-        self.residue(what, why);
+        self.add_residue(what.into(), why, Some(pass), false);
     }
 
     /// Records the environment the file is built for; the slices of a fat file are merged.

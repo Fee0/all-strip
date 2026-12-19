@@ -16,7 +16,7 @@ pub(super) fn dwarf_and_bitcode(p: &mut Patcher, ctx: &mut Ctx, segs: &[Segment]
     zero_segment(p, ctx, segs, b"__DWARF", PassId::MachoDwarf, "DWARF")?;
     if segs.iter().any(|s| s.name == b"__DWARF") {
         ctx.residue(
-            "__DWARF section sizes (compressed DWARF is as long as the paths it held compress to)",
+            "__DWARF section sizes (compressed, a size follows the paths it held)",
             "the zeroed sections keep their size, since __LINKEDIT would have to move",
         );
     }

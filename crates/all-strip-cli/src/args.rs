@@ -31,7 +31,9 @@ astrip -m elf.build-id=zero --scrub-path /home/alice/src=/src app\n  \
 astrip --force elf.section-headers libfoo.so    also where all-strip is unsure they are unused\n  \
 astrip --config astrip.toml -e elf.rpath app\n  \
 astrip --config astrip.toml --deny-warnings -n app    check in CI that the policy applies\n  \
-astrip --preset max -d pe.checksum --print-config > astrip.toml"
+astrip --preset max -d pe.checksum --print-config > astrip.toml
+
+Exit status: 0 when every file was stripped or skipped, 1 when a file failed (or, with --deny-warnings, gave a warning), 2 for a usage or configuration error."
 )]
 pub struct Cli {
     /// Files to strip, or directories to search for them.
@@ -103,9 +105,19 @@ pub struct Cli {
     #[arg(long, value_enum, default_value_t = ReportFormat::Text)]
     pub report: ReportFormat,
 
-    /// Print only errors.
+    /// Print only errors, and the warnings about each file (such as a signature that no longer
+    /// matches it).
     #[arg(short, long)]
     pub quiet: bool,
+
+    /// List every change on its own line, and also the data every file of its format keeps
+    /// because the loader or the program needs it.
+    #[arg(short, long)]
+    pub verbose: bool,
+
+    /// When to colour the text report and messages.
+    #[arg(long, value_enum, value_name = "WHEN", default_value_t = ColorArg::Auto)]
+    pub color: ColorArg,
 
     /// Treat warnings as errors: a configuration warning stops all-strip before any file is read,
     /// a file whose stripping gives a warning is not written and counts as failed, and a
@@ -199,6 +211,25 @@ pub enum PresetArg {
     Default,
     /// Every pass; passes still decline where they would break the given binary.
     Max,
+}
+
+/// `--color`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum ColorArg {
+    /// When the output is a terminal and NO_COLOR is not set
+    Auto,
+    Always,
+    Never,
+}
+
+impl From<ColorArg> for anstream::ColorChoice {
+    fn from(c: ColorArg) -> Self {
+        match c {
+            ColorArg::Auto => anstream::ColorChoice::Auto,
+            ColorArg::Always => anstream::ColorChoice::Always,
+            ColorArg::Never => anstream::ColorChoice::Never,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]

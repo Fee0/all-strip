@@ -60,6 +60,8 @@ astrip --list-passes             # list every pass with its tier and default
 | `--scrub-path <FROM[=TO]>` | Overwrite a specific path prefix, keeping its length |
 | `--config <FILE>` | Read pass settings from a TOML file |
 | `--report json` | Write a machine-readable report |
+| `-v, --verbose` | List every change on its own line, and the data every file keeps for the loader |
+| `--color <auto\|always\|never>` | Colour the text report; `auto` colours a terminal unless `NO_COLOR` is set |
 | `--deny-warnings` | Treat warnings as failures, for CI |
 | `--skip-unsupported` | Skip named files that are not executables or libraries, as is done for files found in a directory |
 | `--completions <SHELL>`, `--man` | Print a shell completion script or the man page |

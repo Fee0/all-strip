@@ -90,8 +90,8 @@ pub(crate) fn detect(data: &[u8], ctx: &mut Ctx) {
     if crate::go::present(data) {
         ctx.toolchain(Toolchain::Go);
         ctx.residue(
-            "Go function names and source file names (pclntab), Go version",
-            "read by the Go runtime for stack traces and garbage collection",
+            "Go function and file names (pclntab), Go version",
+            "the Go runtime reads them for stack traces and garbage collection",
         );
     }
     if pyinstaller_cookie(data) {

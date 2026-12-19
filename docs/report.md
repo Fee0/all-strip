@@ -1,4 +1,36 @@
-# JSON report
+# Reports
+
+## Text report
+
+The default report prints, for each file, a header and one line per pass (one `hint` line of this Rust binary is left out):
+
+```
+app: ELF64 LE x86_64 PIE executable, for linux-glibc, toolchains: rust
+  stripped     elf.abi-note                   2 B  minimum kernel version zeroed
+  stripped     elf.comment                   83 B  removed .comment
+  stripped     elf.symtab                69.4 KiB  removed .strtab, .symtab
+  stripped     elf.section-headers        2.1 KiB  removed the section header table and .shstrtab
+  stripped     elf.build-id                  20 B  build-id replaced with a hash of the stripped output
+  hint         Rust compiler commit hash in /rustc/<hash>/ paths: kept (enable scrub.rustc-commit)
+  required     what the loader and the program need (4 entries, -v lists them)
+  total        71.6 KiB of metadata; file 420.0 KiB -> 348.1 KiB
+```
+
+| Status | Meaning |
+|---|---|
+| `stripped` | A pass changed the file (`would strip` in a dry run). The size is what the pass removed or, for an edit in place, the bytes that differ, so replacing a 4-byte timestamp may count 3. A pass's changes share a line, largest first (in a fat Mach-O, one line per slice); `-v` lists each on its own line. |
+| `skipped` | An enabled pass declined. `--force` overrides that. |
+| `forced` | A forced pass ran past this check. |
+| `warning` | Something to act on, such as a code signature that no longer matches the file. Also printed to stderr when the text report is not (`-q`, `--report json`). |
+| `hint` | Metadata that a pass which is off or held would remove. |
+| `kept` | Metadata that stays in this file, and why. |
+| `required` | What every file of the format keeps for the loader and the program. Folded into one line unless `-v` is given. |
+| `written` | Where the output went, when `-o` names another file. |
+| `total` | How much metadata the passes removed or overwritten, and the file size before and after. A file gets smaller only where metadata sat in its unloaded tail, as symbols and debug information do in ELF and MinGW PE files; the rest is overwritten in place, as nearly all Mach-O edits are, and when nothing was cut off the line says the size is unchanged. |
+
+Files that were passed over are counted at the end, and with `-v` listed with their reasons. A run over several files ends with the totals: `4 files: 2 stripped, 1 unchanged, 1 skipped; 276.3 KiB of metadata`. On a terminal the report is coloured; `--color never` or `NO_COLOR` turns that off, and `--color always` keeps it when the output is piped. Messages on stderr start with `astrip: error:` or `astrip: warning:`; a mistake in the command line itself gets the argument parser's `error:` and a usage line.
+
+## JSON report
 
 `astrip --report json` prints one JSON document to stdout after all files are processed. Errors are still also written to stderr.
 
@@ -25,7 +57,7 @@
       "written": "app",
       "report": {
         "format": "elf",
-        "kind": "ELF64 x86_64 executable",
+        "kind": "ELF64 LE x86_64 executable",
         "env": "linux-glibc",
         "toolchains": ["rust"],
         "input_size": 3866520,
@@ -53,7 +85,7 @@
 }
 ```
 
-## Top level
+### Top level
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -63,7 +95,7 @@
 | `files` | array | One entry per input file, in command-line order. A directory's files follow in file-name order, depth first. |
 | `skipped_files` | array | Each `{file, reason}`: a file that was passed over without an attempt to strip it. These are files found in a directory, or named with `--skip-unsupported`, that are not ELF, PE or Mach-O executables or libraries, and symbolic links and special files inside a directory. |
 
-## Configuration
+### Configuration
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -73,7 +105,7 @@
 | `effective` | object | The resulting settings, in the form `--print-config` writes: `version`, `only` (every enabled pass), `force`, `modes` (of passes that run, where they differ from the default) and `scrub-path` (while `scrub.paths` runs). |
 | `warnings` | array of strings | Settings that had no effect: a mode for a pass that is off, scrub paths while `scrub.paths` is off, a scrub path that no file contained. |
 
-## File entry
+### File entry
 
 Each entry has either a `report` or an `error`.
 
@@ -85,7 +117,7 @@ Each entry has either a `report` or an `error`.
 | `report` | object | See below. |
 | `error` | string | The file was not processed: unreadable, unsupported, malformed, rejected by validation, or not writable; or, with `--deny-warnings`, not written because stripping gave warnings (they are in the message). |
 
-## Report
+### Report
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -95,16 +127,16 @@ Each entry has either a `report` or an `error`.
 | `toolchains` | array of strings | Toolchains and runtimes recognised in the input: `rust`, `go`, `msvc`, `mingw`, `dotnet`, `swift`, `objc`, `pyinstaller`. |
 | `input_size` | integer | Bytes. |
 | `output_size` | integer | Bytes. Equals `input_size` when only in-place edits were made. |
-| `changes` | array | Each `{pass, what, bytes}`: a pass id, a description, and the number of bytes removed or overwritten. Fat Mach-O entries start with `[arch] `. |
+| `changes` | array | Each `{pass, what, bytes}`: a pass id, a description, and the number of bytes removed or, for an edit in place, the bytes that differ. Fat Mach-O entries start with `[arch] `. |
 | `skipped` | array | Each `{pass, reason}`: an enabled pass that declined, for example because it would break this binary. `--force` overrides that. |
 | `forced` | array | Each `{pass, reason}`: a forced pass that went ahead although this check would have made it decline. |
-| `residue` | array | Each `{what, why}`: metadata still in the output, with the reason it stays. |
+| `residue` | array | Each `{what, why}`: metadata still in the output, with the reason it stays. `pass`, when present, names a pass that is off or held and would remove it. `required: true` marks what every file of the format keeps because the loader or the program needs it. |
 | `warnings` | array of strings | Things the user should act on, for example a code signature that the edit invalidated. |
 | `scrub_paths` | array, optional | Each `{from, matches}`: a configured scrub path and how often it was found. Present while `scrub.paths` runs with scrub paths configured. |
 
 `changes` is empty when nothing was stripped. In that case the output is byte-identical to the input, and the file is not rewritten.
 
-## Pass list
+### Pass list
 
 `astrip --list-passes --report json` prints the pass registry as an array of:
 

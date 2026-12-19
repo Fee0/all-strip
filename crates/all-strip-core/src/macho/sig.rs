@@ -166,11 +166,11 @@ pub(super) fn remove(
             .needs_signature()
             .then(|| "arm64 code must be signed to run".to_string()),
     };
-    if let (true, Some(why)) = (remove_sig, required) {
+    if let (true, Some(why)) = (remove_sig, &required) {
         if m.find(LC_CODE_SIGNATURE).is_some() {
             remove_sig = ctx.check(
                 PassId::MachoCodeSignature,
-                Some(&why),
+                Some(why),
                 "; force the pass and re-sign afterwards",
             );
         }
@@ -206,6 +206,13 @@ pub(super) fn remove(
             "removed the code signature",
             sig.len() + size,
         );
+        // Forced past the check: the file does not run as it is.
+        if let Some(why) = &required {
+            ctx.warn(format!(
+                "the stripped file has no code signature, and {why}; {}",
+                resign(env)
+            ));
+        }
     }
     Ok(truncate_at)
 }
@@ -220,14 +227,7 @@ pub(super) fn after_edits(
     needs_signature: bool,
 ) {
     // The signature never moves, so the parsed code directory offsets are still valid.
-    // A device runs no ad-hoc signature, so `codesign -s -` is no help there.
-    let resign = match env.apple_device() {
-        Some(device) => format!(
-            "re-sign with an Apple-issued certificate ({} runs nothing else)",
-            device.marketing_name()
-        ),
-        None => "re-sign with `codesign -s - -f`".to_string(),
-    };
+    let resign = resign(env);
     if ctx.changed() {
         if s.adhoc && ctx.on(PassId::MachoAdhocSignature) {
             match rehash(p, s) {
@@ -242,35 +242,50 @@ pub(super) fn after_edits(
             }
         } else if s.adhoc && env.apple_device().is_some() {
             ctx.warn(format!(
-                "the ad-hoc code signature is now invalid; {resign}"
+                "the ad-hoc code signature does not match the stripped file; {resign}"
             ));
         } else if s.adhoc {
             ctx.warn(format!(
-                "the ad-hoc code signature is now invalid; {resign} (arm64 will not run it otherwise)"
+                "the ad-hoc code signature does not match the stripped file; {resign} (arm64 will not run it otherwise)"
             ));
         } else if let Some(device) = env.apple_device() {
             ctx.warn(format!(
-                "the code signature is now invalid; {} will not run the file until it is re-signed with an Apple-issued certificate",
+                "the code signature does not match the stripped file; {} will not run it until it is re-signed with an Apple-issued certificate",
                 device.marketing_name()
             ));
         } else if needs_signature {
             ctx.warn(
-                "the code signature is now invalid, and macOS will not run arm64 code until it is re-signed (`codesign -s <identity> -f`); all-strip cannot refresh a signature made with a certificate",
+                "the code signature does not match the stripped file, and macOS will not run arm64 code until it is re-signed (`codesign -s <identity> -f`); all-strip cannot refresh a signature made with a certificate",
             );
         } else {
             ctx.warn(
-                "the code signature is now invalid; macOS may kill the program when an invalid page loads (it does for signatures that ask for it, such as the hardened runtime), so re-sign the binary before running or distributing it",
+                "the code signature does not match the stripped file; macOS may kill the program when an invalid page loads (it does for signatures that ask for it, such as the hardened runtime), so re-sign the binary before running or distributing it",
             );
         }
     }
     if !s.identifier.is_empty() {
-        ctx.residue(
-            format!(
-                "code signature identifier \"{}\"",
-                String::from_utf8_lossy(&s.identifier)
-            ),
-            "part of the signature (enable macho.code-signature to remove it)",
+        let what = format!(
+            "code signature identifier \"{}\"",
+            String::from_utf8_lossy(&s.identifier)
         );
+        // Where the file needs its signature, removing it is no hint.
+        if needs_signature || env.apple_device().is_some() {
+            ctx.residue(what, "part of the signature, which this file needs to run");
+        } else {
+            ctx.kept(PassId::MachoCodeSignature, what, None);
+        }
+    }
+}
+
+/// How to re-sign a file for `env`. A device runs no ad-hoc signature, so `codesign -s -` is
+/// no help there.
+fn resign(env: Env) -> String {
+    match env.apple_device() {
+        Some(device) => format!(
+            "re-sign with an Apple-issued certificate ({} runs nothing else)",
+            device.marketing_name()
+        ),
+        None => "re-sign with `codesign -s - -f`".to_string(),
     }
 }
 #[cfg(test)]

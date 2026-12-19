@@ -81,6 +81,13 @@ fn directory_strips_every_binary_below_it() {
         text.contains("skipped 2 files: not ELF, PE or Mach-O"),
         "{text}"
     );
+    // Several inputs end with the totals (exc.exe is stripped already).
+    let last = text.lines().last().unwrap();
+    assert!(
+        last.starts_with("4 files: 1 would be stripped, 1 unchanged, 2 skipped; ")
+            && last.ends_with(" of metadata"),
+        "{text}"
+    );
     let _ = fs::remove_dir_all(&d);
 }
 

@@ -95,7 +95,7 @@ Sources read before implementing (December 2026):
 **What all-strip does**
 
 - **Adopted:** the same steps.
-- **Improvement:** when another strip pass changes a signed file and this pass is off, the user is warned that the signature is now invalid.
+- **Improvement:** when another strip pass changes a signed file and this pass is off, the user is warned that the signature no longer matches the file.
 
 ## Overlay and version resource (`pe.overlay`, `pe.version-info`)
 

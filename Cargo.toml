@@ -25,6 +25,10 @@ thiserror = { version = "2", default-features = false }
 memchr = { version = "2", default-features = false, features = ["std"] }
 clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions", "color"] }
 clap_complete = { version = "4.6", default-features = false }
+# Colours in the text report; clap already depends on these versions. `auto` detects a terminal
+# and NO_COLOR, `wincon` colours the legacy Windows console.
+anstream = { version = "1.0", default-features = false, features = ["auto", "wincon"] }
+anstyle = { version = "1.0", default-features = false }
 clap_mangen = { version = "0.3", default-features = false }
 toml = { version = "1", default-features = false, features = ["std", "serde", "parse", "display"] }
 # `unsupported` lets the CLI build on Unix systems the crate has no implementation for.

@@ -51,6 +51,14 @@ pub struct Residue {
     pub what: String,
     /// Why it stays, usually because the program reads it at run time.
     pub why: String,
+    /// The pass that removes it, when that pass is off or held: enabling or forcing the pass
+    /// would remove it.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub pass: Option<PassId>,
+    /// Whether every file of this format keeps it, because the loader or the program needs it
+    /// (dynamic symbols, imports, code): it says nothing particular about this file.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "std::ops::Not::not"))]
+    pub required: bool,
 }
 
 /// The result of one strip run.

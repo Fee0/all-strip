@@ -246,7 +246,7 @@ fn library_for_an_unknown_loader_keeps_section_headers() {
         report
             .skipped
             .iter()
-            .any(|s| s.pass == "elf.section-headers" && s.reason.contains("not known"))
+            .any(|s| s.pass == "elf.section-headers" && s.reason.contains("loader is unknown"))
     );
     assert_ne!(shoff_shnum(&out).1, 0);
     let (out, _) = strip_with(&input, &only(&["elf.section-headers"]));

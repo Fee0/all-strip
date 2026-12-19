@@ -27,6 +27,7 @@ use crate::ctx::Ctx;
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::go::GoPlaces;
+use crate::pass::PassId;
 use crate::patcher::Patcher;
 use crate::pipeline::Container;
 use crate::rust::RustSections;
@@ -147,18 +148,23 @@ impl Container for Image {
 
     fn residue(&self, ctx: &mut Ctx) {
         let m = &self.m;
-        ctx.residue(
+        ctx.required(
             "dylib load paths, install name and imported symbol names",
             "required by dyld",
         );
-        if m.find(LC_DYLD_EXPORTS_TRIE).is_some()
+        let trie = m.find(LC_DYLD_EXPORTS_TRIE).is_some()
             || m.find(LC_DYLD_INFO_ONLY).is_some()
-            || m.find(LC_DYLD_INFO).is_some()
-        {
+            || m.find(LC_DYLD_INFO).is_some();
+        const EXPORTS: &str = "exported symbol names (export trie)";
+        // In an executable they are `macho.exported-symbols`' to remove; once it ran, what it
+        // left is what the program still exports.
+        if trie && m.filetype != MH_EXECUTE {
             ctx.residue(
-                "exported symbol names (export trie)",
-                "required by dyld for libraries; executables: macho.exported-symbols",
+                EXPORTS,
+                "the library's interface, which dyld binds programs to",
             );
+        } else if trie && !ctx.on(PassId::MachoExportedSymbols) {
+            ctx.kept(PassId::MachoExportedSymbols, EXPORTS, None);
         }
         if ctx.has_toolchain(Toolchain::Objc) || ctx.has_toolchain(Toolchain::Swift) {
             ctx.residue(

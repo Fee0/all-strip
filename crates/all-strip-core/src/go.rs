@@ -250,8 +250,8 @@ fn buildinfo(p: &mut Patcher, ctx: &mut Ctx, modinfo: &ModInfo) -> Result<()> {
     if !ctx.on(PassId::GoBuildinfo) {
         ctx.kept(
             PassId::GoBuildinfo,
-            "Go build info (module path, dependency versions, VCS revision, build flags)",
-            Some("`go version -m` and debug.ReadBuildInfo then show none"),
+            "Go build info (modules and their versions, VCS revision, build flags)",
+            Some("`go version -m` then shows none"),
         );
         return Ok(());
     }

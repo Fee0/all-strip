@@ -582,12 +582,15 @@ fn paths(p: &mut Patcher, ctx: &mut Ctx, ranges: &[Range<usize>]) -> Result<()> 
         let mut what = Vec::new();
         if homes > 0 {
             what.push(format!(
-                "{} in read-only data (panic locations, __FILE__, Go file names)",
+                "{} in read-only data",
                 count(homes, "home-directory path", "home-directory paths")
             ));
         }
         if dirs > 0 {
-            what.push(format!("{} with a build directory in front (home directory, Cargo registry and git checkouts, OUT_DIR, rustup)", count(dirs, "Rust source path", "Rust source paths")));
+            what.push(format!(
+                "the build directories of {}",
+                count(dirs, "Rust source path", "Rust source paths")
+            ));
         }
         if !what.is_empty() {
             ctx.kept(

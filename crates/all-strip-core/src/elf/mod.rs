@@ -189,15 +189,15 @@ impl Container for Image {
     }
 
     fn residue(&self, ctx: &mut Ctx) {
-        ctx.residue(
+        ctx.required(
             "PT_INTERP, DT_NEEDED and symbol version requirements",
             "required by the dynamic loader",
         );
-        ctx.residue(
+        ctx.required(
             "dynamic symbol names (.dynsym)",
             "required for dynamic linking",
         );
-        ctx.residue(
+        ctx.required(
             ".eh_frame and exception tables",
             "required for unwinding and exceptions",
         );

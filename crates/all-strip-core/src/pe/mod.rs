@@ -323,22 +323,22 @@ impl Container for Image {
         }
         // The PE format spec: the checksum of every driver is checked at load time.
         if stale && self.env == Env::WindowsNative {
-            ctx.warn("the checksum is now wrong, and Windows checks it when it loads a driver (enable pe.checksum)");
+            ctx.warn("the checksum does not match the stripped file, and Windows checks it when it loads a driver (enable pe.checksum)");
         }
         if self.strong_name && ctx.changed() {
-            ctx.warn("the .NET strong-name signature is now invalid; .NET Framework refuses the assembly where it verifies strong names (the GAC, partial trust), .NET Core does not check it; re-sign it with sn -R");
+            ctx.warn("the .NET strong-name signature does not match the stripped file; .NET Framework refuses the assembly where it verifies strong names (the GAC, partial trust), .NET Core does not check it; re-sign it with sn -R");
         }
         let still_signed = pe.cert(p.bytes()).is_some();
         if self.signed && (ctx.changed() || !still_signed) {
             match self.signature_required() {
                 Some(why) if still_signed => ctx.warn(format!(
-                    "the Authenticode signature is now invalid, and {why}; re-sign the file"
+                    "the Authenticode signature does not match the stripped file, and {why}; re-sign it"
                 )),
                 Some(why) => ctx.warn(format!(
-                    "the Authenticode signature was removed, and {why}; re-sign the file"
+                    "the stripped file has no Authenticode signature, and {why}; re-sign it"
                 )),
                 None if still_signed => ctx.warn(
-                    "the Authenticode signature is now invalid (enable pe.authenticode to remove it)",
+                    "the Authenticode signature does not match the stripped file (enable pe.authenticode to remove it)",
                 ),
                 None => {}
             }
@@ -347,8 +347,8 @@ impl Container for Image {
     }
 
     fn residue(&self, ctx: &mut Ctx) {
-        ctx.residue("import and export names", "required by the loader");
-        ctx.residue(
+        ctx.required("import and export names", "required by the loader");
+        ctx.required(
             "manifest, .pdata/.xdata, relocations, TLS and load config",
             "required at run time",
         );

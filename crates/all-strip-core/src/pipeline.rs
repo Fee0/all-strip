@@ -129,7 +129,7 @@ fn run<C: Container>(data: Vec<u8>, ctx: &mut Ctx) -> Result<Stripped> {
     let preserved = c.rebuild(&mut p, ctx)?;
     c.finalize(&mut p, ctx)?;
     c.residue(ctx);
-    ctx.residue("string literals and code", "part of the program");
+    ctx.required("string literals and code", "part of the program");
     Ok(Stripped {
         patcher: p,
         preserved,

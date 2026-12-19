@@ -71,6 +71,8 @@ name = "astrip"
 version = "0.1.0"
 dependencies = [
  "all-strip-core",
+ "anstream",
+ "anstyle",
  "clap",
  "clap_complete",
  "clap_mangen",

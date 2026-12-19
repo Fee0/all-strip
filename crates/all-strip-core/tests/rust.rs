@@ -72,10 +72,9 @@ fn cargo_build_directories_are_scrubbed() {
         // Off by default, and reported.
         let (_, report) = strip_with(&input, &preset(Preset::Default));
         assert!(
-            report
-                .residue
-                .iter()
-                .any(|r| r.what.starts_with("3 Rust source paths")),
+            report.residue.iter().any(|r| r
+                .what
+                .contains("the build directories of 3 Rust source paths")),
             "{f}: {:?}",
             report.residue
         );

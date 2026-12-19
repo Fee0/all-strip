@@ -930,13 +930,21 @@ fn apple_devices_need_signatures_on_every_architecture() {
         report
             .warnings
             .iter()
-            .any(|w| w.contains("iOS will not run the file until it is re-signed")),
+            .any(|w| w.contains("iOS will not run it until it is re-signed")),
         "{:?}",
         report.warnings
     );
-    // Forced, it goes.
-    let (out, _) = strip_with(&ios, &only(&["macho.code-signature"]));
+    // Forced, it goes, and the file that cannot run as it is gets a warning.
+    let (out, report) = strip_with(&ios, &only(&["macho.code-signature"]));
     assert!(cmd(&out, LC_CODE_SIGNATURE).is_none());
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("has no code signature")),
+        "{:?}",
+        report.warnings
+    );
 
     let simulator = set_platform(&signed, 7, 0x0011_0000);
     let (out, _) = strip_with(&simulator, &preset(Preset::Max));

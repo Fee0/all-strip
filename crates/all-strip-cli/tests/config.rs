@@ -214,20 +214,60 @@ fn the_report_records_the_configuration() {
 }
 
 #[test]
+fn verbose_lists_each_change_and_what_every_file_keeps() {
+    let input = fixtures_dir().join("bin/elf/hello");
+    let text = |args: &[&str]| {
+        let out = all_strip(args);
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let short = text(&["-n", s(&input)]);
+    assert!(
+        short.contains("removed .strtab, .symtab") || short.contains("removed .symtab, .strtab"),
+        "{short}"
+    );
+    assert!(short.contains("-v lists them"), "{short}");
+    assert!(
+        !has_line(&short, &["required", "dynamic", "symbol"]),
+        "{short}"
+    );
+    assert!(
+        short.lines().last().unwrap().contains("of metadata; file "),
+        "{short}"
+    );
+
+    let long = text(&["-n", "-v", s(&input)]);
+    assert!(has_line(&long, &["would", "strip", "elf.symtab"]), "{long}");
+    assert_eq!(long.matches("elf.symtab").count(), 2, "{long}");
+    assert!(
+        has_line(&long, &["required", "dynamic", "symbol"]),
+        "{long}"
+    );
+}
+
+/// Whether a line of the text report starts with these words, whatever the spacing.
+fn has_line(text: &str, words: &[&str]) -> bool {
+    text.lines().any(|l| {
+        let w: Vec<_> = l.split_whitespace().collect();
+        w.starts_with(words)
+    })
+}
+
+#[test]
 fn forcing_is_reported() {
     let input = fixtures_dir().join("bin/elf/android-libfix-aarch64.so");
     // Enabled by id, the pass still declines on Android.
     let out = all_strip(&["-n", "--only", "elf.section-headers", s(&input)]);
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("skipped  elf.section-headers"), "{text}");
+    assert!(
+        has_line(&text, &["skipped", "elf.section-headers"]),
+        "{text}"
+    );
     // Forced, it goes ahead, and the report names the check it overrode.
     let out = all_strip(&["-n", "--force", "elf.section-headers", s(&input)]);
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(
-        text.lines().any(|l| {
-            let w: Vec<_> = l.split_whitespace().collect();
-            w.starts_with(&["forced", "elf.section-headers", "Android:"])
-        }),
+        has_line(&text, &["forced", "elf.section-headers", "Android:"]),
         "{text}"
     );
     assert!(text.contains("would strip  elf.section-headers"), "{text}");
@@ -236,7 +276,10 @@ fn forcing_is_reported() {
     let input = fixtures_dir().join("bin/macho/hello-aarch64");
     let out = all_strip(&["-n", "-e", "macho.code-signature", s(&input)]);
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("skipped  macho.code-signature"), "{text}");
+    assert!(
+        has_line(&text, &["skipped", "macho.code-signature"]),
+        "{text}"
+    );
     let out = all_strip(&["-n", "--force", "macho.code-signature", s(&input)]);
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("would strip  macho.code-signature"), "{text}");
