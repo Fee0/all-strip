@@ -81,4 +81,4 @@ CI runs these checks, plus the doc build and the publish dry-run below, on every
   - a fixture test,
   - regenerated golden and pass-doc files.
 - **Dependencies are declared once**, in the root `Cargo.toml` under `[workspace.dependencies]`, with `default-features = false` and only the features the code uses. Member crates just write `<name>.workspace = true`.
-- **User-visible changes go into `CHANGELOG.md`**, under `## [0.1.0] - unreleased` until 0.1.0 is tagged.
+- **User-visible changes go into `CHANGELOG.md`**, under `## [Unreleased]`.

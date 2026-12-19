@@ -4,7 +4,7 @@ All notable changes to `astrip` and `all-strip-core` are recorded here. The form
 
 ## [Unreleased]
 
-## [0.1.0] - unreleased
+## [0.1.0] - 2026-12-19
 
 The first release.
 
